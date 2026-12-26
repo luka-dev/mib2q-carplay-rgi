@@ -132,10 +132,10 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=31;
+            final int expectedRows=32;
             check(menu.getChildrenSize()==expectedRows,"all settings + 5 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 5 non-focusable section headers (Connection, Audio, Cluster & Navigation, Touchpad, Buttons)
-            int[] headerIndices=new int[]{0,5,8,18,23};
+            int[] headerIndices=new int[]{0,5,8,18,24};
             int[] headerLabels=new int[]{
                 CarPlaySettingsUi.TEXT_SECTION_CONNECTION,
                 CarPlaySettingsUi.TEXT_SECTION_AUDIO,
@@ -190,23 +190,28 @@ public final class CarPlaySettingsAvailabilityTest {
             MenuItemController speed=(MenuItemController)speedViews[0];
             check(speed.getType()==MenuItemController.TYPE_COMBO_BOX,"cursor speed must be a four-choice combo");
             check(menu.getChild(19)==mode,"touchpad mode must sit directly under Touchpad");
-            check(menu.getChild(20)==speed,"cursor speed must sit right after touchpad mode");
+            HMIView[] padTypeViews=screen.findViews(CarPlaySettingsUi.MODEL_TOUCHPAD_TYPE);
+            check(padTypeViews!=null && padTypeViews.length==1,"missing touchpad type row");
+            MenuItemController padType=(MenuItemController)padTypeViews[0];
+            check(padType.getType()==MenuItemController.TYPE_COMBO_BOX,"touchpad type must be a three-choice combo");
+            check(menu.getChild(20)==padType,"touchpad type must sit right after touchpad mode");
+            check(menu.getChild(21)==speed,"cursor speed must sit right after touchpad type");
             HMIView[] physClickViews=screen.findViews(CarPlaySettingsUi.MODEL_CURSOR_PHYSICAL_CLICK);
             check(physClickViews!=null && physClickViews.length==1,"missing physical click row");
             MenuItemController physClick=(MenuItemController)physClickViews[0];
             check(physClick.getType()==MenuItemController.TYPE_CHECKBOX,"physical click must be a checkbox");
-            check(menu.getChild(21)==physClick,"physical click must sit right after cursor speed");
+            check(menu.getChild(22)==physClick,"physical click must sit right after cursor speed");
             HMIView[] doubleTapViews=screen.findViews(CarPlaySettingsUi.MODEL_CURSOR_DOUBLE_TAP);
             check(doubleTapViews!=null && doubleTapViews.length==1,"missing double-tap row");
             MenuItemController doubleTap=(MenuItemController)doubleTapViews[0];
             check(doubleTap.getType()==MenuItemController.TYPE_CHECKBOX,"double-tap must be a checkbox");
-            check(menu.getChild(22)==doubleTap,"double-tap must sit right after physical click");
+            check(menu.getChild(23)==doubleTap,"double-tap must sit right after physical click");
             /* One combo per console key (MENU, BACK, NAV, MEDIA, TEL, RADIO), then hold + favorites under Buttons. */
             int[] keyLabels=new int[]{CarPlaySettingsUi.TEXT_KEY_MENU,CarPlaySettingsUi.TEXT_KEY_BACK,
                 CarPlaySettingsUi.TEXT_KEY_NAV,CarPlaySettingsUi.TEXT_KEY_MEDIA,
                 CarPlaySettingsUi.TEXT_KEY_TEL,CarPlaySettingsUi.TEXT_KEY_RADIO};
             int[] keyDefaults=new int[]{0,0,2,3,5,4};
-            int keyPos=24;
+            int keyPos=25;
             for(int k=0;k<keyLabels.length;k++) {
                 if(k==1) {
                     check(screen.findViews(CarPlaySettingsUi.MODEL_KEY_ACTION_BASE+k)==null,"BACK key row must not exist");
@@ -223,8 +228,8 @@ public final class CarPlaySettingsAvailabilityTest {
             HMIView[] holdViews=screen.findViews(CarPlaySettingsUi.MODEL_KEY_HOLD);
             check(holdViews!=null && holdViews.length==1,"missing key hold row");
             MenuItemController keyHold=(MenuItemController)holdViews[0];
-            check(menu.getChild(29)==keyHold,"key hold must sit right after the key rows");
-            MenuItemController favBtns=(MenuItemController)menu.getChild(30);
+            check(menu.getChild(30)==keyHold,"key hold must sit right after the key rows");
+            MenuItemController favBtns=(MenuItemController)menu.getChild(31);
             check(favBtns.getType()==MenuItemController.TYPE_SUBMENU,"favorite buttons row must be TYPE_SUBMENU");
             check(favBtns.getLabelId()==CarPlaySettingsUi.TEXT_FAV_BUTTONS,"favorite buttons row wrong labelId");
             MenuItemController farTiming=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING)[0];
@@ -263,23 +268,27 @@ public final class CarPlaySettingsAvailabilityTest {
             check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor is the default touchpad mode");
             check(CarPlaySettingsUi.getCursorSpeed()==CarPlaySettingsUi.CURSOR_SPEED_NORMAL,"cursor speed must default to Normal");
             check(Math.abs(CarPlaySettingsUi.cursorGain()-0.72)<1e-6,"Normal cursor gain mismatch");
+            check(CarPlaySettingsUi.getTouchpadType()==CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO,"touchpad type must default to Auto");
+            check(padType.isEnabled(),"touchpad type must be enabled in Cursor mode");
             check(speed.isEnabled(),"cursor speed must be enabled in Cursor mode");
             check(physClick.isEnabled(),"physical click must be enabled in Cursor mode");
             check(doubleTap.isEnabled(),"double-tap must be enabled in Cursor mode");
             put(UI,null,"currentTouchpadMode",Integer.valueOf(CarPlaySettingsUi.TOUCHPAD_MODE_DPAD));
             invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(!CarPlaySettingsUi.isTouchpadCursorMode(),"D-pad mode getter mismatch");
+            check(!padType.isEnabled(),"touchpad type must disable in D-pad mode");
             check(!speed.isEnabled(),"cursor speed must disable in D-pad mode");
             check(!physClick.isEnabled(),"physical click must disable in D-pad mode");
             check(!doubleTap.isEnabled(),"double-tap must disable in D-pad mode");
             put(UI,null,"currentTouchpadMode",Integer.valueOf(CarPlaySettingsUi.TOUCHPAD_MODE_CURSOR));
             invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(CarPlaySettingsUi.isTouchpadCursorMode(),"cursor mode getter mismatch");
+            check(padType.isEnabled(),"touchpad type must re-enable in Cursor mode");
             check(speed.isEnabled(),"cursor speed must re-enable in Cursor mode");
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=31;
+            final int expectedRows=32;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(6)==audio && menu.getChild(7)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");
@@ -378,7 +387,7 @@ public final class CarPlaySettingsAvailabilityTest {
                 de.audi.app.terminalmode.SmartphoneManager.SmartphoneType.CARPLAY));
         mgr.onDeviceChanged(dev, true);
 
-        MenuItemController favBtns = (MenuItemController) f.menu.getChild(30);
+        MenuItemController favBtns = (MenuItemController) f.menu.getChild(31);
         Object nav = field(favBtns.getClass(), "owner").get(favBtns);
 
         /* Enter PAGE_PICK_APP via OEM main entry item ("Assign App to Favorite"). */
@@ -484,7 +493,7 @@ public final class CarPlaySettingsAvailabilityTest {
         check(Boolean.TRUE.equals(invoke(nav, "handleBack", new Class[0])), "Back to PAGE_MAIN");
         check(crumbLbl.getTextIds()[0] == 2500907, "original Options breadcrumb must be restored");
         check(titleLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_TITLE, "CarPlay settings title restored");
-        check(f.menu.getChildrenSize() == 31, "all 31 main items must be restored");
+        check(f.menu.getChildrenSize() == 32, "all 32 main items must be restored");
         check(f.menu.getChild(6) == f.audio && f.menu.getChild(7) == f.mix, "original main widgets must be preserved");
         mgr.onDeviceChanged(null, false);
 

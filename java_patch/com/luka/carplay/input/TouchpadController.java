@@ -89,7 +89,19 @@ public class TouchpadController {
      * Public API — called from DSI patch
      * ============================================================ */
 
+    /** Track a forwarded 1-finger sample using the exact normal accumulator/threshold state
+     *  machine without emitting any D-pad/rotary events (used while CursorPad is provisionally
+     *  active at KBDTYPE_UNKONWN so a genuine stock stroke matches baseline handoff if late
+     *  AB3 disables CursorPad mid-stroke, without replaying historical ticks). */
+    public synchronized void trackOneFingerSilent(int tpX, int tpY) {
+        processOneFinger(tpX, tpY, false);
+    }
+
     public synchronized void onOneFinger(int tpX, int tpY) {
+        processOneFinger(tpX, tpY, true);
+    }
+
+    private void processOneFinger(int tpX, int tpY, boolean emit) {
         long now = System.currentTimeMillis();
 
         if (prevCount != 1 || now < lastSampleMs || (now - lastSampleMs) > IDLE_REANCHOR_MS) {
@@ -168,22 +180,18 @@ public class TouchpadController {
             threshold = DPAD_THRESHOLD_FAST + bonus;
         }
 
-        /* Emit as many ticks as the accumulators earned.  Loop so a
-         * fast swipe across the whole pad can traverse several items
-         * in one sample.  Threshold is fixed for this loop iteration
-         * even though each emit subtracts from the accumulator — the
-         * speed belongs to THIS sample, not the stride we're walking. */
+        /* Emit (or consume silently while provisional) as many ticks as the accumulators earned. */
         while (true) {
             int absX = accumDx < 0 ? -accumDx : accumDx;
             int absY = accumDy < 0 ? -accumDy : accumDy;
             if (absX < threshold && absY < threshold) break;
             if (absX >= threshold) {
-                if (accumDx < 0) { emitDpad(KEY_DPAD_LEFT);  accumDx += threshold; }
-                else             { emitDpad(KEY_DPAD_RIGHT); accumDx -= threshold; }
+                if (accumDx < 0) { if (emit) emitDpad(KEY_DPAD_LEFT);  accumDx += threshold; }
+                else             { if (emit) emitDpad(KEY_DPAD_RIGHT); accumDx -= threshold; }
             }
             if (absY >= threshold) {
-                if (accumDy < 0) { emitDpad(KEY_DPAD_UP);    accumDy += threshold; }
-                else             { emitDpad(KEY_DPAD_DOWN);  accumDy -= threshold; }
+                if (accumDy < 0) { if (emit) emitDpad(KEY_DPAD_UP);    accumDy += threshold; }
+                else             { if (emit) emitDpad(KEY_DPAD_DOWN);  accumDy -= threshold; }
             }
         }
     }

@@ -8,6 +8,7 @@ import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.HMIService;
 import de.audi.atip.hmi.HMITerminal;
 import de.audi.atip.hmi.IRootWindow;
+import de.audi.atip.hmi.KbdService;
 import de.audi.atip.hmi.event.EventDispatcher;
 import de.audi.atip.hmi.event.RunnableEvent;
 import de.audi.atip.hmi.modelaccess.VirtualButtonModelGUI;
@@ -71,8 +72,17 @@ public class CursorClickTest {
             if (m.getReturnType() == boolean.class) return Boolean.FALSE;
             return null;
         });
-        HMITerminal terminal = mock(HMITerminal.class, (p, m, a) ->
-            m.getName().equals("getPartialPopupManager") ? emptyPartials : null);
+        final int[] kbdType = new int[]{ KbdService.KBDTYPE_AU_TOUCHWHEEL };
+        KbdService kbdService = mock(KbdService.class, (p, m, a) -> {
+            if (m.getName().equals("getCurrentKeyboardType")) return Integer.valueOf(kbdType[0]);
+            if (m.getName().equals("getKbdService")) return p;
+            return null;
+        });
+        HMITerminal terminal = mock(HMITerminal.class, (p, m, a) -> {
+            if (m.getName().equals("getPartialPopupManager")) return emptyPartials;
+            if (m.getName().equals("getKbdService")) return kbdService;
+            return null;
+        });
         HMIService hmi = mock(HMIService.class, (p, m, a) -> {
             String name = m.getName();
             if (name.equals("getEventDispatcher")) return dispatcher;
@@ -431,6 +441,725 @@ public class CursorClickTest {
                 }
                 if (contacts.size() != beforeVisDt + 2)
                     throw new AssertionError("double-tap release timer did not complete click: " + contacts.size());
+
+                /* #230 Part 1: Touchpad Type (Auto via KbdService, Round, Rectangular) + scaled wake threshold. */
+                if (CarPlaySettingsUi.getTouchpadType() != CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO)
+                    throw new AssertionError("Touchpad Type must default to Auto");
+                if (gestures.isRectangularPad())
+                    throw new AssertionError("Auto with KBDTYPE_AU_TOUCHWHEEL must resolve to Round");
+                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_RECTANGULAR);
+                if (!gestures.isRectangularPad())
+                    throw new AssertionError("explicit Rectangular setting did not apply live");
+                /* On Rectangular AIT, 20 raw X units = ~49 normalized units >= 42 -> wakes cursor;
+                 * on Round, 20 raw X units < 42 -> stays hidden! */
+                fStockGuard.setLong(pad, 0L);
+                fVis.setBoolean(pad, false);
+                fWakePending.setBoolean(pad, false);
+                clock[0] = 28000L;
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 28000L, 400, 400, 1));
+                clock[0] = 28030L;
+                CursorPad.touchPadPositionMoved(model, 400, 400, 420, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 28030L, 420, 400, 1));
+                if (!fVis.getBoolean(pad))
+                    throw new AssertionError("20 raw units on Rectangular AIT must wake cursor");
+                clock[0] = 28050L;
+                CursorPad.touchPadReleased(model, 420, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 28050L, 420, 400, 0));
+
+                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_ROUND);
+                if (gestures.isRectangularPad())
+                    throw new AssertionError("explicit Round setting did not apply live");
+                fVis.setBoolean(pad, false);
+                fWakePending.setBoolean(pad, false);
+                clock[0] = 29000L;
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 29000L, 400, 400, 1));
+                clock[0] = 29030L;
+                CursorPad.touchPadPositionMoved(model, 400, 400, 420, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 29030L, 420, 400, 1));
+                if (fVis.getBoolean(pad))
+                    throw new AssertionError("20 raw units on Round pad must NOT wake cursor");
+                clock[0] = 29050L;
+                CursorPad.touchPadReleased(model, 420, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 29050L, 420, 400, 0));
+
+                /* Auto with KBDTYPE_AU_ALLINTOUCH (6) auto-detects Rectangular on fresh CursorPad! */
+                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO);
+                kbdType[0] = KbdService.KBDTYPE_AU_ALLINTOUCH;
+                CursorPad aitPad = ctor.newInstance(fw, config, dsi);
+                com.luka.carplay.input.PadGestures aitGest =
+                    (com.luka.carplay.input.PadGestures) fGest.get(aitPad);
+                if (!aitGest.isRectangularPad())
+                    throw new AssertionError("Auto with KBDTYPE_AU_ALLINTOUCH must auto-detect Rectangular");
+                kbdType[0] = KbdService.KBDTYPE_AU_TOUCHWHEEL;
+
+                /* #230 Part 2: CursorPad.backKey() keeps visible cursor awake across BACK presses! */
+                fCur.set(null, pad);
+                fStockGuard.setLong(pad, 0L);
+                fVis.setBoolean(pad, true);
+                fLastInput.setLong(pad, 30000L);
+                clock[0] = 34000L; /* 4.0 s idle (mid-fade) */
+                CursorPad.backKey(dsi, true);
+                if (!fVis.getBoolean(pad))
+                    throw new AssertionError("backKey(true) hid visible cursor");
+                if (fLastInput.getLong(pad) != 34000L)
+                    throw new AssertionError("backKey(true) did not refresh lastInput");
+                if (fStockGuard.getLong(pad) != 0L)
+                    throw new AssertionError("backKey(true) set stockInputGuardUntil");
+                clock[0] = 34080L;
+                CursorPad.backKey(dsi, false);
+                if (!fVis.getBoolean(pad) || fLastInput.getLong(pad) != 34080L)
+                    throw new AssertionError("backKey(false) did not keep cursor awake");
+
+                /* backKey while hidden must NOT wake cursor or reset idle recenter timestamp! */
+                fVis.setBoolean(pad, false);
+                fLastInput.setLong(pad, 34080L);
+                clock[0] = 36000L;
+                CursorPad.backKey(dsi, true);
+                CursorPad.backKey(dsi, false);
+                if (fVis.getBoolean(pad) || fLastInput.getLong(pad) != 34080L)
+                    throw new AssertionError("backKey while hidden woke cursor or touched lastInput");
+
+                /* backKey mid-knob-drag unwinds held touch contact, keeps cursor visible,
+                 * and keeps knobPressConsumed armed so DDS_SELECT release stays swallowed! */
+                CarPlaySettingsUi.selectCursorPhysicalClick(1);
+                fVis.setBoolean(pad, true);
+                fWakeTime.setLong(pad, 36000L);
+                clock[0] = 36500L;
+                int beforeBackDrag = contacts.size();
+                if (!CursorPad.knobKey(dsi, true) || !gestures.knobHeld())
+                    throw new AssertionError("setup knob drag before backKey failed");
+                clock[0] = 36600L;
+                CursorPad.backKey(dsi, true);
+                if (!fVis.getBoolean(pad) || gestures.knobHeld())
+                    throw new AssertionError("backKey mid-drag must unwind knobHeld while keeping cursor visible");
+                if (contacts.size() != beforeBackDrag + 2)
+                    throw new AssertionError("backKey mid-drag did not release CarPlay touch contact");
+                clock[0] = 36680L;
+                if (!CursorPad.knobKey(dsi, false))
+                    throw new AssertionError("DDS_SELECT release after backKey mid-drag must stay swallowed");
+
+                /* backKey mid-2F swipe/pinch cancels touch, keeps cursor visible, swallows fresh
+                 * DDS_SELECT press+release while fingers remain down, and restores normal click
+                 * after lift (and also recovers via clearStaleBlock if lift was lost)! */
+                fVis.setBoolean(pad, true);
+                fWakeTime.setLong(pad, 36800L);
+                clock[0] = 37100L;
+                int before2f = contacts.size();
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 37100L, 400, 400, 2));
+                clock[0] = 37150L;
+                CursorPad.touchPadPositionMoved(model, 400, 400, 500, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 37150L, 500, 400, 2));
+                if (contacts.size() < before2f + 1)
+                    throw new AssertionError("setup 2F swipe before backKey failed");
+                int beforeBackCancel = contacts.size();
+                clock[0] = 37180L;
+                CursorPad.backKey(dsi, true);
+                if (!fVis.getBoolean(pad) || contacts.size() != beforeBackCancel + 1
+                        || !contacts.get(contacts.size() - 1).startsWith("0/"))
+                    throw new AssertionError("backKey mid-2F did not release contact while keeping cursor visible");
+                /* Trailing 2F motion + fresh DDS_SELECT before lift MUST stay swallowed! */
+                clock[0] = 37200L;
+                CursorPad.touchPadPositionMoved(model, 400, 400, 520, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 37200L, 520, 400, 2));
+                int beforeKnobBlocked = contacts.size();
+                if (!CursorPad.knobKey(dsi, true))
+                    throw new AssertionError("DDS_SELECT press leaked to stock while BACK-cancelled 2F fingers still down");
+                if (contacts.size() != beforeKnobBlocked)
+                    throw new AssertionError("swallowed DDS_SELECT during blocked 2F emitted CarPlay touch");
+                clock[0] = 37240L;
+                if (!CursorPad.knobKey(dsi, false))
+                    throw new AssertionError("DDS_SELECT release leaked to stock after swallowed blocked-2F press");
+                /* Lift fingers -> normal DDS_SELECT click resumes! */
+                clock[0] = 37280L;
+                CursorPad.touchPadReleased(model, 520, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 37280L, 520, 400, 0));
+                clock[0] = 37320L;
+                int beforeNormalClick = contacts.size();
+                if (!CursorPad.knobKey(dsi, true) || !CursorPad.knobKey(dsi, false))
+                    throw new AssertionError("DDS_SELECT did not resume clicking after blocked 2F lift");
+                if (contacts.size() != beforeNormalClick + 2)
+                    throw new AssertionError("resumed DDS_SELECT did not emit press+release");
+                /* Lost lift after BACK-cancelled 2F + idle hide (visible=false) must NOT keep
+                 * DDS_SELECT swallowed when cursor is hidden! */
+                clock[0] = 37350L;
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 37350L, 400, 400, 2));
+                clock[0] = 37370L;
+                CursorPad.backKey(dsi, true);
+                fVis.setBoolean(pad, false); /* e.g. idle hide ran while lift was lost */
+                clock[0] = 37380L;
+                if (CursorPad.knobKey(dsi, true) || CursorPad.knobKey(dsi, false))
+                    throw new AssertionError("stale blocked 2F swallowed stock DDS_SELECT after cursor hid");
+                fVis.setBoolean(pad, true);
+
+                /* Lost lift after BACK-cancelled 2F: a fresh 1F down must clearStaleBlock() and work! */
+                clock[0] = 37400L;
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 37400L, 400, 400, 2));
+                clock[0] = 37450L;
+                CursorPad.backKey(dsi, true);
+                clock[0] = 37500L; /* lift lost! fresh 1F press arrives directly */
+                CursorPad.touchPadPressed(model, 300, 300, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 37500L, 300, 300, 1));
+                if (!gestures.touching())
+                    throw new AssertionError("fresh 1F touch-down after lost blocked-2F lift did not clearStaleBlock");
+                clock[0] = 37540L;
+                CursorPad.touchPadReleased(model, 300, 300, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 37540L, 300, 300, 0));
+
+                /* #230 P2 #2 + R2: Real CursorPad.start() with stock EvoTMConfiguration:
+                 *  - Single-read KbdService snapshot (mutating type after read #1 cannot reject 5/6 or cache AB3).
+                 *  - Null KbdService never throws NPE and cleanly rejects CursorPad with stock 256 resolution.
+                 *  - Late AB3 (15) while DDS_SELECT is held MUST release the DSI touch contact (0/...)
+                 *    AND keep swallowing the matching DDS_SELECT release (and recover if release is lost).
+                 *  - Mid-wakePending live Round->Rectangular toggle must NOT phantom-wake on stationary move. */
+                final int[] kbdReadCount = new int[]{0};
+                final int[] kbdScript = new int[]{KbdService.KBDTYPE_AU_TOUCHWHEEL};
+                final boolean[] returnNullKbd = new boolean[]{false};
+                KbdService scriptedKbd = mock(KbdService.class, (p, m, a) -> {
+                    if (m.getName().equals("getCurrentKeyboardType")) {
+                        int idx = kbdReadCount[0]++;
+                        return Integer.valueOf(idx < kbdScript.length ? kbdScript[idx] : kbdScript[kbdScript.length - 1]);
+                    }
+                    return Integer.valueOf(0);
+                });
+                HMITerminal scriptedTerm = mock(HMITerminal.class, (p, m, a) -> {
+                    if (m.getName().equals("getPartialPopupManager")) return emptyPartials;
+                    if (m.getName().equals("getKbdService")) return returnNullKbd[0] ? null : scriptedKbd;
+                    return null;
+                });
+                HMIService scriptedHmi = mock(HMIService.class, (p, m, a) -> {
+                    if (m.getName().equals("getHMITerminal")) return scriptedTerm;
+                    if (m.getName().equals("getRootWindow")) return rootWindow;
+                    if (m.getName().equals("getDisplayManager")) return displayManager;
+                    if (m.getName().equals("getScreenManager")) return screenManager;
+                    if (m.getName().equals("getPopupManager")) return popupManager;
+                    if (m.getName().equals("getEventDispatcher")) return dispatcher;
+                    return null;
+                });
+                de.audi.atip.sysapp.carcoding.Coding mockCoding = mock(de.audi.atip.sysapp.carcoding.Coding.class, (p, m, a) -> {
+                    if (m.getReturnType() == byte.class) return Byte.valueOf((byte) 0);
+                    if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+                    if (m.getReturnType() == int.class) return Integer.valueOf(0);
+                    return null;
+                });
+                de.audi.atip.sysapp.carcoding.ISysConstManager mockSysConst = mock(de.audi.atip.sysapp.carcoding.ISysConstManager.class, (p, m, a) -> {
+                    if (m.getName().equals("getCarCoding")) return mockCoding;
+                    if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+                    if (m.getReturnType() == int.class) return Integer.valueOf(0);
+                    return null;
+                });
+                IFrameworkAccess scriptedFw = mock(IFrameworkAccess.class, (p, m, a) -> {
+                    String mn = m.getName();
+                    if (mn.equals("getHMIService")) return scriptedHmi;
+                    if (mn.equals("getSysConstManager")) return mockSysConst;
+                    if (mn.equals("getMonotonicTime")) return Long.valueOf(clock[0]);
+                    if (mn.equals("getKombiType")) return Integer.valueOf(1);
+                    if (mn.equals("getSysConst")) return Integer.valueOf(0);
+                    if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+                    if (m.getReturnType() == int.class) return Integer.valueOf(0);
+                    return null;
+                });
+                de.audi.app.terminalmode.evo.EvoTMConfiguration evoCfg =
+                    new de.audi.app.terminalmode.evo.EvoTMConfiguration(scriptedFw);
+
+                /* Null KbdService -> snapshot returns -1, stock resolution 256, start returns false (zero NPE). */
+                returnNullKbd[0] = true;
+                int nullSnap = CursorPad.snapshotKeyboardType(scriptedFw);
+                if (CursorPad.touchpadResolutionForType(nullSnap) != 256
+                        || CursorPad.start(scriptedFw, evoCfg, dsi, nullSnap))
+                    throw new AssertionError("null KbdService must yield 256 and reject CursorPad.start cleanly");
+                returnNullKbd[0] = false;
+
+                /* Known unsupported AB3 (15) MUST be rejected at start() with exactly 1 KbdService read! */
+                kbdReadCount[0] = 0;
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                int ab3Snap = CursorPad.snapshotKeyboardType(scriptedFw);
+                if (CursorPad.start(scriptedFw, evoCfg, dsi, ab3Snap) || kbdReadCount[0] != 1)
+                    throw new AssertionError("AB3 start failed or read KbdService more than once: reads=" + kbdReadCount[0]);
+
+                /* Single-read snapshot: if type changes right after snapshot (0 -> 15), constructor MUST
+                 * keep 0 (not cache 15 as supported!) so the very next refresh cleanly disables CursorPad. */
+                final int[] seq0Then15 = new int[]{KbdService.KBDTYPE_UNKONWN, KbdService.KBDTYPE_AU_AB3};
+                KbdService seqKbd = mock(KbdService.class, (p, m, a) -> {
+                    if (m.getName().equals("getCurrentKeyboardType")) {
+                        int idx = kbdReadCount[0]++;
+                        return Integer.valueOf(idx < seq0Then15.length ? seq0Then15[idx] : seq0Then15[seq0Then15.length - 1]);
+                    }
+                    return Integer.valueOf(0);
+                });
+                HMITerminal seqTerm = mock(HMITerminal.class, (p, m, a) -> {
+                    if (m.getName().equals("getPartialPopupManager")) return emptyPartials;
+                    if (m.getName().equals("getKbdService")) return seqKbd;
+                    return null;
+                });
+                HMIService seqHmi = mock(HMIService.class, (p, m, a) -> {
+                    if (m.getName().equals("getHMITerminal")) return seqTerm;
+                    if (m.getName().equals("getRootWindow")) return rootWindow;
+                    if (m.getName().equals("getDisplayManager")) return displayManager;
+                    if (m.getName().equals("getScreenManager")) return screenManager;
+                    if (m.getName().equals("getPopupManager")) return popupManager;
+                    if (m.getName().equals("getEventDispatcher")) return dispatcher;
+                    return null;
+                });
+                IFrameworkAccess seqFw = mock(IFrameworkAccess.class, (p, m, a) -> {
+                    String mn = m.getName();
+                    if (mn.equals("getHMIService")) return seqHmi;
+                    if (mn.equals("getSysConstManager")) return mockSysConst;
+                    if (mn.equals("getMonotonicTime")) return Long.valueOf(clock[0]);
+                    if (mn.equals("getKombiType")) return Integer.valueOf(1);
+                    if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+                    if (m.getReturnType() == int.class) return Integer.valueOf(0);
+                    return null;
+                });
+                de.audi.app.terminalmode.evo.EvoTMConfiguration seqEvo =
+                    new de.audi.app.terminalmode.evo.EvoTMConfiguration(seqFw);
+                kbdReadCount[0] = 0;
+                int snap0 = CursorPad.snapshotKeyboardType(seqFw);
+                if (!CursorPad.start(seqFw, seqEvo, dsi, snap0) || kbdReadCount[0] != 1)
+                    throw new AssertionError("0->15 start read KbdService more than once: reads=" + kbdReadCount[0]);
+                CursorPad.padTypeChanged();
+                if (CursorPad.isActive())
+                    throw new AssertionError("0->15 transition cached AB3 as supported instead of disabling");
+
+                /* Late KBDTYPE_UNKONWN (0) resolving to ALLINTOUCH (6) activates Rectangular cleanly! */
+                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO);
+                kbdReadCount[0] = 0;
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi) || !CursorPad.isActive() || kbdReadCount[0] != 1)
+                    throw new AssertionError("pending KBDTYPE_UNKONWN start failed or read >1 times");
+                kbdScript[0] = KbdService.KBDTYPE_AU_ALLINTOUCH;
+                CursorPad.padTypeChanged();
+                CursorPad lateAit = (CursorPad) fCur.get(null);
+                com.luka.carplay.input.PadGestures lateAitGest =
+                    (com.luka.carplay.input.PadGestures) fGest.get(lateAit);
+                if (!lateAitGest.isRectangularPad())
+                    throw new AssertionError("late KbdService resolution to ALLINTOUCH did not activate Rectangular");
+
+                /* Late AB3 (15) during held DDS_SELECT via padTypeChanged, TOUCH_PAD_MOVED_REL, and
+                 * fresh TOUCH_PAD_PRESSED: MUST emit DSI up (0/...), report isActive()==false, AND
+                 * swallow the matching DDS_SELECT release (plus recover cleanly if release is lost)! */
+                CarPlaySettingsUi.selectCursorPhysicalClick(1);
+                for (int mode = 0; mode < 4; mode++) {
+                    kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                    if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                        throw new AssertionError("late-AB3-held start failed mode=" + mode);
+                    clock[0] = 39000L + mode * 1000L;
+                    CursorPad.touchPadPressed(model, 300, 400, 0,
+                        padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 300, 400, 1));
+                    clock[0] += 50L;
+                    CursorPad.touchPadPositionMoved(model, 300, 400, 400, 400, 0,
+                        padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 400, 400, 1));
+                    clock[0] += 50L;
+                    CursorPad.touchPadReleased(model, 400, 400, 0,
+                        padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0], 400, 400, 0));
+                    clock[0] += 300L;
+                    int beforeHeld = contacts.size();
+                    if (!CursorPad.knobKey(dsi, true) || contacts.size() != beforeHeld + 1
+                            || !contacts.get(contacts.size() - 1).startsWith("1/"))
+                        throw new AssertionError("setup held knob press failed mode=" + mode);
+                    kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                    if (mode == 0 || mode == 3) {
+                        CursorPad.padTypeChanged();
+                    } else if (mode == 1) {
+                        CursorPad.touchPadPositionMoved(model, 0, 0, 10, 0, 0,
+                            padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_REL, clock[0] + 10L, 10, 0, 1));
+                    } else {
+                        CursorPad.touchPadPressed(model, 300, 400, 0,
+                            padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0] + 10L, 300, 400, 1));
+                    }
+                    if (CursorPad.isActive())
+                        throw new AssertionError("late AB3 during held knob stayed active mode=" + mode);
+                    if (contacts.size() != beforeHeld + 2 || !contacts.get(contacts.size() - 1).startsWith("0/"))
+                        throw new AssertionError("late AB3 during held knob stranded DSI down contact mode=" + mode);
+                    if (mode == 3) {
+                        /* Lost release recovery: fresh DDS_SELECT press must fall through to stock. */
+                        if (CursorPad.knobKey(dsi, true))
+                            throw new AssertionError("fresh DDS_SELECT press after lost release did not fall through");
+                    } else {
+                        if (!CursorPad.knobKey(dsi, false))
+                            throw new AssertionError("orphan DDS_SELECT release leaked to stock mode=" + mode);
+                    }
+                    if (fCur.get(null) != null)
+                        throw new AssertionError("unsupported teardown did not clear current mode=" + mode);
+                }
+
+                /* #230 R3 P2 #1a: Captured 1F finger on visible cursor + type->15 + DDS_SELECT press
+                 * MUST validate immediately, disable CursorPad with ZERO new DSI down, and pass
+                 * both press and release to stock! */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R3 1F-touch+AB3 start failed");
+                clock[0] = 43100L;
+                CursorPad.touchPadPressed(model, 300, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 300, 400, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadPositionMoved(model, 300, 400, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 400, 400, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadReleased(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0], 400, 400, 0));
+                clock[0] += 300L;
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 400, 400, 1));
+                int beforeTouchAb3 = contacts.size();
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                if (CursorPad.knobKey(dsi, true) || CursorPad.isActive()
+                        || contacts.size() != beforeTouchAb3 || CursorPad.knobKey(dsi, false))
+                    throw new AssertionError("captured 1F + late AB3 generated DSI click or split knob pair");
+
+                /* #230 R3 P2 #1b: Captured 2F swipe + type->15 + MOVED_REL/MOVED_ABS MUST emit 0/...
+                 * touch-up, disable CursorPad, and swallow the unmatched tail! */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R3 2F-swipe+AB3 start failed");
+                clock[0] = 43500L;
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 400, 400, 2));
+                clock[0] += 50L;
+                CursorPad.touchPadPositionMoved(model, 400, 400, 500, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 500, 400, 2));
+                int before2fAb3 = contacts.size();
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                CursorPad.touchPadPositionMoved(model, 0, 0, 10, 0, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_REL, clock[0] + 10L, 10, 0, 2));
+                if (CursorPad.isActive() || contacts.size() != before2fAb3 + 1
+                        || !contacts.get(contacts.size() - 1).startsWith("0/"))
+                    throw new AssertionError("captured 2F swipe + late AB3 did not end touch and disable");
+
+                /* #230 R3 P2 #2a: Lost DDS_SELECT release while held + type->15 + fresh DDS_SELECT press
+                 * MUST release stale DSI contact (0/...), disable CursorPad, and pass BOTH edges to stock! */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R3 lost-release+AB3 start failed");
+                clock[0] = 43700L;
+                CursorPad.touchPadPressed(model, 300, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 300, 400, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadPositionMoved(model, 300, 400, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 400, 400, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadReleased(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0], 400, 400, 0));
+                clock[0] += 300L;
+                int beforeLostRel = contacts.size();
+                if (!CursorPad.knobKey(dsi, true))
+                    throw new AssertionError("R3 lost-release setup press failed");
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3; /* release lost! */
+                if (CursorPad.knobKey(dsi, true) || CursorPad.isActive()
+                        || contacts.size() != beforeLostRel + 2
+                        || !contacts.get(contacts.size() - 1).startsWith("0/")
+                        || CursorPad.knobKey(dsi, false))
+                    throw new AssertionError("lost release + late AB3 stranded DSI down or split stock pair");
+
+                /* #230 R3 P2 #2b: Service stop/restart while consumed DDS_SELECT release is still
+                 * outstanding MUST still swallow that orphan release instead of leaking it to stock! */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R3 restart+release start failed");
+                clock[0] = 43900L;
+                CursorPad.touchPadPressed(model, 300, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 300, 400, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadPositionMoved(model, 300, 400, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 400, 400, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadReleased(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0], 400, 400, 0));
+                clock[0] += 300L;
+                if (!CursorPad.knobKey(dsi, true))
+                    throw new AssertionError("R3 restart setup press failed");
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                CursorPad.padTypeChanged();
+                CursorPad.ending(dsi);
+                CursorPad.start(scriptedFw, evoCfg, dsi); /* returns false at 15 */
+                if (!CursorPad.knobKey(dsi, false))
+                    throw new AssertionError("restart during held DDS_SELECT leaked orphan release to stock");
+
+                /* #230 R4 P2 #1: Hidden wake -> late AB3 -> rejecting move + ALL subsequent moves & lift
+                 * MUST be swallowed until lift (zero stock model calls), then fresh press passes to stock! */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R4 tail-swallow start failed");
+                final int[] stockTail = new int[3];
+                VirtualButtonModelGUI countModel = mock(VirtualButtonModelGUI.class, (p, m, a) -> {
+                    if (m.getName().equals("getID"))
+                        return Integer.valueOf(ICoreTerminalModeModelBank.TERMINAL_MODE_VIRTUAL_BUTTON);
+                    if (m.getName().equals("touchPadPressed")) stockTail[0]++;
+                    else if (m.getName().equals("touchPadPositionMoved")) stockTail[1]++;
+                    else if (m.getName().equals("touchPadReleased")) stockTail[2]++;
+                    else if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+                    else if (m.getReturnType() == int.class) return Integer.valueOf(0);
+                    return null;
+                });
+                clock[0] = 43950L;
+                CursorPad.touchPadPressed(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 20, 100, 1));
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                CursorPad.touchPadPositionMoved(countModel, 20, 100, 30, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 20L, 30, 100, 1));
+                if (CursorPad.isActive())
+                    throw new AssertionError("R4 tail-swallow did not disable CursorPad on rejecting move");
+                CursorPad.touchPadPositionMoved(countModel, 20, 100, 40, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 40L, 40, 100, 1));
+                CursorPad.touchPadPositionMoved(countModel, 20, 100, 240, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 60L, 240, 100, 1));
+                CursorPad.touchPadReleased(countModel, 240, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 80L, 240, 100, 0));
+                if (stockTail[0] != 0 || stockTail[1] != 0 || stockTail[2] != 0)
+                    throw new AssertionError("R4 leaked unmatched touch tail to stock: "
+                        + stockTail[0] + "/" + stockTail[1] + "/" + stockTail[2]);
+                /* Genuine fresh stroke after lift MUST pass to stock cleanly! */
+                CursorPad.touchPadPressed(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0] + 120L, 20, 100, 1));
+                CursorPad.touchPadReleased(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 140L, 20, 100, 0));
+                if (stockTail[0] != 1 || stockTail[2] != 1)
+                    throw new AssertionError("R4 blocked genuine fresh stock stroke after tail lift");
+
+                /* #230 R4 P2 #2 + Low: Direct repeat start() while DDS_SELECT is held MUST release
+                 * DSI touch contact (0/...) AND preserve orphan-release suppression; and an old
+                 * pending release arriving during a new provisional swipe MUST also validate late AB3! */
+                kbdScript[0] = KbdService.KBDTYPE_AU_TOUCHWHEEL;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R4 repeat-start setup failed");
+                clock[0] = 44100L;
+                CursorPad.touchPadPressed(model, 300, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 300, 400, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadPositionMoved(model, 300, 400, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 400, 400, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadReleased(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0], 400, 400, 0));
+                clock[0] += 300L;
+                int beforeRepeat = contacts.size();
+                if (!CursorPad.knobKey(dsi, true))
+                    throw new AssertionError("R4 repeat-start knob press failed");
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R4 repeat-start at UNKNOWN failed");
+                if (contacts.size() != beforeRepeat + 2 || !contacts.get(contacts.size() - 1).startsWith("0/"))
+                    throw new AssertionError("R4 repeat start() stranded held DSI down contact");
+                /* Start a 2F swipe in the new provisional session, flip to AB3, deliver old release! */
+                clock[0] += 50L;
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 400, 400, 2));
+                clock[0] += 50L;
+                CursorPad.touchPadPositionMoved(model, 400, 400, 500, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 500, 400, 2));
+                int beforeOldRel = contacts.size();
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                if (!CursorPad.knobKey(dsi, false))
+                    throw new AssertionError("R4 old pending release leaked to stock in new session");
+                if (CursorPad.isActive() || contacts.size() != beforeOldRel + 1
+                        || !contacts.get(contacts.size() - 1).startsWith("0/"))
+                    throw new AssertionError("R4 old pending release did not validate late AB3 on new provisional swipe");
+                /* Clean lift clears pendingTouchTailAfterStop before subsequent tests. */
+                CursorPad.touchPadReleased(model, 500, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 40L, 500, 400, 0));
+
+                /* #230 R5 P2: Hidden wake at UNKNOWN (0) -> stock DDS_SELECT press clears capture ->
+                 * type->15 -> DDS_SELECT release tears down -> same finger ABS 40, 240 + lift MUST
+                 * stay swallowed (zero stock moves/release), then fresh press passes to stock! */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R5 knob-takeover tail start failed");
+                stockTail[0] = 0; stockTail[1] = 0; stockTail[2] = 0;
+                clock[0] = 44500L;
+                CursorPad.touchPadPressed(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 20, 100, 1));
+                if (stockTail[0] != 0)
+                    throw new AssertionError("R5 hidden wake press leaked to stock");
+                if (CursorPad.knobKey(dsi, true))
+                    throw new AssertionError("R5 hidden DDS_SELECT press should go to stock");
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                if (CursorPad.knobKey(dsi, false) || CursorPad.isActive())
+                    throw new AssertionError("R5 DDS_SELECT release should go to stock and disable AB3");
+                CursorPad.touchPadPositionMoved(countModel, 20, 100, 40, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 40L, 40, 100, 1));
+                CursorPad.touchPadPositionMoved(countModel, 40, 100, 240, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 60L, 240, 100, 1));
+                CursorPad.touchPadReleased(countModel, 240, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 80L, 240, 100, 0));
+                if (stockTail[0] != 0 || stockTail[1] != 0 || stockTail[2] != 0)
+                    throw new AssertionError("R5 knob-takeover leaked touch tail to stock: "
+                        + stockTail[0] + "/" + stockTail[1] + "/" + stockTail[2]);
+                CursorPad.touchPadPressed(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0] + 120L, 20, 100, 1));
+                CursorPad.touchPadReleased(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 140L, 20, 100, 0));
+                if (stockTail[0] != 1 || stockTail[2] != 1)
+                    throw new AssertionError("R5 fresh stroke after knob-takeover lift did not reach stock");
+
+                /* #230 R5 Low: Old withheld touch tail across provisional restart MUST also validate
+                 * late AB3 on the new pad while swallowing the old tail! */
+                kbdScript[0] = KbdService.KBDTYPE_AU_TOUCHWHEEL;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R5 restart-tail setup failed");
+                stockTail[0] = 0; stockTail[1] = 0; stockTail[2] = 0;
+                CursorPad.touchPadPressed(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0] + 200L, 20, 100, 1));
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R5 provisional restart failed");
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                CursorPad.touchPadPositionMoved(countModel, 0, 0, 10, 0, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_REL, clock[0] + 220L, 10, 0, 1));
+                CursorPad.touchPadReleased(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 240L, 20, 100, 0));
+                if (CursorPad.isActive() || stockTail[0] != 0 || stockTail[1] != 0 || stockTail[2] != 0)
+                    throw new AssertionError("R5 old touch tail skipped provisional AB3 validation or leaked");
+
+                /* #230 R6 P2 #1: Resting finger after 4560 ms idle hide (real scheduled 80 ms
+                 * ticks past softTimeout + IDLE_HIDE_MS) MUST still wake & move cursor without lift! */
+                kbdScript[0] = KbdService.KBDTYPE_AU_TOUCHWHEEL;
+                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO);
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R6 idle-resume start failed");
+                CursorPad idlePad = (CursorPad) fCur.get(null);
+                com.luka.carplay.input.PadGestures idleGest =
+                    (com.luka.carplay.input.PadGestures) fGest.get(idlePad);
+                clock[0] = 45000L;
+                CursorPad.touchPadPressed(model, 300, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 300, 100, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadPositionMoved(model, 300, 100, 400, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 400, 100, 1));
+                clock[0] += 50L;
+                CursorPad.touchPadReleased(model, 400, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0], 400, 100, 0));
+                clock[0] += 300L;
+                int idleStartX = idleGest.x();
+                CursorPad.touchPadPressed(model, 400, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 400, 100, 1));
+                for (int step = 0; step < 57; step++) { /* 57 * 80 ms = 4560 ms -> hides after 4500 ms */
+                    clock[0] += 80L;
+                    int n = timers.size();
+                    for (int ti = 0; ti < n; ti++) timers.remove(0).dispatch();
+                }
+                if (fVis.getBoolean(idlePad))
+                    throw new AssertionError("R6 idle pad did not hide at 4560 ms");
+                for (int mx = 500; mx <= 700; mx += 100) {
+                    clock[0] += 50L;
+                    CursorPad.touchPadPositionMoved(model, mx - 100, 100, mx, 100, 0,
+                        padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], mx, 100, 1));
+                }
+                if (!fVis.getBoolean(idlePad) || idleGest.x() <= idleStartX)
+                    throw new AssertionError("R6 resting finger failed to resume after 4560 ms idle hide: vis="
+                        + fVis.getBoolean(idlePad) + " x=" + idleGest.x());
+                CursorPad.touchPadReleased(model, 700, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 40L, 700, 100, 0));
+
+                /* #230 R6 P2 #2: Stale blocked 2F after lost lift + D-pad switch + fresh stock 1F press
+                 * + late AB3 (or disconnect) MUST NOT swallow the moves/release of that fresh stock stroke! */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R6 stale-2f-dpad start failed");
+                clock[0] = 52000L;
+                CursorPad.touchPadPressed(countModel, 400, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 400, 100, 2));
+                clock[0] += 50L;
+                CursorPad.touchPadPositionMoved(countModel, 400, 100, 500, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0], 500, 100, 2));
+                CursorPad.hideOnDeactivate(); /* old lift lost! */
+                fMode.setInt(null, CarPlaySettingsUi.TOUCHPAD_MODE_DPAD);
+                stockTail[0] = 0; stockTail[1] = 0; stockTail[2] = 0;
+                clock[0] += 50L;
+                CursorPad.touchPadPressed(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 20, 100, 1));
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                CursorPad.touchPadPositionMoved(countModel, 20, 100, 40, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 40L, 40, 100, 1));
+                CursorPad.touchPadPositionMoved(countModel, 40, 100, 240, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 80L, 240, 100, 1));
+                CursorPad.touchPadReleased(countModel, 240, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 120L, 240, 100, 0));
+                fMode.setInt(null, CarPlaySettingsUi.TOUCHPAD_MODE_CURSOR);
+                if (stockTail[0] != 1 || stockTail[1] != 2 || stockTail[2] != 1)
+                    throw new AssertionError("R6 stale blocked 2F swallowed fresh stock stroke: "
+                        + stockTail[0] + "/" + stockTail[1] + "/" + stockTail[2]);
+
+                /* #230 R9 P2: Provisional (0) press started off-foreground -> foreground returns
+                 * BEFORE move 1 -> move 1 MUST keep forwarding to stock (so silent tracker updates)
+                 * instead of being swallowed at !pad.captured, and AB3 on move 2 gets full [1,2,1]! */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("R9 fg-return start failed");
+                stockTail[0] = 0; stockTail[1] = 0; stockTail[2] = 0;
+                fAppActive.setBoolean(null, false);
+                clock[0] = 52400L;
+                CursorPad.touchPadPressed(countModel, 20, 100, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, clock[0], 20, 100, 1));
+                fAppActive.setBoolean(null, true); /* foreground returns BEFORE move 1! */
+                CursorPad.touchPadPositionMoved(countModel, 20, 100, 120, 220, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 50L, 120, 220, 1));
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                CursorPad.touchPadPositionMoved(countModel, 120, 220, 240, 220, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, clock[0] + 100L, 240, 220, 1));
+                CursorPad.touchPadReleased(countModel, 240, 220, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, clock[0] + 150L, 240, 220, 0));
+                if (CursorPad.isActive() || stockTail[0] != 1 || stockTail[1] != 2 || stockTail[2] != 1)
+                    throw new AssertionError("R9 foreground return dropped move 1: active="
+                        + CursorPad.isActive() + " stock=" + stockTail[0] + "/" + stockTail[1] + "/" + stockTail[2]);
+
+                /* #230 R3 Low: Custom 1024 ITerminalModeConfiguration starting at UNKNOWN (0)
+                 * MUST still reject late AB3 (15) on refresh! */
+                ITerminalModeConfiguration custom1024 = mock(ITerminalModeConfiguration.class, (p, m, a) -> {
+                    String mn = m.getName();
+                    if (mn.equals("hasTouchpad")) return Boolean.TRUE;
+                    if (mn.equals("hasTouchscreen")) return Boolean.FALSE;
+                    if (mn.equals("getWindowResolutionX") || mn.equals("getTouchPadResolutionX")
+                            || mn.equals("getTouchPadResolutionY")) return Integer.valueOf(1024);
+                    if (mn.equals("getWindowResolutionY")) return Integer.valueOf(480);
+                    if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+                    return Integer.valueOf(0);
+                });
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, custom1024, dsi))
+                    throw new AssertionError("custom 1024 start at UNKNOWN failed");
+                kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
+                CursorPad.padTypeChanged();
+                if (CursorPad.isActive())
+                    throw new AssertionError("custom 1024 config cached late AB3 as supported");
+
+                /* Low #1: Hidden Round cursor wakePending must snapshot wake scale on down so a
+                 * live Round->Rectangular toggle does not phantom-wake on a stationary repeat. */
+                fCur.set(null, pad);
+                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_ROUND);
+                fVis.setBoolean(pad, false);
+                fStockGuard.setLong(pad, 0L);
+                clock[0] = 44000L;
+                CursorPad.touchPadPressed(model, 400, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 44000L, 400, 400, 1));
+                clock[0] = 44030L;
+                CursorPad.touchPadPositionMoved(model, 400, 400, 420, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 44030L, 420, 400, 1));
+                if (fVis.getBoolean(pad))
+                    throw new AssertionError("20u Round move unexpectedly woke cursor");
+                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_RECTANGULAR);
+                clock[0] = 44060L;
+                CursorPad.touchPadPositionMoved(model, 400, 400, 420, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 44060L, 420, 400, 1));
+                if (fVis.getBoolean(pad))
+                    throw new AssertionError("stationary move after live Round->Rect switch phantom-woke hidden cursor");
+                clock[0] = 44090L;
+                CursorPad.touchPadReleased(model, 420, 400, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 44090L, 420, 400, 0));
+                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO);
+                kbdType[0] = KbdService.KBDTYPE_AU_TOUCHWHEEL;
+                fCur.set(null, pad);
+
+                /* backKey when CarPlay is NOT foreground must hide visible cursor cleanly. */
+                fAppActive.setBoolean(null, false);
+                clock[0] = 38000L;
+                CursorPad.backKey(dsi, true);
+                if (fVis.getBoolean(pad))
+                    throw new AssertionError("backKey off-foreground did not hide cursor");
+                fAppActive.setBoolean(null, true);
             } finally {
                 fBusRun.setBoolean(bus, origBusRun);
                 fBusSock.set(bus, origBusSock);
@@ -448,6 +1177,7 @@ public class CursorClickTest {
             CarPlaySettingsUi.selectCursorSpeed(CarPlaySettingsUi.CURSOR_SPEED_DEFAULT);
             CarPlaySettingsUi.selectCursorPhysicalClick(CarPlaySettingsUi.CURSOR_PHYSICAL_CLICK_DEFAULT);
             CarPlaySettingsUi.selectCursorDoubleTap(CarPlaySettingsUi.CURSOR_DOUBLE_TAP_DEFAULT);
+            CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_DEFAULT);
             fReady.setBoolean(nc, origReady);
         }
 

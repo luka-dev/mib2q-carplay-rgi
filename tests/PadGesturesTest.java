@@ -609,11 +609,104 @@ public final class PadGesturesTest implements PadGestures.Output {
         check(on.events.isEmpty(), "disabling double-tap still clicked");
     }
 
+    /** #230: Q5/Q7 rectangular All-In-Touch (80A/4M0) physical 1:1 mm normalization. */
+    static void testRectangularPad() {
+        PadGesturesTest rt = new PadGesturesTest();
+        check(!rt.pad.isRectangularPad()
+            && Math.abs(rt.pad.padScaleX() - 1.0) < 1e-9
+            && Math.abs(rt.pad.padScaleY() - 1.0) < 1e-9
+            && Math.abs(rt.pad.padScaleDist() - 1.0) < 1e-9, "default must be Round 1:1");
+
+        rt.pad.setRectangularPad(true);
+        check(rt.pad.isRectangularPad()
+            && Math.abs(rt.pad.padScaleX() - PadGestures.RECT_PAD_SCALE_X) < 1e-9
+            && Math.abs(rt.pad.padScaleY() - PadGestures.RECT_PAD_SCALE_Y) < 1e-9,
+            "setRectangularPad(true) scales mismatch");
+
+        /* Physical 10 mm movement along X (76.174 u -> 76 u) vs Y (79.294 u -> 79 u) on AIT
+         * must produce nearly identical isotropic cursor displacement (~134 px at Normal 0.72),
+         * matching the B9 round touchwheel (~134 px per 10 mm)! */
+        rt.sample(1, 200, 200, 0, 100);
+        rt.sample(1, 206, 200, 0, 120); /* 6 * 2.45 = 14.7 u >= 10 u deadzone -> anchors at (206,200) */
+        rt.sample(1, 282, 200, 0, 200); /* +76 u (~10 mm X) -> ~+134 px */
+        int dxPx = rt.pad.x() - 512;
+        rt.sample(0, 282, 200, 0, 220);
+
+        rt.pad.recenter();
+        rt.sample(1, 200, 200, 0, 300);
+        rt.sample(1, 200, 206, 0, 320); /* exit deadzone in Y */
+        rt.sample(1, 200, 285, 0, 400); /* +79 u (~10 mm Y) -> ~+134 px */
+        int dyPx = rt.pad.y() - 240;
+        rt.sample(0, 200, 285, 0, 420);
+        check(dxPx >= 131 && dxPx <= 137, "AIT 10mm X travel out of range: " + dxPx);
+        check(dyPx >= 131 && dyPx <= 137, "AIT 10mm Y travel out of range: " + dyPx);
+        check(Math.abs(dxPx - dyPx) <= 2, "AIT X/Y not physically isotropic: dx=" + dxPx + " dy=" + dyPx);
+
+        /* Double-tap on AIT: 70 u apart = ~9.2 mm > ~8.57 mm (160 u TW) -> rejected;
+         * 50 u apart = ~6.6 mm <= 160 u TW -> clicks cleanly! */
+        rt.pad.setDoubleTapEnabled(true);
+        rt.events.clear();
+        rt.sample(1, 300, 300, 0, 1000);
+        rt.sample(0, 300, 300, 0, 1040);
+        rt.sample(1, 370, 300, 0, 1120); /* 70 * 2.45 = 171.5 > 160 -> far */
+        rt.sample(0, 370, 300, 0, 1160);
+        check(rt.events.isEmpty(), "AIT far double-tap (>160 normalized u) clicked");
+        rt.sample(1, 300, 300, 0, 2000);
+        rt.sample(0, 300, 300, 0, 2040);
+        rt.sample(1, 350, 300, 0, 2120); /* 50 * 2.45 = 122.5 <= 160 -> clicks */
+        rt.sample(0, 350, 300, 0, 2160);
+        check(rt.events.size() == 2, "AIT nearby double-tap did not click");
+        rt.events.clear();
+
+        /* Mid-stroke geometry toggle must NEVER emit a false double-tap click or phantom 2F drag! */
+        rt.sample(1, 300, 300, 0, 2400);
+        rt.sample(0, 300, 300, 0, 2440);
+        rt.sample(1, 370, 300, 0, 2520);
+        rt.pad.setRectangularPad(false); /* switch mid-tap: clears tap candidate and defers until lift */
+        check(rt.pad.isRectangularPad(), "mid-stroke setRectangularPad must defer until lift");
+        rt.sample(0, 370, 300, 0, 2560);
+        check(rt.events.isEmpty(), "mid-tap geometry toggle emitted false double-tap click");
+        check(!rt.pad.isRectangularPad(), "deferred Round geometry did not apply on lift");
+
+        rt.sample(2, 400, 400, 100, 2700);
+        rt.sample(2, 420, 400, 100, 2740); /* 20 u < 24 u SWIPE_ENGAGE_PAD on Round -> undecided */
+        rt.pad.setRectangularPad(true); /* switch mid-2F stroke: defers until lift */
+        rt.sample(2, 420, 400, 100, 2780); /* zero additional motion must NOT trigger drag */
+        check(rt.events.isEmpty(), "mid-2F geometry toggle emitted phantom swipe drag");
+        rt.sample(0, 420, 400, 0, 2820);
+        check(rt.pad.isRectangularPad(), "deferred Rectangular geometry did not apply on 2F lift");
+        rt.events.clear();
+
+        /* 2-finger asymmetric pinch on AIT: 15 mm spread (~40 raw dist u, centroid +57 raw u)
+         * MUST commit P2_PINCH instead of being misclassified as swipe! */
+        rt.sample(2, 400, 400, 100, 3000);
+        rt.sample(2, 457, 400, 140, 3040);
+        check(!rt.events.isEmpty() && rt.events.get(0)[0] == 2,
+            "AIT asymmetric pinch wrongly committed swipe: " + (rt.events.isEmpty() ? "none" : "" + rt.events.get(0)[0]));
+        rt.sample(0, 457, 400, 0, 3080);
+        rt.events.clear();
+
+        /* 2-finger horizontal swipe on AIT: 15 mm parallel move (~114 raw u) commits P2_SWIPE
+         * and covers enough screen width for clean page flipping! */
+        rt.sample(2, 500, 400, 100, 4000);
+        rt.sample(2, 386, 400, 101, 4040);
+        check(rt.events.size() >= 2 && rt.events.get(0)[0] == 1, "AIT 2F swipe did not emit 1-contact drag");
+        int aitSwipeDx = rt.events.get(0)[1] - rt.events.get(rt.events.size() - 1)[1];
+        check(aitSwipeDx >= 400, "AIT 2F horizontal swipe too weak: " + aitSwipeDx);
+        rt.sample(0, 386, 400, 0, 4080);
+
+        /* Toggling back to Round restores exact 1.0 scaling. */
+        rt.pad.setRectangularPad(false);
+        check(!rt.pad.isRectangularPad() && Math.abs(rt.pad.padScaleX() - 1.0) < 1e-9,
+            "switching back to Round did not restore 1.0 scale");
+    }
+
     public static void main(String[] args) {
         new PadGesturesTest().test();
         testNoSnapping(false);
         testNoSnapping(true);
         testDoubleTap();
-        System.out.println("PadGesturesTest PASS (wake-only tap, double-tap click+rewind+dedup, click-lock+65ms rewind, constant linear 1:1, zero snapping, zero coasting, rim clamp, softTimeout, cursor-anchored 2f swipe+pinch, 30000 fuzz)");
+        testRectangularPad();
+        System.out.println("PadGesturesTest PASS (wake-only tap, double-tap click+rewind+dedup, rectangular AIT 1:1 calibration, click-lock+65ms rewind, constant linear 1:1, zero snapping, zero coasting, rim clamp, softTimeout, cursor-anchored 2f swipe+pinch, 30000 fuzz)");
     }
 }

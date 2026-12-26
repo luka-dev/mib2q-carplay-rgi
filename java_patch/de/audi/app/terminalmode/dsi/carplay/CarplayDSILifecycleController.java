@@ -805,8 +805,15 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             serviceconfiguration.yOffset = this.this$0.configuration.getScreenOffsetY();
             serviceconfiguration.displayName = this.this$0.configuration.getScreenName();
             serviceconfiguration.useRightHandDrive = this.this$0.configuration.isRightHandDrive();
-            serviceconfiguration.touchpadXResolution = this.this$0.configuration.getTouchPadResolutionX();
-            serviceconfiguration.touchpadYResolution = this.this$0.configuration.getTouchPadResolutionY();
+            int kbdTypeSnapshot = CursorPad.snapshotKeyboardType(this.this$0.fw);
+            if (this.this$0.configuration instanceof de.audi.app.terminalmode.AbstractTerminalModeConfiguration) {
+                int padRes = CursorPad.touchpadResolutionForType(kbdTypeSnapshot);
+                serviceconfiguration.touchpadXResolution = padRes;
+                serviceconfiguration.touchpadYResolution = padRes;
+            } else {
+                serviceconfiguration.touchpadXResolution = this.this$0.configuration.getTouchPadResolutionX();
+                serviceconfiguration.touchpadYResolution = this.this$0.configuration.getTouchPadResolutionY();
+            }
             serviceconfiguration.bluetoothIdentities = new String[0];
             serviceconfiguration.startInNightMode = this.this$0
                 .tmManager
@@ -815,7 +822,14 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             serviceconfiguration.physicalDisplayHeight = this.this$0.configuration.getCarPlayPhysicalDisplayHeight();
             serviceconfiguration.physicalDisplayWidth = this.this$0.configuration.getCarPlayPhysicalDisplayWidth();
             if (CursorPad.start(this.this$0.fw, this.this$0.configuration,
-                    this.this$0.dsiCarplaySafe)) b0 |= 4;
+                    this.this$0.dsiCarplaySafe, kbdTypeSnapshot)) {
+                b0 |= 4;
+                if (serviceconfiguration.touchpadXResolution != 1024
+                        || serviceconfiguration.touchpadYResolution != 1024) {
+                    serviceconfiguration.touchpadXResolution = 1024;
+                    serviceconfiguration.touchpadYResolution = 1024;
+                }
+            }
             try {
                 ConsoleKeyCarPlay.install(this.this$0.fw);
             } catch (Throwable t) { }
@@ -1973,7 +1987,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
              * When touch-cursor is visible, pressing the physical knob clicks/drags
              * at the cursor position instead of firing stock knob focus-select.
              * When cursor is hidden, DDS_SELECT falls through to stock CarPlay select.
-             * Any other hard key immediately hides the cursor. */
+             * Physical BACK keeps an already-visible cursor awake across CarPlay back
+             * navigation; rotary turns and other hard keys immediately hide the cursor. */
             if (Key.DDS_SELECT.is(key)) {
                 boolean pressed = keystate.is(KeyState.PRESSED);
                 boolean released = keystate.is(KeyState.RELEASED);
@@ -1981,6 +1996,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                         && CursorPad.knobKey(this.this$0.dsiCarplaySafe, pressed)) {
                     return;
                 }
+            } else if (Key.BACK.is(key)) {
+                CursorPad.backKey(this.this$0.dsiCarplaySafe, keystate.is(KeyState.PRESSED));
             } else {
                 CursorPad.stockInput(this.this$0.dsiCarplaySafe);
             }
@@ -2115,13 +2132,18 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     1, screenActive, (TouchEvent[])screen.toArray(new TouchEvent[screen.size()]));
             }
             if (padCount > 0 && padActive == 1) {
+                boolean isPressed = atouchevent[padFirstActive].getTouchState()
+                    == de.audi.app.terminalmode.keyevents.TouchEvent.TOUCH_STATE_PRESSED;
                 if (CarPlaySettingsUi.isTouchpadCursorMode() && CursorPad.isActive()) {
-                    c.onTouchEnd();
-                } else {
-                    if (atouchevent[padFirstActive].getTouchState()
-                            == de.audi.app.terminalmode.keyevents.TouchEvent.TOUCH_STATE_PRESSED) {
+                    if (CursorPad.isProvisional()) {
+                        if (isPressed) c.onTouchEnd();
+                        c.trackOneFingerSilent(atouchevent[padFirstActive].getCurrentX(),
+                            atouchevent[padFirstActive].getCurrentY());
+                    } else {
                         c.onTouchEnd();
                     }
+                } else {
+                    if (isPressed) c.onTouchEnd();
                     c.onOneFinger(atouchevent[padFirstActive].getCurrentX(),
                         atouchevent[padFirstActive].getCurrentY());
                 }

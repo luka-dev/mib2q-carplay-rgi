@@ -7,6 +7,8 @@ import de.audi.app.terminalmode.ITerminalModeConfiguration;
 import de.audi.app.terminalmode.dsi.carplay.DSICarplaySafe;
 import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.HMIService;
+import de.audi.atip.hmi.HMITerminal;
+import de.audi.atip.hmi.KbdService;
 import de.audi.atip.hmi.event.RunnableEvent;
 import de.audi.atip.hmi.event.TouchEvent;
 import de.audi.atip.hmi.modelaccess.VirtualButtonModelGUI;
@@ -18,7 +20,7 @@ import de.audi.atip.model.ICoreTerminalModeModelBank;
 
 /**
  * MU1316/MHI2Q touch-cursor controller.
- *  - Deliberate 1-finger slide (>= ~1.85 mm) or 2-finger gesture wakes the hidden cursor;
+ *  - Deliberate 1-finger slide (>= ~2.25 mm) or 2-finger gesture wakes the hidden cursor;
  *    bare touch-down / knob-click finger squish / capacitive tap while hidden never pop up
  *    the cursor, so pressing the physical knob always lands on the stock CarPlay focus.
  *  - Physical knob press (DDS_SELECT) clicks / click-and-drags while visible (after a brief
@@ -37,14 +39,31 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private static final long IDLE_HIDE_MS = 4500L;
     /** After 10 s of inactivity, next wake starts cleanly from the screen center. */
     private static final long RECENTER_IDLE_MS = 10000L;
-    /** Minimum 1-finger slide (pad units, ~1.85 mm on 45 mm B9 pad) required to wake a hidden cursor. */
+    /** Minimum 1-finger slide (pad units, ~2.25 mm on 48 mm B9 touchwheel) required to wake a hidden cursor. */
     private static final double WAKE_MOVE_PAD = 42.0;
     /** Ignore rim-to-top brush right after rotating/clicking the physical knob. */
     private static final long STOCK_INPUT_WAKE_GUARD_MS = 250L;
     /** A knob press arriving immediately after cursor wake was an accidental brush during knob click. */
     private static final long WAKE_CLICK_GUARD_MS = 200L;
 
+    private static final int KBDTYPE_MISSING = -1;
+
     private static CursorPad current;
+    /** Survives stop()/restart if a DDS_SELECT press was consumed before teardown so the
+     *  matching release is still swallowed instead of leaking an orphan release to stock. */
+    private static boolean pendingKnobReleaseAfterStop;
+    /** True from the moment CursorPad withholds a physical TOUCH_PAD_PRESSED (phase 0)
+     *  from stock until TOUCH_PAD_RELEASED (phase 2) arrives or a fresh TOUCH_PAD_PRESSED
+     *  is handed to stock. Independent of cursor visibility, wake, knob takeover, or idle. */
+    private static boolean withheldPressActive;
+    /** Dual of withheldPressActive: true when the current physical TOUCH_PAD_PRESSED was
+     *  forwarded to stock (e.g. under a popup, off-foreground, or in D-pad mode) until lift
+     *  or a new press. Allows a provisional (KBDTYPE_UNKONWN) session to keep silent stock
+     *  tracking intact across foreground return without dropping mid-stroke samples. */
+    private static boolean forwardedStockPressActive;
+    /** Survives stop()/teardown while withheldPressActive is true, swallowing unmatched
+     *  MOVE/RELEASE tail until lift or a genuine fresh touch-down. */
+    private static boolean pendingTouchTailAfterStop;
     private final IFrameworkAccess fw;
     private final DSICarplaySafe destination;
     private final PadGestures gestures;
@@ -54,22 +73,101 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private final int ox, oy;
     private boolean captured, visible, wakePending, scheduled, failed, moving, knobPressConsumed;
     private int wakeDownX, wakeDownY;
+    private double wakeScaleX = 1.0, wakeScaleY = 1.0;
     private long lastInput, wakeTime, stockInputGuardUntil;
     private Runnable pendingClickUp;
     private int clickX, clickY;
+    private final boolean resolvedAtStart;
+    private int detectedKbdType = KbdService.KBDTYPE_UNKONWN;
     /** Last logged input owner: 0 = not logged yet, 1 = cursor, 2 = cursor unavailable (DPAD off), 3 = DPAD. */
     private int loggedOwner;
 
     private CursorPad(IFrameworkAccess f, ITerminalModeConfiguration c, DSICarplaySafe d) {
+        this(f, c, d, c.getTouchPadResolutionX(),
+            isSupported1024KeyboardType(snapshotKeyboardType(f)), snapshotKeyboardType(f));
+    }
+
+    private CursorPad(IFrameworkAccess f, ITerminalModeConfiguration c, DSICarplaySafe d,
+                      int padResolution, boolean resolved, int kbdTypeSnapshot) {
         fw = f; hmi = f.getHMIService(); destination = d;
+        resolvedAtStart = resolved;
         ox = c.getScreenOffsetX(); oy = c.getScreenOffsetY();
         boolean rhd = c.isRightHandDrive();
         gestures = new PadGestures(c.getWindowResolutionX(), c.getWindowResolutionY(),
-            c.getTouchPadResolutionX(), rhd, this);
+            padResolution, rhd, this);
+        detectedKbdType = (kbdTypeSnapshot == KBDTYPE_MISSING)
+            ? KbdService.KBDTYPE_UNKONWN : kbdTypeSnapshot;
+        gestures.setRectangularPad(resolveRectangularPad());
         gestures.setGain(CarPlaySettingsUi.cursorGain());
         gestures.setDoubleTapEnabled(CarPlaySettingsUi.isCursorDoubleTapEnabled());
         PadTrace.init(f.getMonotonicTime(), c.getWindowResolutionX(), c.getWindowResolutionY(),
-            c.getTouchPadResolutionX(), rhd, false, pinch.available());
+            padResolution, rhd, false, pinch.available());
+    }
+
+    /** Single-read snapshot of terminal 0 KbdService keyboard type, or KBDTYPE_MISSING (-1)
+     *  if HMI/terminal/KbdService is absent or throws. Used so service configuration and
+     *  CursorPad admission share one consistent value without multi-read races or NPEs. */
+    public static int snapshotKeyboardType(IFrameworkAccess fw) {
+        return (fw != null) ? detectKeyboardType(fw.getHMIService()) : KBDTYPE_MISSING;
+    }
+
+    /** Exact stock AbstractTerminalModeConfiguration.getSquareTouchPadResolution() mapping
+     *  for a single KbdService keyboard type snapshot (5/6 -> 1024, everything else -> 256). */
+    public static int touchpadResolutionForType(int kbdType) {
+        return isSupported1024KeyboardType(kbdType) ? 1024 : 256;
+    }
+
+    private static int detectKeyboardType(HMIService hmi) {
+        if (hmi == null) return KBDTYPE_MISSING;
+        try {
+            HMITerminal term = hmi.getHMITerminal(0);
+            KbdService kbd = (term != null) ? term.getKbdService() : null;
+            return (kbd != null) ? kbd.getCurrentKeyboardType() : KBDTYPE_MISSING;
+        } catch (Throwable t) {
+            return KBDTYPE_MISSING;
+        }
+    }
+
+    private static boolean isSupported1024KeyboardType(int kbdType) {
+        return kbdType == KbdService.KBDTYPE_AU_TOUCHWHEEL
+            || kbdType == KbdService.KBDTYPE_AU_ALLINTOUCH;
+    }
+
+    /** Re-queries KbdService when startup saw KBDTYPE_UNKONWN (0). Returns false and
+     *  cleanly tears down (releasing any held DSI contact and preserving orphan
+     *  DDS_SELECT release suppression across teardown/restart) if late initialization
+     *  reveals unsupported hardware (e.g. 256x256 AB3 keypanel). */
+    private boolean refreshKeyboardTypeIfUnknown() {
+        if (detectedKbdType != KbdService.KBDTYPE_UNKONWN) return true;
+        int kbdType = detectKeyboardType(hmi);
+        if (kbdType == KBDTYPE_MISSING || kbdType == KbdService.KBDTYPE_UNKONWN) return true;
+        detectedKbdType = kbdType;
+        if (!resolvedAtStart && !isSupported1024KeyboardType(kbdType)) {
+            Log.i("CursorPad", "Late KbdService resolved unsupported keypanel type "
+                + kbdType + "; disabling touch cursor");
+            disableUnsupported();
+            return false;
+        }
+        if (!resolvedAtStart && CarPlaySettingsUi.isTouchpadCursorMode()) {
+            TouchpadController.getInstance().onTouchEnd();
+        }
+        gestures.setRectangularPad(resolveRectangularPad());
+        return true;
+    }
+
+    /** Unwind all active touch contacts/visuals and stop immediately when late KbdService
+     *  resolves unsupported hardware. Any consumed DDS_SELECT press or active touchpad
+     *  contact tail is handed off inside stop() so stock never sees an orphan release or
+     *  unmatched mid-stroke movement. */
+    private void disableUnsupported() {
+        stop(destination);
+    }
+
+    private boolean resolveRectangularPad() {
+        int pref = CarPlaySettingsUi.getTouchpadType();
+        if (pref == CarPlaySettingsUi.TOUCHPAD_TYPE_RECTANGULAR) return true;
+        if (pref == CarPlaySettingsUi.TOUCHPAD_TYPE_ROUND) return false;
+        return detectedKbdType == KbdService.KBDTYPE_AU_ALLINTOUCH;
     }
 
     /**
@@ -97,6 +195,14 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         finishClick();
         gestures.cancel();
         hideVisual();
+    }
+
+    /** Live update from MMI CarPlay Settings ("Touchpad Type": Auto / Round / Rectangular). */
+    public static synchronized void padTypeChanged() {
+        CursorPad pad = current;
+        if (pad == null || pad.failed) return;
+        if (!pad.refreshKeyboardTypeIfUnknown()) return;
+        pad.gestures.setRectangularPad(pad.resolveRectangularPad());
     }
 
     /** Live update from MMI CarPlay Settings ("Cursor Speed"). */
@@ -135,12 +241,45 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     public static synchronized boolean start(IFrameworkAccess fw, ITerminalModeConfiguration c, DSICarplaySafe d) {
+        return start(fw, c, d, snapshotKeyboardType(fw));
+    }
+
+    public static synchronized boolean start(IFrameworkAccess fw, ITerminalModeConfiguration c, DSICarplaySafe d,
+                                             int kbdTypeSnapshot) {
         if (current != null) stop(current.destination);
         try {
             if (!c.hasTouchpad() || c.hasTouchscreen() || fw.getKombiType() == 4
-                    || c.getTouchPadResolutionX() != 1024 || c.getTouchPadResolutionY() != 1024
                     || c.getWindowResolutionX() != 1024 || c.getWindowResolutionY() != 480) return false;
-            current = new CursorPad(fw, c, d);
+            int padX;
+            int padY;
+            if (c instanceof de.audi.app.terminalmode.AbstractTerminalModeConfiguration) {
+                /* Derive stock touchpad resolution from the single KbdService snapshot so
+                 * startup never re-reads volatile KbdListener state or NPEs on null KbdService. */
+                padX = touchpadResolutionForType(kbdTypeSnapshot);
+                padY = padX;
+            } else {
+                padX = c.getTouchPadResolutionX();
+                padY = c.getTouchPadResolutionY();
+            }
+            boolean resolved = isSupported1024KeyboardType(kbdTypeSnapshot);
+            if (padX == 1024 && padY == 1024) {
+                /* Reject known unsupported keyboard type even if a non-stock config claims 1024. */
+                if (kbdTypeSnapshot != KBDTYPE_MISSING
+                        && kbdTypeSnapshot != KbdService.KBDTYPE_UNKONWN
+                        && !resolved) {
+                    return false;
+                }
+            } else if (padX == 256 && padY == 256 && kbdTypeSnapshot == KbdService.KBDTYPE_UNKONWN) {
+                /* Stock AbstractTerminalModeConfiguration maps KBDTYPE_UNKONWN (0) to 256
+                 * before DSIKeyPanel delivers the real keypanel type (5 or 6). Start with
+                 * 1024 logical scaling and validate once KbdService resolves. */
+                padX = 1024;
+                padY = 1024;
+                resolved = false;
+            } else {
+                return false;
+            }
+            current = new CursorPad(fw, c, d, padX, resolved, kbdTypeSnapshot);
             return true;
         } catch (RuntimeException e) {
             Log.w("CursorPad", "Stock input selected: " + e);
@@ -153,6 +292,15 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     /** True while CursorPad has an active, non-failed instance on supported hardware. */
     public static synchronized boolean isActive() {
         return current != null && !current.failed;
+    }
+
+    /** True while CursorPad is active provisionally before KBDTYPE_UNKONWN resolves. */
+    public static synchronized boolean isProvisional() {
+        return current != null && current.isProvisionalInstance();
+    }
+
+    private boolean isProvisionalInstance() {
+        return !failed && !resolvedAtStart && detectedKbdType == KbdService.KBDTYPE_UNKONWN;
     }
 
     /** Hide cursor visual and release any held touch without destroying the active instance
@@ -171,18 +319,22 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     public static synchronized void ending(DSICarplaySafe d) {
-        if (current != null && current.destination == d) {
-            try { current.gestures.cancel(); }
-            catch (RuntimeException e) { Log.w("CursorPad", "Touch release during teardown: " + e); }
-            finally { stop(d); }
-        }
+        stop(d);
     }
 
     public static synchronized void stop(DSICarplaySafe d) {
         if (current != null && current.destination == d) {
             CursorPad old = current;
+            if (old.knobPressConsumed) {
+                pendingKnobReleaseAfterStop = true;
+            }
+            if (withheldPressActive) {
+                pendingTouchTailAfterStop = true;
+            }
             try { old.finishClick(); }
             catch (RuntimeException e) { Log.w("CursorPad", "Tap release during teardown: " + e); }
+            try { old.gestures.cancel(); }
+            catch (RuntimeException e) { Log.w("CursorPad", "Touch release during teardown: " + e); }
             old.pinch.release();
             old.visible = false;
             old.wakePending = false;
@@ -193,7 +345,6 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             catch (RuntimeException ignored) { } catch (LinkageError ignored) { }
             PadTrace.close();
             current = null;
-            old.captured = false;
         }
     }
 
@@ -224,6 +375,55 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     /**
+     * Physical BACK hard key: keeps an already-visible touch cursor awake across
+     * CarPlay back navigation instead of hiding it via stockInput().
+     *  - While hidden: no-op (never wakes cursor or resets idle recenter timer).
+     *  - While visible: unwinds any held knob drag, pending click, or 2-finger contact
+     *    cleanly (keeping knobPressConsumed armed so a subsequent DDS_SELECT release stays
+     *    swallowed), cancels any armed single-tap pair, refreshes idle fade timer, and
+     *    redraws full opacity if still foreground.
+     */
+    public static synchronized void backKey(DSICarplaySafe d, boolean pressed) {
+        CursorPad pad = current;
+        if (pad == null || pad.destination != d || pad.failed) return;
+        try {
+            if (!pad.refreshKeyboardTypeIfUnknown()) return;
+            if (!pad.visible) return;
+            if (!pad.cursorUsable() || pad.foreground() == null) {
+                pad.captured = false;
+                pad.release();
+                return;
+            }
+            long now = pad.fw.getMonotonicTime();
+            if (pressed) {
+                pad.finishClick();
+                if (pad.gestures.knobHeld()) {
+                    pad.gestures.knobUp(now);
+                }
+                if (pad.gestures.isTwoFingers()) {
+                    pad.gestures.cancel(now);
+                    /* Drop capture so trailing motion stays swallowed while a lost lift
+                     * followed by a fresh touch-down still triggers clearStaleBlock(). */
+                    pad.captured = false;
+                } else {
+                    pad.gestures.clearTapCandidate(now);
+                }
+            }
+            pad.lastInput = now;
+            if (pad.draw(1.0F, now)) {
+                pad.schedule();
+            } else {
+                pad.captured = false;
+                pad.release();
+            }
+        } catch (RuntimeException e) {
+            pad.fail(e);
+        } catch (LinkageError e) {
+            pad.fail(e);
+        }
+    }
+
+    /**
      * Physical rotary push button (DDS_SELECT): while the cursor is visible
      * (or a knob-drag is in progress), pressing the whole knob clicks/drags
      * at the cursor position and swallows the stock focus-select key.
@@ -231,20 +431,40 @@ public final class CursorPad implements PadGestures.Output, Runnable {
      */
     public static synchronized boolean knobKey(DSICarplaySafe d, boolean pressed) {
         CursorPad pad = current;
+        if (pressed) {
+            pendingKnobReleaseAfterStop = false;
+        } else if (pendingKnobReleaseAfterStop
+                && (pad == null || pad.destination != d || pad.failed
+                    || (!pad.gestures.knobHeld() && !pad.knobPressConsumed))) {
+            pendingKnobReleaseAfterStop = false;
+            if (pad != null && pad.destination == d && !pad.failed) {
+                try { pad.refreshKeyboardTypeIfUnknown(); }
+                catch (RuntimeException e) { pad.fail(e); }
+                catch (LinkageError e) { pad.fail(e); }
+            }
+            return true;
+        }
         if (pad == null || pad.destination != d || pad.failed) return false;
         try {
             if (pressed) {
-                /* A fresh physical press invalidates any stale consumed-press flag left behind
-                 * if a prior release was lost across a focus/screen transition. */
+                /* A fresh physical press invalidates any stale held contact or consumed-press flag
+                 * left behind if a prior release was lost across a focus/screen transition. */
+                if (pad.gestures.knobHeld()) {
+                    pad.gestures.knobUp(pad.fw.getMonotonicTime());
+                }
                 pad.knobPressConsumed = false;
+                if (!pad.refreshKeyboardTypeIfUnknown()) {
+                    return false;
+                }
                 if (!pad.cursorUsable()) { pad.release(); return false; }
                 Screen screen = pad.foreground();
                 if (screen == null) {
                     pad.release();
                     return false;
                 }
-                /* Swallow accidental knob push during 2-finger swipe/pinch (and its matching release). */
-                if (pad.gestures.isTwoFingers()) {
+                /* Swallow accidental knob push during an active or BACK-cancelled 2-finger
+                 * gesture while the cursor is visible (and its matching release) until lift. */
+                if (pad.visible && (pad.gestures.isTwoFingers() || pad.gestures.isBlockedMultiFinger())) {
                     pad.knobPressConsumed = true;
                     return true;
                 }
@@ -298,6 +518,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.knobPressConsumed = false;
                     long now = pad.fw.getMonotonicTime();
                     pad.gestures.knobUp(now);
+                    if (!pad.refreshKeyboardTypeIfUnknown()) {
+                        PadTrace.knob(now, false, true, pad.gestures.x(), pad.gestures.y(), 0, 0);
+                        return true;
+                    }
                     pad.lastInput = now;
                     Screen screen = pad.foreground();
                     if (screen != null && pad.visible) {
@@ -311,7 +535,11 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 }
                 if (pad.knobPressConsumed) {
                     pad.knobPressConsumed = false;
+                    pad.refreshKeyboardTypeIfUnknown();
                     return true;
+                }
+                if (!pad.refreshKeyboardTypeIfUnknown()) {
+                    return false;
                 }
                 /* Stock knob click released: keep a brief guard against finger-lift rebound waking cursor. */
                 if (!pad.visible) {
@@ -457,6 +685,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             /* Never let a superseded session's runnable touch the shared native overlay. */
             if (current != this) return;
             try {
+                if (!refreshKeyboardTypeIfUnknown()) return;
                 boolean active = gestures.touching() || gestures.knobHeld() || gestures.isCoasting();
                 Screen screen = (visible || active) ? foreground() : null;
                 long now = fw.getMonotonicTime();
@@ -493,6 +722,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     private void fail(Throwable e) {
+        if (knobPressConsumed) {
+            pendingKnobReleaseAfterStop = true;
+            knobPressConsumed = false;
+        }
         failed = true; visible = false; wakePending = false; wakeTime = 0L;
         try { finishClick(); } catch (RuntimeException ignored) { }
         try { gestures.cancel(); } catch (RuntimeException ignored) { }
@@ -501,18 +734,81 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     private static synchronized boolean handle(VirtualButtonModelGUI m, int terminal, TouchEvent event, int phase) {
-        CursorPad pad = current;
-        if (pad == null || terminal != 0
+        if (terminal != 0
                 || (m.getID() != ICoreTerminalModeModelBank.TERMINAL_MODE_TOUCH_MEDIA_HANDLER_VIRTUAL_BUTTON
                     && m.getID() != ICoreTerminalModeModelBank.TERMINAL_MODE_VIRTUAL_BUTTON)) return false;
         if (event == null) return false;
-        boolean cursorMode = CarPlaySettingsUi.isTouchpadCursorMode();
         int id = event.getID();
         boolean hardwareTap = phase == 0 &&
             (id == TouchEvent.TOUCH_PAD_TAPPED || id == TouchEvent.TOUCH_PAD_DOUBLETAPPED);
+        boolean isPress = phase == 0 && !hardwareTap && id == TouchEvent.TOUCH_PAD_PRESSED;
+        boolean isRelease = phase == 2 && id == TouchEvent.TOUCH_PAD_RELEASED;
+        boolean isPadMotionOrRelease =
+            (phase == 1 && (id == TouchEvent.TOUCH_PAD_MOVED_ABS
+                || id == TouchEvent.TOUCH_PAD_MOVED_REL || id == TouchEvent.TOUCH_PAD_SCROLL))
+            || isRelease
+            || hardwareTap;
+        boolean consumed = handleBody(m, event, phase, id, hardwareTap, isPress, isRelease, isPadMotionOrRelease);
+        if (isPress) {
+            withheldPressActive = consumed;
+            forwardedStockPressActive = !consumed;
+            if (!consumed) {
+                CursorPad active = current;
+                if (active != null) {
+                    active.captured = false;
+                    active.gestures.clearStaleBlock();
+                }
+            }
+        } else if (isRelease) {
+            withheldPressActive = false;
+            forwardedStockPressActive = false;
+            pendingTouchTailAfterStop = false;
+        }
+        return consumed;
+    }
+
+    private static boolean handleBody(VirtualButtonModelGUI m, TouchEvent event, int phase, int id,
+                                      boolean hardwareTap, boolean isPress, boolean isRelease,
+                                      boolean isPadMotionOrRelease) {
+        if (pendingTouchTailAfterStop) {
+            if (isPress) {
+                /* Genuine new touch-down (prior lift was lost): clear tail suppression. */
+                pendingTouchTailAfterStop = false;
+                withheldPressActive = false;
+                forwardedStockPressActive = false;
+            } else if (isPadMotionOrRelease) {
+                CursorPad active = current;
+                if (active != null && !active.failed) {
+                    try { active.refreshKeyboardTypeIfUnknown(); }
+                    catch (RuntimeException e) { active.fail(e); }
+                    catch (LinkageError e) { active.fail(e); }
+                }
+                return true;
+            }
+        }
+        CursorPad pad = current;
+        if (pad == null) return false;
+        boolean cursorMode = CarPlaySettingsUi.isTouchpadCursorMode();
         boolean owned = pad.captured;
+        boolean hadTail = withheldPressActive;
+        if (!pad.refreshKeyboardTypeIfUnknown()) {
+            /* Swallow the tail of any withheld gesture instead of handing unmatched
+             * MOVE/RELEASE to stock; let fresh touch-downs go to stock. */
+            if (isPress) {
+                pendingTouchTailAfterStop = false;
+                return false;
+            }
+            return hadTail && isPadMotionOrRelease;
+        }
+        if (forwardedStockPressActive && !owned && !isPress && pad.isProvisionalInstance()
+                && isPadMotionOrRelease) {
+            /* A genuine stock press (e.g. started under a popup or off-foreground) continues
+             * through the provisional silent tracker even if foreground returns before lift,
+             * so late AB3 handoff never drops move 1 or replays muted ticks. */
+            return false;
+        }
         if (phase == 1 && (id == TouchEvent.TOUCH_PAD_MOVED_REL || id == TouchEvent.TOUCH_PAD_SCROLL)) {
-            if (owned) return true;
+            if (owned || withheldPressActive) return true;
             if (!cursorMode || !CarPlayApp.isActive()) return false;
             try { return pad.foreground() != null; }
             catch (RuntimeException e) { pad.fail(e); return false; }
@@ -524,10 +820,16 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         try {
             if (!cursorMode) {
                 /* D-pad mode selected in settings: hand touchpad events to stock TouchpadController.
-                 * Only the remainder of a gesture already captured before a live mode switch is swallowed. */
+                 * A genuine fresh 1-finger down always goes to stock (retiring any stale capture
+                 * from a lost lift); only the tail of an in-flight withheld stroke is swallowed. */
                 pad.cursorUsable();
                 if (owned || pad.visible) pad.release();
-                return owned;
+                if (isPress && event.getFingerCount() <= 1) {
+                    pad.captured = false;
+                    pad.gestures.clearStaleBlock();
+                    return false;
+                }
+                return owned || (withheldPressActive && isPadMotionOrRelease);
             }
             /* Check foreground CarPlay screen + popup state BEFORE swallowing for failed/unready
              * cursor, so Android Auto / MirrorLink / blocking popups always receive touchpad input. */
@@ -538,7 +840,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     event.isPalm(), event.isConsumed(), screen != null,
                     pad.gestures.x(), pad.gestures.y(), 0, 0, false);
                 pad.release();
-                return owned;
+                if (isPress && event.getFingerCount() <= 1) {
+                    pad.captured = false;
+                    pad.gestures.clearStaleBlock();
+                    return false;
+                }
+                return owned || (withheldPressActive && isPadMotionOrRelease);
             }
             /* Cursor mode selected on foreground CarPlay screen: DPAD is strictly OFF. */
             if (pad.failed || !pad.cursorUsable()) {
@@ -590,6 +897,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     pad.wakePending = true;
                     pad.wakeDownX = event.getX();
                     pad.wakeDownY = event.getY();
+                    pad.wakeScaleX = pad.gestures.padScaleX();
+                    pad.wakeScaleY = pad.gestures.padScaleY();
                     PadTrace.pad(pad.fw.getMonotonicTime(), phase, id, event.getFingerCount(),
                         event.getX(), event.getY(), event.getDistance(), event.getAngle(),
                         false, false, true, pad.gestures.x(), pad.gestures.y(), 0, 0, false);
@@ -625,8 +934,8 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                         pad.wakeDownY = event.getY();
                         return true;
                     }
-                    double wdx = (double)(event.getX() - pad.wakeDownX);
-                    double wdy = (double)(event.getY() - pad.wakeDownY);
+                    double wdx = (double)(event.getX() - pad.wakeDownX) * pad.wakeScaleX;
+                    double wdy = (double)(event.getY() - pad.wakeDownY) * pad.wakeScaleY;
                     if (wdx * wdx + wdy * wdy < WAKE_MOVE_PAD * WAKE_MOVE_PAD) {
                         return true;
                     }

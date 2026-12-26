@@ -2163,6 +2163,11 @@ CM_TEXTS_EXTRA = {
         "Double-tap the touchpad to click under the cursor",
         "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
         "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay.",
+        "Touchpad Type",
+        "Auto",
+        "Round (A4/A5)",
+        "Rectangular (Q5/Q7)",
+        "Calibrate cursor scaling for round or rectangular touchpad",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2243,6 +2248,11 @@ CM_TEXTS_EXTRA = {
         "Auf das Touchpad doppeltippen, um am Zeiger zu klicken",
         "WLAN-SSID ausgeblendet - Sichtbarkeit in MMI-WLAN aktivieren",
         "Die WLAN-Hotspot-SSID ist ausgeblendet. Sichtbarkeit in den MMI-WLAN-Einstellungen f\u00fcr Wireless CarPlay aktivieren.",
+        "Touchpad-Typ",
+        "Automatisch",
+        "Rund (A4/A5)",
+        "Rechteckig (Q5/Q7)",
+        "Cursor-Skalierung f\u00fcr rundes oder rechteckiges Touchpad",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2323,6 +2333,11 @@ CM_TEXTS_EXTRA = {
         "\u0414\u0432\u043e\u0439\u043d\u043e\u0435 \u043a\u0430\u0441\u0430\u043d\u0438\u0435 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0438\u043a\u0430 \u043f\u043e\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
         "SSID Wi-Fi \u0441\u043a\u0440\u044b\u0442 - \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0432\u0438\u0434\u0438\u043c\u043e\u0441\u0442\u044c \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 Wi-Fi MMI",
         "SSID \u0442\u043e\u0447\u043a\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u0430 Wi-Fi \u0441\u043a\u0440\u044b\u0442. \u0412\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0432\u0438\u0434\u0438\u043c\u043e\u0441\u0442\u044c \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 Wi-Fi MMI \u0434\u043b\u044f \u0431\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0433\u043e CarPlay.",
+        "\u0422\u0438\u043f \u0442\u0430\u0447\u043f\u0430\u0434\u0430",
+        "\u0410\u0432\u0442\u043e",
+        "\u041a\u0440\u0443\u0433\u043b\u044b\u0439 (A4/A5)",
+        "\u041f\u0440\u044f\u043c\u043e\u0443\u0433\u043e\u043b\u044c\u043d\u044b\u0439 (Q5/Q7)",
+        "\u041a\u0430\u043b\u0438\u0431\u0440\u043e\u0432\u043a\u0430 \u043a\u0443\u0440\u0441\u043e\u0440\u0430 \u0434\u043b\u044f \u043a\u0440\u0443\u0433\u043b\u043e\u0433\u043e \u0438\u043b\u0438 \u043f\u0440\u044f\u043c\u043e\u0443\u0433\u043e\u043b\u044c\u043d\u043e\u0433\u043e \u0442\u0430\u0447\u043f\u0430\u0434\u0430",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2403,6 +2418,11 @@ CM_TEXTS_EXTRA = {
         "\u041f\u043e\u0434\u0432\u0456\u0439\u043d\u0438\u0439 \u0434\u043e\u0442\u0438\u043a \u0434\u043e \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0456\u043a\u0443 \u043f\u0456\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
         "SSID Wi-Fi \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e - \u0443\u0432\u0456\u043c\u043a\u043d\u0456\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u0456\u0441\u0442\u044c \u0443 Wi-Fi MMI",
         "SSID \u0442\u043e\u0447\u043a\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u0443 Wi-Fi \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e. \u0423\u0432\u0456\u043c\u043a\u043d\u0456\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u0456\u0441\u0442\u044c \u0443 \u043d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f\u0445 Wi-Fi MMI \u0434\u043b\u044f \u0431\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u043e\u0433\u043e CarPlay.",
+        "\u0422\u0438\u043f \u0442\u0430\u0447\u043f\u0430\u0434\u0430",
+        "\u0410\u0432\u0442\u043e",
+        "\u041a\u0440\u0443\u0433\u043b\u0438\u0439 (A4/A5)",
+        "\u041f\u0440\u044f\u043c\u043e\u043a\u0443\u0442\u043d\u0438\u0439 (Q5/Q7)",
+        "\u041a\u0430\u043b\u0456\u0431\u0440\u0443\u0432\u0430\u043d\u043d\u044f \u043a\u0443\u0440\u0441\u043e\u0440\u0430 \u0434\u043b\u044f \u043a\u0440\u0443\u0433\u043b\u043e\u0433\u043e \u0430\u0431\u043e \u043f\u0440\u044f\u043c\u043e\u043a\u0443\u0442\u043d\u043e\u0433\u043e \u0442\u0430\u0447\u043f\u0430\u0434\u0430",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2483,6 +2503,11 @@ CM_TEXTS_EXTRA = {
         "\u0627\u0646\u0642\u0631 \u0645\u0631\u062a\u064a\u0646 \u0639\u0644\u0649 \u0644\u0648\u062d\u0629 \u0627\u0644\u0644\u0645\u0633 \u0644\u0644\u0646\u0642\u0631 \u0639\u0646\u062f \u0627\u0644\u0645\u0624\u0634\u0631",
         "\u0627\u0633\u0645 \u0634\u0628\u0643\u0629 Wi-Fi \u0645\u062e\u0641\u064a - \u0641\u0639\u0651\u0644 \u0627\u0644\u0638\u0647\u0648\u0631 \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a Wi-Fi",
         "\u0627\u0633\u0645 \u0646\u0642\u0637\u0629 \u0627\u062a\u0635\u0627\u0644 Wi-Fi \u0645\u062e\u0641\u064a. \u0641\u0639\u0651\u0644 \u0627\u0644\u0638\u0647\u0648\u0631 \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a Wi-Fi \u0644\u0640 CarPlay \u0627\u0644\u0644\u0627\u0633\u0644\u0643\u064a.",
+        "\u0646\u0648\u0639 \u0644\u0648\u062d\u0629 \u0627\u0644\u0644\u0645\u0633",
+        "\u062a\u0644\u0642\u0627\u0626\u064a",
+        "\u062f\u0627\u0626\u0631\u064a (A4/A5)",
+        "\u0645\u0633\u062a\u0637\u064a\u0644 (Q5/Q7)",
+        "\u0645\u0639\u0627\u064a\u0631\u0629 \u062d\u0631\u0643\u0629 \u0627\u0644\u0645\u0624\u0634\u0631 \u0644\u0644\u0648\u062d\u0629 \u0627\u0644\u062f\u0627\u0626\u0631\u064a\u0629 \u0623\u0648 \u0627\u0644\u0645\u0633\u062a\u0637\u064a\u0644\u0629",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2563,6 +2588,11 @@ CM_TEXTS_EXTRA = {
         "Dvojit\u00fdm poklep\u00e1n\u00edm na touchpad kliknete pod kurzorem",
         "Wi-Fi SSID je skryt\u00e9 - zapn\u011bte viditelnost v MMI Wi-Fi",
         "SSID hotspotu Wi-Fi je skryt\u00e9. Zapn\u011bte viditelnost v nastaven\u00ed Wi-Fi MMI pro bezdr\u00e1tov\u00fd CarPlay.",
+        "Typ touchpadu",
+        "Auto",
+        "Kulat\u00fd (A4/A5)",
+        "Obd\u00e9ln\u00edkov\u00fd (Q5/Q7)",
+        "Kalibrace m\u011b\u0159\u00edtka kurzoru pro kulat\u00fd nebo obd\u00e9ln\u00edkov\u00fd touchpad",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2643,6 +2673,11 @@ CM_TEXTS_EXTRA = {
         "Dobbelttryk p\u00e5 touchpaden for at klikke under mark\u00f8ren",
         "Wi-Fi-SSID er skjult - sl\u00e5 synlighed til i MMI Wi-Fi",
         "Wi-Fi-hotspot-SSID er skjult. Sl\u00e5 synlighed til i MMI Wi-Fi-indstillinger for tr\u00e5dl\u00f8s CarPlay.",
+        "Touchpad-type",
+        "Auto",
+        "Rund (A4/A5)",
+        "Rektangul\u00e6r (Q5/Q7)",
+        "Kalibrer mark\u00f8rskala til rund eller rektangul\u00e6r touchpad",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2723,6 +2758,11 @@ CM_TEXTS_EXTRA = {
         "\u03a0\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 \u03b4\u03cd\u03bf \u03c6\u03bf\u03c1\u03ad\u03c2 \u03c3\u03c4\u03bf touchpad \u03b3\u03b9\u03b1 \u03ba\u03bb\u03b9\u03ba \u03c3\u03c4\u03bf\u03bd \u03b4\u03b5\u03af\u03ba\u03c4\u03b7",
         "\u039a\u03c1\u03c5\u03c6\u03cc Wi-Fi SSID - \u03b5\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03bf\u03c1\u03b1\u03c4\u03cc\u03c4\u03b7\u03c4\u03b1 \u03c3\u03c4\u03bf MMI Wi-Fi",
         "\u03a4\u03bf SSID \u03c4\u03bf\u03c5 hotspot Wi-Fi \u03b5\u03af\u03bd\u03b1\u03b9 \u03ba\u03c1\u03c5\u03c6\u03cc. \u0395\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03c4\u03b7\u03bd \u03bf\u03c1\u03b1\u03c4\u03cc\u03c4\u03b7\u03c4\u03b1 \u03c3\u03c4\u03b9\u03c2 \u03c1\u03c5\u03b8\u03bc\u03af\u03c3\u03b5\u03b9\u03c2 Wi-Fi MMI \u03b3\u03b9\u03b1 \u03b1\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay.",
+        "\u03a4\u03cd\u03c0\u03bf\u03c2 touchpad",
+        "\u0391\u03c5\u03c4\u03cc\u03bc\u03b1\u03c4\u03bf",
+        "\u03a3\u03c4\u03c1\u03bf\u03b3\u03b3\u03c5\u03bb\u03cc (A4/A5)",
+        "\u039f\u03c1\u03b8\u03bf\u03b3\u03ce\u03bd\u03b9\u03bf (Q5/Q7)",
+        "\u0392\u03b1\u03b8\u03bc\u03bf\u03bd\u03cc\u03bc\u03b7\u03c3\u03b7 \u03ba\u03ad\u03c1\u03c3\u03bf\u03c1\u03b1 \u03b3\u03b9\u03b1 \u03c3\u03c4\u03c1\u03bf\u03b3\u03b3\u03c5\u03bb\u03cc \u03ae \u03bf\u03c1\u03b8\u03bf\u03b3\u03ce\u03bd\u03b9\u03bf touchpad",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2803,6 +2843,11 @@ CM_TEXTS_EXTRA = {
         "Toca dos veces el panel t\u00e1ctil para hacer clic",
         "SSID Wi-Fi oculto - active la visibilidad en ajustes Wi-Fi MMI",
         "El SSID del punto de acceso Wi-Fi est\u00e1 oculto. Active la visibilidad en ajustes Wi-Fi del MMI para CarPlay inal\u00e1mbrico.",
+        "Tipo de panel t\u00e1ctil",
+        "Autom\u00e1tico",
+        "Redondo (A4/A5)",
+        "Rectangular (Q5/Q7)",
+        "Calibra el cursor para panel t\u00e1ctil redondo o rectangular",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2883,6 +2928,11 @@ CM_TEXTS_EXTRA = {
         "Napsauta osoittimen kohdalta kaksoisnapauttamalla levy\u00e4",
         "Wi-Fi SSID piilotettu - ota n\u00e4kyvyys k\u00e4ytt\u00f6\u00f6n MMI Wi-Fi:ss\u00e4",
         "Wi-Fi-tukiaseman SSID on piilotettu. Ota n\u00e4kyvyys k\u00e4ytt\u00f6\u00f6n MMI:n Wi-Fi-asetuksissa langatonta CarPlayta varten.",
+        "Kosketuslevyn tyyppi",
+        "Auto",
+        "Py\u00f6re\u00e4 (A4/A5)",
+        "Suorakaide (Q5/Q7)",
+        "Kalibroi osoitin py\u00f6re\u00e4lle tai suorakaiteen kosketuslevylle",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2963,6 +3013,11 @@ CM_TEXTS_EXTRA = {
         "Touchez deux fois le pav\u00e9 pour cliquer sous le curseur",
         "SSID Wi-Fi masqu\u00e9 - activez la visibilit\u00e9 dans Wi-Fi MMI",
         "Le SSID du hotspot Wi-Fi est masqu\u00e9. Activez la visibilit\u00e9 dans les r\u00e9glages Wi-Fi MMI pour CarPlay sans fil.",
+        "Type de pav\u00e9 tactile",
+        "Auto",
+        "Rond (A4/A5)",
+        "Rectangulaire (Q5/Q7)",
+        "Calibre le curseur pour pav\u00e9 tactile rond ou rectangulaire",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -3043,6 +3098,11 @@ CM_TEXTS_EXTRA = {
         "Koppintson dupl\u00e1n a touchpadra a kattint\u00e1shoz",
         "Wi-Fi SSID rejtett - kapcsolja be a l\u00e1that\u00f3s\u00e1got az MMI Wi-Fi-ben",
         "A Wi-Fi hotspot SSID rejtett. Kapcsolja be a l\u00e1that\u00f3s\u00e1got az MMI Wi-Fi be\u00e1ll\u00edt\u00e1saiban a vezet\u00e9k n\u00e9lk\u00fcli CarPlayhez.",
+        "\u00c9rint\u0151pad t\u00edpusa",
+        "Auto",
+        "Kerek (A4/A5)",
+        "T\u00e9glalap (Q5/Q7)",
+        "Kurzor kalibr\u00e1l\u00e1sa kerek vagy t\u00e9glalap \u00e9rint\u0151padhoz",
     ],
     "it": [
         "CarPlay wireless",
@@ -3123,6 +3183,11 @@ CM_TEXTS_EXTRA = {
         "Tocca due volte il touchpad per cliccare sul cursore",
         "SSID Wi-Fi nascosto - attiva la visibilit\u00e0 in Wi-Fi MMI",
         "L'SSID dell'hotspot Wi-Fi \u00e8 nascosto. Attiva la visibilit\u00e0 nelle impostazioni Wi-Fi MMI per CarPlay wireless.",
+        "Tipo di touchpad",
+        "Auto",
+        "Rotondo (A4/A5)",
+        "Rettangolare (Q5/Q7)",
+        "Calibra il cursore per touchpad rotondo o rettangolare",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -3203,6 +3268,11 @@ CM_TEXTS_EXTRA = {
         "\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9\u3092\u30c0\u30d6\u30eb\u30bf\u30c3\u30d7\u3057\u3066\u30ab\u30fc\u30bd\u30eb\u4f4d\u7f6e\u3092\u30af\u30ea\u30c3\u30af",
         "Wi-Fi SSID\u304c\u975e\u8868\u793a\u3067\u3059 - MMI Wi-Fi\u8a2d\u5b9a\u3067\u516c\u958b\u3092\u6709\u52b9\u306b\u3057\u3066\u304f\u3060\u3055\u3044",
         "Wi-Fi\u30db\u30c3\u30c8\u30b9\u30dd\u30c3\u30c8\u306eSSID\u304c\u975e\u8868\u793a\u3067\u3059\u3002\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u306e\u305f\u3081MMI Wi-Fi\u8a2d\u5b9a\u3067\u516c\u958b\u3092\u6709\u52b9\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+        "\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9\u7a2e\u985e",
+        "\u81ea\u52d5",
+        "\u5186\u5f62 (A4/A5)",
+        "\u9577\u65b9\u5f62 (Q5/Q7)",
+        "\u5186\u5f62\u307e\u305f\u306f\u9577\u65b9\u5f62\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9\u7528\u306b\u30ab\u30fc\u30bd\u30eb\u3092\u8abf\u6574",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3283,6 +3353,11 @@ CM_TEXTS_EXTRA = {
         "Ketik dua kali pad sentuh untuk klik di kursor",
         "SSID Wi-Fi tersembunyi - aktifkan keterlihatan dalam Wi-Fi MMI",
         "SSID hotspot Wi-Fi tersembunyi. Aktifkan keterlihatan dalam tetapan Wi-Fi MMI untuk CarPlay tanpa wayar.",
+        "Jenis Pad Sentuh",
+        "Auto",
+        "Bulat (A4/A5)",
+        "Segi empat (Q5/Q7)",
+        "Kalibrasi kursor untuk pad sentuh bulat atau segi empat",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3363,6 +3438,11 @@ CM_TEXTS_EXTRA = {
         "Dobbelttrykk p\u00e5 styreplaten for \u00e5 klikke ved pekeren",
         "Wi-Fi-SSID er skjult - sl\u00e5 p\u00e5 synlighet i MMI Wi-Fi",
         "Wi-Fi-hotspot-SSID er skjult. Sl\u00e5 p\u00e5 synlighet i MMI Wi-Fi-innstillinger for tr\u00e5dl\u00f8s CarPlay.",
+        "Styreplate-type",
+        "Auto",
+        "Rund (A4/A5)",
+        "Rektangul\u00e6r (Q5/Q7)",
+        "Kalibrer pekerskala for rund eller rektangul\u00e6r styreplate",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3443,6 +3523,11 @@ CM_TEXTS_EXTRA = {
         "Tik tweemaal op het touchpad om bij de cursor te klikken",
         "Wi-Fi-SSID verborgen - schakel zichtbaarheid in bij MMI Wi-Fi",
         "De Wi-Fi-hotspot-SSID is verborgen. Schakel zichtbaarheid in bij MMI Wi-Fi-instellingen voor draadloze CarPlay.",
+        "Touchpad-type",
+        "Auto",
+        "Rond (A4/A5)",
+        "Rechthoekig (Q5/Q7)",
+        "Kalibreer cursorschaal voor rond of rechthoekig touchpad",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3523,6 +3608,11 @@ CM_TEXTS_EXTRA = {
         "Stuknij dwukrotnie panel, aby klikn\u0105\u0107 pod kursorem",
         "SSID Wi-Fi ukryte - w\u0142\u0105cz widoczno\u015b\u0107 w ustawieniach Wi-Fi MMI",
         "SSID punktu dost\u0119pu Wi-Fi jest ukryte. W\u0142\u0105cz widoczno\u015b\u0107 w ustawieniach Wi-Fi MMI dla bezprzewodowego CarPlay.",
+        "Typ panelu dotykowego",
+        "Auto",
+        "Okr\u0105g\u0142y (A4/A5)",
+        "Prostok\u0105tny (Q5/Q7)",
+        "Kalibruj skal\u0119 kursora dla okr\u0105g\u0142ego lub prostok\u0105tnego panelu",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3603,6 +3693,11 @@ CM_TEXTS_EXTRA = {
         "Toque duas vezes no touchpad para clicar sob o cursor",
         "SSID Wi-Fi oculto - ative a visibilidade em Wi-Fi MMI",
         "O SSID do hotspot Wi-Fi est\u00e1 oculto. Ative a visibilidade nas defini\u00e7\u00f5es Wi-Fi MMI para CarPlay sem fios.",
+        "Tipo de touchpad",
+        "Auto",
+        "Redondo (A4/A5)",
+        "Retangular (Q5/Q7)",
+        "Calibra o cursor para touchpad redondo ou retangular",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3683,6 +3778,11 @@ CM_TEXTS_EXTRA = {
         "Atinge\u021bi de dou\u0103 ori touchpad-ul pentru clic la cursor",
         "SSID Wi-Fi ascuns - activa\u021bi vizibilitatea \u00een MMI Wi-Fi",
         "SSID-ul hotspotului Wi-Fi este ascuns. Activa\u021bi vizibilitatea \u00een set\u0103rile Wi-Fi MMI pentru CarPlay wireless.",
+        "Tip touchpad",
+        "Auto",
+        "Rotund (A4/A5)",
+        "Dreptunghiular (Q5/Q7)",
+        "Calibreaz\u0103 cursorul pentru touchpad rotund sau dreptunghiular",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3763,6 +3863,11 @@ CM_TEXTS_EXTRA = {
         "Dvakrat se dotaknite plo\u0161\u010dice za klik pod kazalcem",
         "Wi-Fi SSID je skrit - vklopite vidnost v MMI Wi-Fi",
         "SSID dostopne to\u010dke Wi-Fi je skrit. Vklopite vidnost v nastavitvah MMI Wi-Fi za brez\u017ei\u010dni CarPlay.",
+        "Vrsta sledilne plo\u0161\u010dice",
+        "Samodejno",
+        "Okrogla (A4/A5)",
+        "Pravokotna (Q5/Q7)",
+        "Kalibriraj kazalec za okroglo ali pravokotno plo\u0161\u010dico",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3843,6 +3948,11 @@ CM_TEXTS_EXTRA = {
         "Dubbeltryck p\u00e5 styrplattan f\u00f6r att klicka vid pekaren",
         "Wi-Fi-SSID \u00e4r dolt - aktivera synlighet i MMI Wi-Fi",
         "Wi-Fi-hotspotens SSID \u00e4r dolt. Aktivera synlighet i MMI Wi-Fi-inst\u00e4llningar f\u00f6r tr\u00e5dl\u00f6s CarPlay.",
+        "Pekplattetyp",
+        "Auto",
+        "Rund (A4/A5)",
+        "Rektangul\u00e4r (Q5/Q7)",
+        "Kalibrera pekarskala f\u00f6r rund eller rektangul\u00e4r pekplatta",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -3923,6 +4033,11 @@ CM_TEXTS_EXTRA = {
         "\u0130mle\u00e7 alt\u0131nda t\u0131klamak i\u00e7in y\u00fczeye \u00e7ift dokunun",
         "Wi-Fi SSID gizli - MMI Wi-Fi ayarlar\u0131nda g\u00f6r\u00fcn\u00fcrl\u00fc\u011f\u00fc a\u00e7\u0131n",
         "Wi-Fi eri\u015fim noktas\u0131 SSID gizli. Kablosuz CarPlay i\u00e7in MMI Wi-Fi ayarlar\u0131nda g\u00f6r\u00fcn\u00fcrl\u00fc\u011f\u00fc etkinle\u015ftirin.",
+        "Dokunmatik y\u00fczey tipi",
+        "Otomatik",
+        "Yuvarlak (A4/A5)",
+        "Dikd\u00f6rtgen (Q5/Q7)",
+        "Yuvarlak veya dikd\u00f6rtgen y\u00fczey i\u00e7in imle\u00e7 kalibrasyonu",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -4003,6 +4118,11 @@ CM_TEXTS_EXTRA = {
         "\u8f7b\u70b9\u4e24\u6b21\u89e6\u63a7\u677f\u5728\u5149\u6807\u5904\u70b9\u51fb",
         "Wi-Fi SSID \u5df2\u9690\u85cf - \u8bf7\u5728 MMI Wi-Fi \u8bbe\u7f6e\u4e2d\u5f00\u542f\u53ef\u89c1\u6027",
         "Wi-Fi \u70ed\u70b9 SSID \u5df2\u9690\u85cf\u3002\u8bf7\u5728 MMI Wi-Fi \u8bbe\u7f6e\u4e2d\u5f00\u542f\u53ef\u89c1\u6027\u4ee5\u4f7f\u7528\u65e0\u7ebf CarPlay\u3002",
+        "\u89e6\u63a7\u677f\u7c7b\u578b",
+        "\u81ea\u52a8",
+        "\u5706\u5f62 (A4/A5)",
+        "\u77e9\u5f62 (Q5/Q7)",
+        "\u4e3a\u5706\u5f62\u6216\u77e9\u5f62\u89e6\u63a7\u677f\u6821\u51c6\u5149\u6807\u6bd4\u4f8b",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -4083,12 +4203,17 @@ CM_TEXTS_EXTRA = {
         "\u8f15\u9ede\u5169\u6b21\u89f8\u63a7\u677f\u65bc\u6e38\u6a19\u4f4d\u7f6e\u9ede\u64ca",
         "Wi-Fi SSID \u5df2\u96b1\u85cf - \u8acb\u65bc MMI Wi-Fi \u8a2d\u5b9a\u4e2d\u958b\u555f\u53ef\u898b\u5ea6",
         "Wi-Fi \u71b1\u9ede SSID \u5df2\u96b1\u85cf\u3002\u8acb\u65bc MMI Wi-Fi \u8a2d\u5b9a\u4e2d\u958b\u555f\u53ef\u898b\u5ea6\u4ee5\u4f7f\u7528\u7121\u7dda CarPlay\u3002",
+        "\u89f8\u63a7\u677f\u985e\u578b",
+        "\u81ea\u52d5",
+        "\u5713\u5f62 (A4/A5)",
+        "\u77e9\u5f62 (Q5/Q7)",
+        "\u70ba\u5713\u5f62\u6216\u77e9\u5f62\u89f8\u63a7\u677f\u6821\u6e96\u6e38\u6a19\u6bd4\u4f8b",
     ],
 }
 
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
 CM_ADDED_OUR_SLOTS = tuple(
-    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-8, 0)
+    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-13, 0)
 )
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
@@ -4153,7 +4278,7 @@ def _tone_added_foreign(have):
     return bad
 
 def _cm_added_foreign(have):
-    # Slots 96..103 (1596..1603) were added for "Wired Phone Reminder Only" and
+    # Slots 96..108 (1596..1608) were added for "Wired Phone Reminder Only" and
     # touchpad cursor click options; older Connectivity installs never owned them,
     # so any text that does not match that exact slot belongs to another mod.
     bad = []

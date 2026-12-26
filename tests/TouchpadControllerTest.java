@@ -35,7 +35,32 @@ public final class TouchpadControllerTest {
         check(next.keys.isEmpty(), "reconnected sink inherited an old touch anchor");
         input.onOneFinger(9000, 8000);
         check(!next.keys.isEmpty() && first.keys.size() == oldCount, "event reached the previous session");
+        /* #230 R8: trackOneFingerSilent preserves signed travel & consumes thresholds silently so
+         * split strokes (20->120->240), reversals (140->40->240), and pre-crossed strokes
+         * (20->240->240) match baseline handoff without emitting early or replayed ticks! */
+        input.onTouchEnd(); next.keys.clear();
+        input.trackOneFingerSilent(20, 100);
+        input.trackOneFingerSilent(120, 100);
+        check(next.keys.isEmpty(), "trackOneFingerSilent unexpectedly emitted on partial travel");
+        input.onOneFinger(240, 100);
+        check(next.keys.size() == 1 && next.keys.get(0).intValue() == TouchpadController.KEY_DPAD_RIGHT,
+            "split stroke 20->120->240 missed expected RIGHT tick: " + next.keys);
+
+        input.onTouchEnd(); next.keys.clear();
+        input.trackOneFingerSilent(140, 100);
+        input.trackOneFingerSilent(40, 100);
+        check(next.keys.isEmpty(), "trackOneFingerSilent unexpectedly emitted on reversal setup");
+        input.onOneFinger(240, 100);
+        check(next.keys.isEmpty(), "reversal 140->40->240 emitted spurious tick: " + next.keys);
+
+        input.onTouchEnd(); next.keys.clear();
+        input.trackOneFingerSilent(20, 100);
+        input.trackOneFingerSilent(240, 100); /* crosses threshold silently */
+        check(next.keys.isEmpty(), "trackOneFingerSilent emitted on pre-crossed stroke");
+        input.onOneFinger(240, 100);
+        check(next.keys.isEmpty(), "pre-crossed stroke replayed historical tick: " + next.keys);
+
         input.onTouchEnd(); input.setTouchSink(null);
-        System.out.println("TouchpadControllerTest: jitter, four directions, repeated ticks and sink reconnect PASS");
+        System.out.println("TouchpadControllerTest: jitter, four directions, repeated ticks, silent tracking and sink reconnect PASS");
     }
 }
