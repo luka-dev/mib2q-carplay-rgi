@@ -188,8 +188,41 @@ public final class CarPlayWlanGuardTest {
 
     public static void main(String[] args) throws Exception {
         final boolean[] directPpPopupCalled = new boolean[1];
+        final List<de.audi.atip.hmi.event.RunnableEvent> edtQueue = new ArrayList<de.audi.atip.hmi.event.RunnableEvent>();
+        final boolean[] onEdt = new boolean[]{ false };
+        final boolean[] dispatcherPresent = new boolean[]{ true };
+        final de.audi.atip.hmi.event.EventDispatcher edt = proxy(
+            de.audi.atip.hmi.event.EventDispatcher.class, new InvocationHandler() {
+                public Object invoke(Object p, Method m, Object[] a) {
+                    if ("isDispatchThread".equals(m.getName())) return Boolean.valueOf(onEdt[0]);
+                    if ("postEvent".equals(m.getName()) && a != null && a.length > 0
+                            && a[0] instanceof de.audi.atip.hmi.event.RunnableEvent) {
+                        edtQueue.add((de.audi.atip.hmi.event.RunnableEvent) a[0]);
+                        return null;
+                    }
+                    if (m.getReturnType() == boolean.class) return Boolean.FALSE;
+                    if (m.getReturnType() == int.class) return Integer.valueOf(0);
+                    return null;
+                }
+            });
+        final Runnable drainEdt = new Runnable() {
+            public void run() {
+                boolean prev = onEdt[0];
+                onEdt[0] = true;
+                try {
+                    while (!edtQueue.isEmpty()) {
+                        edtQueue.remove(0).dispatch();
+                    }
+                } finally {
+                    onEdt[0] = prev;
+                }
+            }
+        };
         final HMIService hmi = proxy(HMIService.class, new InvocationHandler() {
             public Object invoke(Object p, Method m, Object[] a) {
+                if ("getEventDispatcher".equals(m.getName())) {
+                    return dispatcherPresent[0] ? edt : null;
+                }
                 if ("getPopupManager".equals(m.getName())) {
                     directPpPopupCalled[0] = true;
                     return null;
@@ -966,26 +999,371 @@ public final class CarPlayWlanGuardTest {
 
         // Factory partial popup stubs, construction, and fallback text lookup.
         IPartialPopupController[] stubs = factory.getPartialPopupStubs(0);
-        boolean seenStock = false, seenOff = false, seenVis = false;
+        boolean seenStock = false, seenOff = false, seenVis = false, seenHiddenWarn = false;
         for (int i = 0; i < stubs.length; i++) {
             int id = stubs[i].getID();
             if (id == 2500083) seenStock = true;
             if (id == CarPlaySettingsUi.POPUP_WLAN_OFF_LOCKED) seenOff = true;
             if (id == CarPlaySettingsUi.POPUP_WLAN_VIS_LOCKED) seenVis = true;
+            if (id == CarPlaySettingsUi.POPUP_WLAN_SSID_HIDDEN_WARN) seenHiddenWarn = true;
         }
-        check(seenStock && seenOff && seenVis, "stubs must include 2500083, 2509980, 2509981");
+        check(seenStock && seenOff && seenVis && seenHiddenWarn,
+            "stubs must include 2500083, 2509980, 2509981, 2509982");
         IPartialPopupController pOff = factory.getPartialPopup(CarPlaySettingsUi.POPUP_WLAN_OFF_LOCKED, 0);
         IPartialPopupController pVis = factory.getPartialPopup(CarPlaySettingsUi.POPUP_WLAN_VIS_LOCKED, 0);
+        IPartialPopupController pHidden = factory.getPartialPopup(CarPlaySettingsUi.POPUP_WLAN_SSID_HIDDEN_WARN, 0);
         check(pOff instanceof PartialPopupController && pOff.getID() == CarPlaySettingsUi.POPUP_WLAN_OFF_LOCKED, "off popup valid");
         check(pVis instanceof PartialPopupController && pVis.getID() == CarPlaySettingsUi.POPUP_WLAN_VIS_LOCKED, "vis popup valid");
+        check(pHidden instanceof PartialPopupController && pHidden.getID() == CarPlaySettingsUi.POPUP_WLAN_SSID_HIDDEN_WARN, "hidden-SSID popup valid");
         int[] vOff = ((PartialPopupController) pOff).getViewIDs();
         check(vOff == null || vOff.length == 0, "hint popup must not bind stock models");
         String tOff = factory.getText(CarPlaySettingsUi.TEXT_WLAN_OFF_LOCKED_POPUP);
         String tVis = factory.getText(CarPlaySettingsUi.TEXT_WLAN_VIS_LOCKED_POPUP);
+        String tWarnHint = factory.getText(CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN);
+        String tWarnPop = factory.getText(CarPlaySettingsUi.TEXT_WLAN_SSID_HIDDEN_POPUP);
         check(tOff != null && tOff.length() > 10 && factory.getTextStatus(CarPlaySettingsUi.TEXT_WLAN_OFF_LOCKED_POPUP) == 8,
             "off popup fallback text missing");
         check(tVis != null && tVis.length() > 10 && factory.getTextStatus(CarPlaySettingsUi.TEXT_WLAN_VIS_LOCKED_POPUP) == 8,
             "vis popup fallback text missing");
+        check(tWarnHint != null && tWarnHint.length() > 10 && factory.getTextStatus(CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN) == 8,
+            "hidden-SSID inline warning fallback text missing");
+        check(tWarnPop != null && tWarnPop.length() > 10 && factory.getTextStatus(CarPlaySettingsUi.TEXT_WLAN_SSID_HIDDEN_POPUP) == 8,
+            "hidden-SSID popup fallback text missing");
+
+        // 8b. #164: In-MMI BroadcastSSID=0 inline warning & auto-enable on selectWirelessCarPlay(1).
+        reset(1);
+        put(CarPlaySettingsUi.class, null, "fw", fw);
+        edtQueue.clear();
+        dispatcherPresent[0] = true;
+        onEdt[0] = false;
+        de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController wirelessRow =
+            new de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController();
+        wirelessRow.setInfolineTextIdEnabled(CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT);
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", wirelessRow);
+        l = attach(dsi);
+        dsiCalls.clear();
+        shownPopups.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        // Safe hidden profile: warning stays OFF while auto-enable runs.
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(),
+            "safe hidden profile must not warn before auto-enable fails");
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT,
+            "normal hint kept while auto-enable pending");
+        // Exhaust setProfile failures (3x) -> queued on EDT (NOT written off-thread!), then applied on drain.
+        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        l.responseSetProfile(DSIWLAN.RESULT_ERROR_GENERAL);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(), "1st failure must not warn yet");
+        advanceAndEval(CarPlayWlanGuard.CMD_THROTTLE_MS);
+        l.responseSetProfile(DSIWLAN.RESULT_ERROR_GENERAL);
+        advanceAndEval(CarPlayWlanGuard.CMD_THROTTLE_MS);
+        l.responseSetProfile(DSIWLAN.RESULT_ERROR_GENERAL);
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive(),
+            "exhausted profileGate with sSIDBroadcast=false must activate warning");
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT
+                && !edtQueue.isEmpty(),
+            "off-EDT guard callback must enqueue widget update instead of mutating widget off-thread");
+        drainEdt.run();
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "exhausted profileGate must switch Wireless row Infoline to hidden-SSID warning on EDT");
+        // Missing EventDispatcher must NOT write widgets off-thread.
+        dispatcherPresent[0] = false;
+        edtQueue.clear();
+        l.updateProfile(makeProfile(true, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(), "sSIDBroadcast=true clears guard warning");
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN
+                && edtQueue.isEmpty(),
+            "null dispatcher must skip off-thread widget write");
+        dispatcherPresent[0] = true;
+        // Resync on HMI thread (e.g. screen connected / menu sync) catches up cleanly.
+        Method syncWarn = CarPlaySettingsUi.class.getDeclaredMethod("syncWirelessSsidWarning");
+        syncWarn.setAccessible(true);
+        syncWarn.invoke(null);
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT,
+            "syncWirelessSsidWarning on EDT must restore normal hint");
+
+        // DSI service replacement (attach dsi2 without detaching dsi1) must reset latch & sync UI,
+        // and subsequent first unsafe hidden profile after screen rebuild must NOT be swallowed!
+        l.updateProfile(makeProfile(false, "AUDI_AP", "", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        drainEdt.run();
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive()
+                && wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "setup unsafe hidden warning before DSI swap");
+        DSIWLAN dsi2 = proxy(DSIWLAN.class, new InvocationHandler() {
+            public Object invoke(Object p, Method m, Object[] a) { return null; }
+        });
+        DSIWLANListener l2 = attach(dsi2);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(), "DSI replacement must clear warning state");
+        drainEdt.run();
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT,
+            "DSI replacement must clear warning on existing row");
+        // Simulate LRU screen rebuild while warning is false, then first callback on dsi2 is unsafe hidden profile.
+        de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController rebuiltRow =
+            new de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController();
+        rebuiltRow.setInfolineTextIdEnabled(CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT);
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", rebuiltRow);
+        l2.updateProfile(makeProfile(false, "AUDI_AP", "", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        drainEdt.run();
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive()
+                && rebuiltRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "first unsafe hidden profile after DSI swap + screen rebuild must not be swallowed");
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", wirelessRow);
+
+        // Attempt 5 in-flight + redacted profile update while in-flight must NOT warn prematurely.
+        reset(1);
+        put(CarPlaySettingsUi.class, null, "fw", fw);
+        edtQueue.clear();
+        wirelessRow.setInfolineTextIdEnabled(CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT);
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", wirelessRow);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        for (int i = 0; i < CarPlayWlanGuard.MAX_ATTEMPTS_WITHOUT_CHANGE - 1; i++) {
+            l.responseSetProfile(DSIWLAN.RESULT_RESULT_OK);
+            advanceAndEval(CarPlayWlanGuard.CMD_THROTTLE_MS);
+        }
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(),
+            "attempt 5 still in flight must not warn prematurely");
+        l.updateProfile(makeProfile(false, "AUDI_AP", "", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(),
+            "redacted profile update while setProfile is still in flight must wait for completion");
+        l.responseSetProfile(DSIWLAN.RESULT_RESULT_OK);
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive(),
+            "after attempt 5 completes with sSIDBroadcast=false warning must activate");
+        drainEdt.run();
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "warning applied to row after attempt 5 finishes");
+
+        // User enables visibility in MMI Wi-Fi -> warning clears immediately.
+        l.updateProfile(makeProfile(true, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        drainEdt.run();
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(), "sSIDBroadcast=true must clear warning");
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT,
+            "sSIDBroadcast=true must restore normal hint");
+
+        // Temporary startup/standby/wake states must NOT trigger premature warning or popup.
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        l.updateStartupState(DSIWLAN.STARTUPSTATES_SUS_BOOTING, 1);
+        l.updateWlanEnabled(false, 1);
+        shownPopups.clear();
+        CarPlaySettingsUi.selectWirelessCarPlay(0, 0);
+        CarPlaySettingsUi.selectWirelessCarPlay(1, 0);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive() && shownPopups.isEmpty(),
+            "SUS_BOOTING + wlanEnabled=false must not warn or pop up: " + shownPopups);
+        // Redacted key during SUS_BOOTING must also wait for SUS_READY/SUS_FAILED.
+        l.updateWlanEnabled(true, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(), "SUS_BOOTING suppresses unsafe-profile warning");
+        // Explicit SUS_FAILED activates warning immediately (while awake).
+        l.updateStartupState(DSIWLAN.STARTUPSTATES_SUS_FAILED, 1);
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive(), "SUS_FAILED with hidden SSID must warn");
+        // Standby suppresses warning and wake grace schedules wakeup to re-enable warning on expiry.
+        l.updateStartupState(DSIWLAN.STARTUPSTATES_SUS_READY, 1);
+        setStandby(true);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        drainEdt.run();
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive()
+                && wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT,
+            "standby must suppress warning");
+        setStandby(false);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive() && hasPendingRetry(),
+            "wake grace must suppress unsafe-profile warning and schedule wakeup");
+        advanceAndEval(CarPlayWlanGuard.WAKE_GRACE_MS);
+        drainEdt.run();
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive()
+                && wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "warning must activate once wake grace expires");
+
+        // Unsafe (redacted key) hidden profile when awake & READY: selectWirelessCarPlay(1) pops warning.
+        setWirelessEnabled(false);
+        CarPlayWlanGuard.onSettingsChanged();
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive(), "wireless OFF must suppress warning");
+        shownPopups.clear();
+        CarPlaySettingsUi.selectWirelessCarPlay(1, 0);
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive(), "unsafe hidden profile must warn when wireless ON");
+        check(wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "selectWirelessCarPlay(1) with unsafe hidden profile must update inline warning");
+        check(shownPopups.equals(Arrays.asList(Integer.valueOf(CarPlaySettingsUi.POPUP_WLAN_SSID_HIDDEN_WARN))),
+            "selectWirelessCarPlay(1) with unsafe hidden profile must show warning popup: " + shownPopups);
+
+        // Safe hidden profile: selectWirelessCarPlay(1) auto-enables via setProfile(true) with NO warning popup.
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        CarPlaySettingsUi.selectWirelessCarPlay(0, 0);
+        dsiCalls.clear();
+        shownPopups.clear();
+        CarPlaySettingsUi.selectWirelessCarPlay(1, 0);
+        check(dsiCalls.equals(Arrays.asList("setProfile:true:AUDI_AP")),
+            "selectWirelessCarPlay(1) must auto-enable sSIDBroadcast=true immediately: " + dsiCalls);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive() && shownPopups.isEmpty(),
+            "auto-enable path must not show warning popup: " + shownPopups);
+
+        // RF_OFF arriving while setProfile is in flight + error response must NOT strand RF/profile recovery.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        check(dsiCalls.equals(Arrays.asList("setProfile:true:AUDI_AP")), "setup profile in-flight: " + dsiCalls);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        l.responseSetProfile(DSIWLAN.RESULT_ERROR_GENERAL);
+        check(hasPendingRetry(), "RF_OFF during setProfile error must keep retry scheduled for RF recovery");
+        advanceAndEval(CarPlayWlanGuard.RF_OFF_SETTLE_DELAY_MS);
+        check(dsiCalls.equals(Arrays.asList("setProfile:true:AUDI_AP", "setRF:true")),
+            "must recover RF after setProfile failure during RF_OFF: " + dsiCalls);
+
+        // Round 2 P2 #1a: Late wlanEnabled=false during WAKE_GRACE_MS must keep warning wakeup timer.
+        reset(1);
+        put(CarPlaySettingsUi.class, null, "fw", fw);
+        edtQueue.clear();
+        wirelessRow.setInfolineTextIdEnabled(CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT);
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", wirelessRow);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        setStandby(true);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        setStandby(false);
+        CarPlayWlanGuard.onPowerStandbyChanged();
+        l.updateWlanEnabled(false, 1);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive() && hasPendingRetry(),
+            "late wlanEnabled=false during WAKE_GRACE_MS must keep wakeup timer for warning");
+        advanceAndEval(CarPlayWlanGuard.WAKE_GRACE_MS);
+        drainEdt.run();
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive()
+                && wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "late wlanEnabled=false warning must refresh row when WAKE_GRACE_MS expires");
+
+        // Round 2 P2 #1b: setProfile in flight -> ClampS 1->0 -> redacted profile -> error response keeps warning wakeup.
+        reset(1);
+        put(CarPlaySettingsUi.class, null, "fw", fw);
+        edtQueue.clear();
+        wirelessRow.setInfolineTextIdEnabled(CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT);
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", wirelessRow);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        CarPlayWlanGuard.onClampSChanged(1, 0);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        l.responseSetProfile(DSIWLAN.RESULT_ERROR_GENERAL);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive() && hasPendingRetry(),
+            "response during ClampS hold with redacted hidden profile must keep warning wakeup timer");
+        advanceAndEval(CarPlayWlanGuard.CLAMP_S_OFF_SETTLE_MS);
+        drainEdt.run();
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive()
+                && wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "warning must refresh row when ClampS hold expires");
+
+        // Round 2 P2 #2: Paused CMD_PROFILE without reply must expire after CMD_THROTTLE_MS and show warning.
+        reset(1);
+        put(CarPlaySettingsUi.class, null, "fw", fw);
+        edtQueue.clear();
+        wirelessRow.setInfolineTextIdEnabled(CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT);
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", wirelessRow);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_NOT_ALLOWED, 1);
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive() && hasPendingRetry(),
+            "blocked RF while CMD_PROFILE is in flight must keep flight watchdog");
+        advanceAndEval(CarPlayWlanGuard.CMD_THROTTLE_MS);
+        drainEdt.run();
+        check(CarPlayWlanGuard.isSsidHiddenWarningActive()
+                && wirelessRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN
+                && dsiCalls.equals(Arrays.asList("setProfile:true:AUDI_AP")),
+            "paused CMD_PROFILE must expire on watchdog and activate warning without sending new commands: " + dsiCalls);
+
+        // Round 2 P2 #3: RF_OFF then updateProfile(null, 0) + missing reply must NOT strand RF recovery,
+        // both before watchdog expiry and at/after watchdog expiry.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        l.updateProfile(null, 0);
+        check(hasPendingRetry(), "invalidating profile while RF_OFF is needed must keep watchdog");
+        advanceAndEval(CarPlayWlanGuard.CMD_THROTTLE_MS);
+        check(dsiCalls.equals(Arrays.asList("setProfile:true:AUDI_AP", "setRF:true")),
+            "RF recovery must run after invalidated CMD_PROFILE watchdog expires: " + dsiCalls);
+
+        // Round 3 P2 #1: updateProfile(null, 0) arriving AT watchdog expiry must still trigger RF recovery.
+        reset(1);
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        advanceAndEval(CarPlayWlanGuard.SETTLE_DELAY_MS);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        advance(CarPlayWlanGuard.CMD_THROTTLE_MS);
+        l.updateProfile(null, 0);
+        check(dsiCalls.equals(Arrays.asList("setProfile:true:AUDI_AP", "setRF:true")),
+            "updateProfile(null) at watchdog expiry must recover RF immediately: " + dsiCalls);
+
+        // Round 4 P2: ClampS expiry before RF_OFF settle + screen rebuild before expiry eval must
+        // (a) schedule earliest power-hold deadline without shortening RF hold, and
+        // (b) record displayed warning so subsequent visible profile clears the rebuilt row.
+        reset(1);
+        put(CarPlaySettingsUi.class, null, "fw", fw);
+        edtQueue.clear();
+        l = attach(dsi);
+        dsiCalls.clear();
+        sendReadyEnabled(l);
+        l.updateRole(DSIWLAN.ROLES_ROLE_AP, 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        l.updateProfile(makeProfile(true, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        CarPlayWlanGuard.onClampSChanged(1, 0);
+        advance(CarPlayWlanGuard.CLAMP_S_OFF_SETTLE_MS - 1000L);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_OFF, 1);
+        l.updateProfile(makeProfile(false, "AUDI_AP", "", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        long expectedWarnAt = clock + 1000L;
+        long pendingAt = ((Long) get(CarPlayWlanGuard.class, null, "pendingRetryAtMs")).longValue();
+        check(pendingAt == expectedWarnAt,
+            "must schedule earliest ClampS warning deadline (" + expectedWarnAt + "), got " + pendingAt);
+        // Simulate screen rebuild after ClampS expiry BEFORE the timer runs, then SSID becomes visible + RF_ON.
+        advance(2000L);
+        de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController crossRow =
+            new de.esolutions.hmi.widgets.audi.evo.widgets.menu.MenuItemController();
+        Method sampleUi = CarPlayWlanGuard.class.getDeclaredMethod("sampleSsidHiddenWarningForUi");
+        sampleUi.setAccessible(true);
+        boolean displayedWarn = ((Boolean) sampleUi.invoke(null)).booleanValue();
+        crossRow.setInfolineTextIdEnabled(displayedWarn
+            ? CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN : CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT);
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", crossRow);
+        check(displayedWarn && crossRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_SSID_HIDDEN_WARN,
+            "rebuilt row after ClampS expiry must display warning");
+        l.updateProfile(makeProfile(true, "AUDI_AP", "Secret1234", DSIWLAN.AUTHENTICATIONMODELS_AM_PSK), 1);
+        l.updateRFActive(DSIWLAN.RFSTATES_RF_ON, 1);
+        drainEdt.run();
+        check(!CarPlayWlanGuard.isSsidHiddenWarningActive()
+                && crossRow.getInfolineTextIdEnabled() == CarPlaySettingsUi.TEXT_WIRELESS_CARPLAY_HINT,
+            "visible profile after pre-eval rebuild must clear warning on rebuilt row");
+        put(CarPlaySettingsUi.class, null, "wirelessCarPlayMenuItem", null);
 
         // 9. Unsolicited WLAN hotspot SIM popup suppression (ApplicationErrorHandlerHotspot).
         reset(1);

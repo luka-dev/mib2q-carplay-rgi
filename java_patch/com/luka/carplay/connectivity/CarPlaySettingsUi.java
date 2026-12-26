@@ -280,8 +280,9 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_WLAN_VISIBILITY  = MODEL_WLAN_VISIBILITY % 100000;
 
     /* Custom unbound partial popups (module 25 -> ConnectivityScreenFactory). */
-    public static final int POPUP_WLAN_OFF_LOCKED   = 2509980;
-    public static final int POPUP_WLAN_VIS_LOCKED   = 2509981;
+    public static final int POPUP_WLAN_OFF_LOCKED        = 2509980;
+    public static final int POPUP_WLAN_VIS_LOCKED        = 2509981;
+    public static final int POPUP_WLAN_SSID_HIDDEN_WARN  = 2509982;
 
     private static final int DRAWER_CM_OPT        = 2500001;
     private static final int SCREEN_ABOUT_CARPLAY = 2500140;
@@ -421,7 +422,9 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_CURSOR_PHYSICAL_CLICK_HINT   = 2501599;
     public static final int TEXT_CURSOR_DOUBLE_TAP            = 2501600;
     public static final int TEXT_CURSOR_DOUBLE_TAP_HINT       = 2501601;
-    private static final int TEXT_LAST                        = TEXT_CURSOR_DOUBLE_TAP_HINT;
+    public static final int TEXT_WIRELESS_SSID_HIDDEN_WARN    = 2501602;
+    public static final int TEXT_WLAN_SSID_HIDDEN_POPUP       = 2501603;
+    private static final int TEXT_LAST                        = TEXT_WLAN_SSID_HIDDEN_POPUP;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -532,7 +535,9 @@ public final class CarPlaySettingsUi {
         "Physical Click",
         "Press the knob or touchpad to click under the cursor",
         "Double-Tap to Click",
-        "Double-tap the touchpad to click under the cursor"
+        "Double-tap the touchpad to click under the cursor",
+        "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
+        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay."
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -573,6 +578,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
     private static volatile MenuItemController rgiFarTimingMenuItem;
+    private static volatile MenuItemController wirelessCarPlayMenuItem;
     private static volatile MenuItemController wifiInternetMenuItem;
     private static volatile MenuItemController cursorSpeedMenuItem;
     private static volatile MenuItemController cursorPhysicalClickMenuItem;
@@ -1181,6 +1187,10 @@ public final class CarPlaySettingsUi {
     }
 
     public static void selectWirelessCarPlay(int enable) {
+        selectWirelessCarPlay(enable, 0);
+    }
+
+    public static void selectWirelessCarPlay(int enable, int terminal) {
         int v = enable != 0 ? 1 : 0;
         currentWirelessCarPlay = v;
         wirelessCarPlayLoaded = true;
@@ -1189,6 +1199,10 @@ public final class CarPlaySettingsUi {
         syncMenuEnabledStates();
         try { CarPlayBtProfileGuard.onSettingsChanged(); } catch (Throwable t) { /* ignore */ }
         try { CarPlayWlanGuard.onSettingsChanged(); } catch (Throwable t) { /* ignore */ }
+        syncWirelessSsidWarning();
+        if (v != 0 && CarPlayWlanGuard.isSsidHiddenWarningActive()) {
+            showWlanLockedPopup(terminal >= 0 ? terminal : 0, POPUP_WLAN_SSID_HIDDEN_WARN);
+        }
         Log.i(TAG, "selected wireless_carplay " + v);
     }
 
@@ -1293,9 +1307,11 @@ public final class CarPlaySettingsUi {
     private static void requestMenuEnabledStatesSync() {
         try {
             IFrameworkAccess f = fw;
+            if (f == null) f = lastFactoryFw;
             EventDispatcher dispatcher = (f != null && f.getHMIService() != null)
                 ? f.getHMIService().getEventDispatcher() : null;
-            if (dispatcher == null || dispatcher.isDispatchThread()) {
+            if (dispatcher == null) return;
+            if (dispatcher.isDispatchThread()) {
                 syncMenuEnabledStates();
             } else {
                 dispatcher.postEvent(new RunnableEvent(new Runnable() {
@@ -1305,11 +1321,46 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* ignore */ }
     }
 
+    /** Called by CarPlayWlanGuard (may be off the HMI EDT) when hidden-SSID warning state flips.
+     *  Never touches widgets off-EDT: if no EventDispatcher is available yet, defers until the
+     *  next screen connection or menu sync on the HMI thread. */
+    static void requestWirelessSsidWarningSync() {
+        try {
+            if (wirelessCarPlayMenuItem == null) return;
+            IFrameworkAccess f = fw;
+            if (f == null) f = lastFactoryFw;
+            EventDispatcher dispatcher = (f != null && f.getHMIService() != null)
+                ? f.getHMIService().getEventDispatcher() : null;
+            if (dispatcher == null) return;
+            if (dispatcher.isDispatchThread()) {
+                syncWirelessSsidWarning();
+            } else {
+                dispatcher.postEvent(new RunnableEvent(new Runnable() {
+                    public void run() { syncWirelessSsidWarning(); }
+                }));
+            }
+        } catch (Throwable t) { /* ignore */ }
+    }
+
+    /** HMI thread only. Updates Wireless CarPlay row Infoline between normal hint and hidden-SSID warning. */
+    static void syncWirelessSsidWarning() {
+        try {
+            MenuItemController item = wirelessCarPlayMenuItem;
+            if (item == null) return;
+            int want = CarPlayWlanGuard.sampleSsidHiddenWarningForUi()
+                ? TEXT_WIRELESS_SSID_HIDDEN_WARN : TEXT_WIRELESS_CARPLAY_HINT;
+            if (item.getInfolineTextIdEnabled() != want) {
+                item.setInfolineTextIdEnabled(want);
+            }
+        } catch (Throwable t) { /* ignore */ }
+    }
+
     static void syncMenuEnabledStates() {
         try {
             boolean wirelessOn = (currentWirelessCarPlay != 0);
             boolean clusterOn = (currentAltScreen == ALTSCREEN_ON);
             boolean rgiOn = (currentRgiEnabled == RGI_ENABLED_ON);
+            syncWirelessSsidWarning();
             MenuItemController wifiInetItem = wifiInternetMenuItem;
             if (wifiInetItem != null) wifiInetItem.setEnabled(wirelessOn);
             MenuItemController layoutItem = altLayoutMenuItem;
@@ -1895,7 +1946,7 @@ public final class CarPlaySettingsUi {
                         try {
                             int v = value != 0 ? 1 : 0;
                             m.setValue(v);
-                            selectWirelessCarPlay(v);
+                            selectWirelessCarPlay(v, terminal >= 0 ? terminal : 0);
                         } catch (Throwable t) { /* never into the HMI thread */ }
                     }
                 });
@@ -2305,12 +2356,14 @@ public final class CarPlaySettingsUi {
             IPartialPopupController[] base = super.getPartialPopupStubs(terminal);
             try {
                 int n = (base != null) ? base.length : 0;
-                IPartialPopupController[] out = new IPartialPopupController[n + 2];
+                IPartialPopupController[] out = new IPartialPopupController[n + 3];
                 if (n > 0) System.arraycopy(base, 0, out, 0, n);
                 out[n] = new PartialPopupStub(
                     POPUP_WLAN_OFF_LOCKED, -1, -1, 155, 0, 4, true, 7, terminal, 1, null, false, true);
                 out[n + 1] = new PartialPopupStub(
                     POPUP_WLAN_VIS_LOCKED, -1, -1, 155, 0, 4, true, 7, terminal, 1, null, false, true);
+                out[n + 2] = new PartialPopupStub(
+                    POPUP_WLAN_SSID_HIDDEN_WARN, -1, -1, 155, 0, 4, true, 7, terminal, 1, null, false, true);
                 return out;
             } catch (Throwable t) {
                 Log.w(TAG, "getPartialPopupStubs fallback: " + t);
@@ -2324,6 +2377,9 @@ public final class CarPlaySettingsUi {
             }
             if (id == POPUP_WLAN_VIS_LOCKED) {
                 return buildWlanLockedPopup(id, TEXT_WLAN_VIS_LOCKED_POPUP, terminal);
+            }
+            if (id == POPUP_WLAN_SSID_HIDDEN_WARN) {
+                return buildWlanLockedPopup(id, TEXT_WLAN_SSID_HIDDEN_POPUP, terminal);
             }
             return super.getPartialPopup(id, terminal);
         }
@@ -2451,6 +2507,7 @@ public final class CarPlaySettingsUi {
                     returnToToneArmed = (enteredAt > 0L
                         && (System.currentTimeMillis() - enteredAt) < TONE_ENTRY_WINDOW_MS);
                     skipCmMainUntilMs = 0L;
+                    syncWirelessSsidWarning();
                 }
                 public void disconnecting() {
                     if (returnToToneArmed) {
@@ -2749,10 +2806,13 @@ public final class CarPlaySettingsUi {
             menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_CONNECTION,
                 INTERNAL_ID_SEC_CONNECTION, false), pos++);
 
+            int wirelessHint = CarPlayWlanGuard.sampleSsidHiddenWarningForUi()
+                ? TEXT_WIRELESS_SSID_HIDDEN_WARN : TEXT_WIRELESS_CARPLAY_HINT;
             MenuItemController wirelessItem = createCheckboxItem(terminal, MODEL_WIRELESS_CARPLAY,
-                TEXT_WIRELESS_CARPLAY, TEXT_WIRELESS_CARPLAY_HINT, INTERNAL_ID_WIRELESS_CARPLAY);
+                TEXT_WIRELESS_CARPLAY, wirelessHint, INTERNAL_ID_WIRELESS_CARPLAY);
             registerScreenView(screen, MODEL_WIRELESS_CARPLAY, wirelessItem);
             menu.addWithPosition(wirelessItem, pos++);
+            wirelessCarPlayMenuItem = wirelessItem;
 
             MenuItemController usbItem = createCheckboxItem(terminal, MODEL_USB_CARPLAY,
                 TEXT_USB_CARPLAY, TEXT_USB_CARPLAY_HINT, INTERNAL_ID_USB_CARPLAY);
