@@ -17,13 +17,14 @@ option for the same iPhone.
 ## Firmware compatibility
 
 The wireless installer checks three components from the head unit's factory software.
-The table records the results of running those checks independently on stock files.
+The table distinguishes independent stock-file checks in this repository from owner-reported vehicle runs.
 
 | MHI2Q firmware | AirPlay receiver | Bluetooth stack | Smartphone Integrator | Installer outcome |
 | --- | --- | --- | --- | --- |
 | US P5087, ER P5092, JP P1017 | Pass | Pass | Pass | Proceeds with wireless installation |
-| CN K1004, CN P1404 | Pass, layout detected | Pass | Pass, layout detected | Proceeds with wireless installation. An owner's P1404 car connected with a trial adapter ([#144](https://github.com/luka-dev/mib2q-carplay-rgi/pull/144)); the adapter in this repository has yet to run on a CN car |
-| CN P1301 | Same `libairplay.so` SHA-256 as K1004 ([#99](https://github.com/luka-dev/mib2q-carplay-rgi/issues/99)) | Checked on unit | Checked on unit (`binpatch.py` 1/1) | Accepted by the installer (Java corpus audited against MU1003); wireless stack files (`btstack`, wireless SI) are verified on the unit at install time and await vehicle confirmation |
+| CN K1004, CN P1404 | Pass, layout detected | Pass | Pass, layout detected | Proceeds with wireless installation. K1004 wireless session confirmed on the Dec 13 release ([#206](https://github.com/luka-dev/mib2q-carplay-rgi/issues/206)); P1404 connected with an earlier trial CN adapter ([#144](https://github.com/luka-dev/mib2q-carplay-rgi/pull/144)) |
+| CN P1301 | Pass (same `libairplay.so` SHA-256 as K1004, [#99](https://github.com/luka-dev/mib2q-carplay-rgi/issues/99)) | Pass (verified on unit) | Pass, layout detected (`+0x10`, 6 job slots) | Proceeds with wireless installation. In-car wireless CarPlay, altscreen (30 FPS target), Apple Maps RGI, speech-recognition mic and VehicleStatus confirmed on a 2020 Q5L (`MHI2Q-2026-12-19-2`, [#216](https://github.com/luka-dev/mib2q-carplay-rgi/issues/216); standby teardown hit pre-fix [#215](https://github.com/luka-dev/mib2q-carplay-rgi/issues/215) and recovered) |
+| CN P1002 | Checked at install time | Checked at install time | Checked at install time (`+0x10`, [#143](https://github.com/luka-dev/mib2q-carplay-rgi/pull/143)) | Proceeds with wireless installation using `carplay_hook_cn.jar`; wireless stack binaries are verified on the unit at install time. Trial-overlay wireless video was shown in [#143](https://github.com/luka-dev/mib2q-carplay-rgi/pull/143) and owners reported general success in [#195](https://github.com/luka-dev/mib2q-carplay-rgi/issues/195) and [#211](https://github.com/luka-dev/mib2q-carplay-rgi/issues/211); stock P1002 binaries are not archived in this repository |
 | US P5145 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car, where wireless CarPlay then connected ([#129](https://github.com/luka-dev/mib2q-carplay-rgi/issues/129)); the stock files have not been inspected here |
 | ER P5152 | Pass | Pass | Pass | Proceeds with wireless installation. Checked by the installer on an owner's car (MU1329), where wireless CarPlay then connected ([#136](https://github.com/luka-dev/mib2q-carplay-rgi/issues/136)); the stock files have not been inspected here |
 
