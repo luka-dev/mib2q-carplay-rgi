@@ -38,6 +38,10 @@ public class CursorClickTest {
         return new de.audi.atip.hmi.event.TouchEvent(null, id, 500, 500, 0);
     }
 
+    static de.audi.atip.hmi.event.TouchEvent padTouch(int id, long when, int x, int y, int fingers) {
+        return new de.audi.atip.hmi.event.TouchEvent(null, id, when, 0, x, y, fingers);
+    }
+
     public static void main(String[] args) throws Exception {
 
         List<RunnableEvent> timers = new ArrayList<RunnableEvent>();
@@ -276,8 +280,174 @@ public class CursorClickTest {
                 throw new AssertionError("did not recenter at 10 s idle");
             if (gestures.x() != 512 || gestures.y() != 240)
                 throw new AssertionError("recenter did not reset cursor to (512,240): " + gestures.x() + "," + gestures.y());
+
+            /* #227 Touchpad click checkboxes: Physical Click (default ON) & Double-Tap to Click (default OFF). */
+            if (!CarPlaySettingsUi.isCursorPhysicalClickEnabled())
+                throw new AssertionError("Physical Click must default ON");
+            if (CarPlaySettingsUi.isCursorDoubleTapEnabled() || gestures.doubleTapEnabled())
+                throw new AssertionError("Double-Tap to Click must default OFF");
+
+            /* Reflectively mark CarplayBus connected so NativeCursorTransport.show() succeeds during
+             * real CursorPad.knobKey() / touchPad*() checks; restore cleanly in finally before the
+             * disconnected NativeCursorTransport tests below. */
+            CarplayBus bus = CarplayBus.getInstance();
+            Field fBusRun = CarplayBus.class.getDeclaredField("running");
+            Field fBusSock = CarplayBus.class.getDeclaredField("sock");
+            Field fBusOut = CarplayBus.class.getDeclaredField("out");
+            Field fBusGen = CarplayBus.class.getDeclaredField("connectionGeneration");
+            Field fBusWq = CarplayBus.class.getDeclaredField("writeQueue");
+            Field fBusWh = CarplayBus.class.getDeclaredField("writeHead");
+            Field fBusWt = CarplayBus.class.getDeclaredField("writeTail");
+            Field fBusWc = CarplayBus.class.getDeclaredField("writeCount");
+            Field fNcGen = nc.getClass().getDeclaredField("readyGeneration");
+            Field fNcDes = nc.getClass().getDeclaredField("desiredVisible");
+            Field fNcLast = nc.getClass().getDeclaredField("lastSentVisible");
+            fBusRun.setAccessible(true); fBusSock.setAccessible(true); fBusOut.setAccessible(true);
+            fBusGen.setAccessible(true); fBusWq.setAccessible(true); fBusWh.setAccessible(true);
+            fBusWt.setAccessible(true); fBusWc.setAccessible(true);
+            fNcGen.setAccessible(true); fNcDes.setAccessible(true); fNcLast.setAccessible(true);
+            boolean origBusRun = fBusRun.getBoolean(bus);
+            Object origBusSock = fBusSock.get(bus);
+            Object origBusOut = fBusOut.get(bus);
+            int origBusGen = fBusGen.getInt(bus);
+            int origNcGen = fNcGen.getInt(nc);
+            try {
+                fBusRun.setBoolean(bus, true);
+                fBusSock.set(bus, new java.net.Socket());
+                fBusOut.set(bus, new java.io.ByteArrayOutputStream());
+                fBusGen.setInt(bus, 1);
+                fReady.setBoolean(nc, true);
+                fNcGen.setInt(nc, 1);
+
+                /* Physical Click OFF -> knobKey(true) hides visible cursor and returns false (stock select). */
+                CarPlaySettingsUi.selectCursorPhysicalClick(0);
+                if (CarPlaySettingsUi.isCursorPhysicalClickEnabled())
+                    throw new AssertionError("selectCursorPhysicalClick(0) did not update state");
+                fVis.setBoolean(pad, true);
+                fWakeTime.setLong(pad, 20000L);
+                clock[0] = 20500L;
+                int beforePhysOff = contacts.size();
+                if (CursorPad.knobKey(dsi, true))
+                    throw new AssertionError("knobKey consumed press when Physical Click is OFF");
+                if (fVis.getBoolean(pad))
+                    throw new AssertionError("knobKey with Physical Click OFF did not hide cursor");
+                if (contacts.size() != beforePhysOff)
+                    throw new AssertionError("knobKey with Physical Click OFF posted touch");
+
+                /* Mid-drag toggle of Physical Click OFF still unwinds an active knobHeld() on release. */
+                CarPlaySettingsUi.selectCursorPhysicalClick(1);
+                fVis.setBoolean(pad, true);
+                fWakeTime.setLong(pad, 21000L);
+                clock[0] = 21500L;
+                int beforeDrag = contacts.size();
+                if (!CursorPad.knobKey(dsi, true) || !gestures.knobHeld())
+                    throw new AssertionError("knobKey press failed with Physical Click ON");
+                CarPlaySettingsUi.selectCursorPhysicalClick(0);
+                clock[0] = 21560L;
+                if (!CursorPad.knobKey(dsi, false) || gestures.knobHeld())
+                    throw new AssertionError("knobKey release failed to unwind held drag after toggling Physical Click OFF");
+                if (contacts.size() != beforeDrag + 2)
+                    throw new AssertionError("mid-drag toggle did not emit press+release pair: " + contacts.size());
+                CarPlaySettingsUi.selectCursorPhysicalClick(1);
+
+                /* Double-Tap to Click ON: live propagation + hidden-cursor guard + wake/stock guard + full click. */
+                CarPlaySettingsUi.selectCursorDoubleTap(1);
+                if (!CarPlaySettingsUi.isCursorDoubleTapEnabled() || !gestures.doubleTapEnabled())
+                    throw new AssertionError("selectCursorDoubleTap(1) did not propagate to PadGestures");
+                Field fStockGuard = CursorPad.class.getDeclaredField("stockInputGuardUntil");
+                fStockGuard.setAccessible(true);
+                fStockGuard.setLong(pad, 0L);
+
+                /* Hidden cursor must NEVER click on double-tap or TOUCH_PAD_DOUBLETAPPED. */
+                fVis.setBoolean(pad, false);
+                fWakePending.setBoolean(pad, false);
+                int beforeHiddenDt = contacts.size();
+                clock[0] = 25000L;
+                CursorPad.touchPadPressed(model, 500, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 25000L, 500, 500, 1));
+                clock[0] = 25040L;
+                CursorPad.touchPadReleased(model, 500, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 25040L, 500, 500, 0));
+                clock[0] = 25120L;
+                CursorPad.touchPadPressed(model, 502, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 25120L, 502, 500, 1));
+                clock[0] = 25160L;
+                CursorPad.touchPadReleased(model, 502, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 25160L, 502, 500, 0));
+                clock[0] = 25180L;
+                CursorPad.touchPadPressed(model, 502, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_DOUBLETAPPED, 25180L, 502, 500, 1));
+                if (contacts.size() != beforeHiddenDt || fVis.getBoolean(pad))
+                    throw new AssertionError("hidden cursor clicked or woke on double-tap");
+
+                /* Visible cursor inside wake guard (<200ms) must NOT click on TOUCH_PAD_DOUBLETAPPED. */
+                fVis.setBoolean(pad, true);
+                fWakeTime.setLong(pad, 26000L);
+                clock[0] = 26100L;
+                CursorPad.touchPadPressed(model, 500, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_DOUBLETAPPED, 26100L, 500, 500, 1));
+                if (contacts.size() != beforeHiddenDt)
+                    throw new AssertionError("TOUCH_PAD_DOUBLETAPPED clicked inside wake guard");
+
+                /* Multi-finger TOUCH_PAD_DOUBLETAPPED must NOT click even past wake guard. */
+                clock[0] = 26400L;
+                CursorPad.touchPadPressed(model, 500, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_DOUBLETAPPED, 26400L, 500, 500, 2));
+                if (contacts.size() != beforeHiddenDt)
+                    throw new AssertionError("2-finger TOUCH_PAD_DOUBLETAPPED clicked");
+
+                /* Visible cursor past wake guard: 2 taps with intervening TOUCH_PAD_TAPPED
+                 * clicks once, trailing TOUCH_PAD_DOUBLETAPPED dedups, and timer finishes release cleanly. */
+                int beforeVisDt = contacts.size();
+                int timersBefore = timers.size();
+                clock[0] = 26500L;
+                CursorPad.touchPadPressed(model, 500, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 26500L, 500, 500, 1));
+                clock[0] = 26540L;
+                CursorPad.touchPadReleased(model, 500, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 26540L, 500, 500, 0));
+                /* Intervening TOUCH_PAD_TAPPED (phase=0) must NOT clear tap-1! */
+                clock[0] = 26550L;
+                CursorPad.touchPadPressed(model, 500, 500, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_TAPPED, 26550L, 500, 500, 0));
+                clock[0] = 26640L;
+                CursorPad.touchPadPressed(model, 504, 502, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 26640L, 504, 502, 1));
+                clock[0] = 26680L;
+                CursorPad.touchPadReleased(model, 504, 502, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 26680L, 504, 502, 0));
+                if (contacts.size() != beforeVisDt + 1)
+                    throw new AssertionError("visible cursor double-tap did not emit press: " + contacts.size());
+                /* Trailing TOUCH_PAD_DOUBLETAPPED must deduplicate! */
+                clock[0] = 26695L;
+                CursorPad.touchPadPressed(model, 504, 502, 0,
+                    padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_DOUBLETAPPED, 26695L, 504, 502, 1));
+                if (contacts.size() != beforeVisDt + 1)
+                    throw new AssertionError("trailing TOUCH_PAD_DOUBLETAPPED double-clicked");
+                /* Dispatch scheduled release timer (snapshot end index) -> emits matching touch-up. */
+                int timersEnd = timers.size();
+                for (int ti = timersBefore; ti < timersEnd; ti++) {
+                    timers.get(ti).dispatch();
+                }
+                if (contacts.size() != beforeVisDt + 2)
+                    throw new AssertionError("double-tap release timer did not complete click: " + contacts.size());
+            } finally {
+                fBusRun.setBoolean(bus, origBusRun);
+                fBusSock.set(bus, origBusSock);
+                fBusOut.set(bus, origBusOut);
+                fBusGen.setInt(bus, origBusGen);
+                java.util.Arrays.fill((Object[]) fBusWq.get(bus), null);
+                fBusWh.setInt(bus, 0);
+                fBusWt.setInt(bus, 0);
+                fBusWc.setInt(bus, 0);
+                fNcGen.setInt(nc, origNcGen);
+                fNcDes.setBoolean(nc, false);
+                fNcLast.setBoolean(nc, false);
+            }
         } finally {
             CarPlaySettingsUi.selectCursorSpeed(CarPlaySettingsUi.CURSOR_SPEED_DEFAULT);
+            CarPlaySettingsUi.selectCursorPhysicalClick(CarPlaySettingsUi.CURSOR_PHYSICAL_CLICK_DEFAULT);
+            CarPlaySettingsUi.selectCursorDoubleTap(CarPlaySettingsUi.CURSOR_DOUBLE_TAP_DEFAULT);
             fReady.setBoolean(nc, origReady);
         }
 

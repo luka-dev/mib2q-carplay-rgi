@@ -40,6 +40,15 @@ public final class PadGestures {
     private static final double KNOB_DRAG_HOLD_PAD = 16.0;
     private static final long POST_KNOB_LOCK_MS = 110L;        /* absorb button-up finger rebound */
     private static final double POST_KNOB_UNLOCK_PAD = 20.0;
+    private static final long POST_KNOB_TAP_GUARD_MS = 200L;   /* suppress rebound tap/double-tap right after knob click */
+
+    /* Optional double-tap to click (opt-in via CarPlay Settings -> Touchpad -> Double-Tap to Click). */
+    private static final long TAP_MAX_MS = 250L;               /* max duration of one tap */
+    private static final double TAP_MAX_TRAVEL_PAD = 42.0;     /* max finger travel during one tap */
+    private static final long DOUBLE_TAP_GAP_MS = 350L;        /* max gap from tap 1 lift to tap 2 down */
+    private static final double DOUBLE_TAP_MAX_DIST_PAD = 160.0; /* max pad distance between tap 1 & tap 2 */
+    private static final long DOUBLE_TAP_DEDUP_MS = 350L;      /* deduplicate software + hardware DOUBLETAPPED */
+    private static final long HW_TAP_REJECT_WINDOW_MS = DOUBLE_TAP_GAP_MS + TAP_MAX_MS; /* block HW override after rejected stroke */
 
     /* 2-finger gesture disambiguation (45 mm B9 pad: ~20 mm X / ~35 mm Y usable travel). */
     private static final int P2_UNDECIDED = 0;
@@ -94,6 +103,7 @@ public final class PadGestures {
     private long knobDownTime;
     private long postKnobLockUntil;
     private int postKnobLockPadX, postKnobLockPadY;
+    private long postKnobTapGuardUntil;
 
     /* 2-finger tracking state (with incremental wall-safe swipe tracking). */
     private int originX, originY, swipeOriginX, swipeOriginY, startPadX, startPadY;
@@ -111,6 +121,14 @@ public final class PadGestures {
     /* True while one anchor finger remains down after lifting the second finger of a 2F gesture:
      * suppresses 1F cursor jump/click, while still allowing repeated 1F->2F pinches without lifting both. */
     private boolean p2TrailingOne;
+
+    /* Double-tap to click state (disabled by default). */
+    private boolean doubleTapEnabled;
+    private boolean strokeTapCandidate;
+    private boolean pendingTap1;
+    private long tap1UpTime, lastDoubleTapClickTime, lastRawSampleTime;
+    private int tap1PadX, tap1PadY;
+    private double tap1Fx, tap1Fy;
 
     public PadGestures(int w, int h, int resolution, boolean rhd, Output out) {
         width = w; height = h; pad = resolution; output = out;
@@ -131,6 +149,23 @@ public final class PadGestures {
         else if (g > 1.50) g = 1.50;
         gain = g;
     }
+    public boolean doubleTapEnabled() { return doubleTapEnabled; }
+    public void setDoubleTapEnabled(boolean enabled) {
+        doubleTapEnabled = enabled;
+        if (!enabled) clearTapCandidate();
+    }
+    /** Discard any in-progress or armed single-tap state (e.g. during wake/knob guard). */
+    public void clearTapCandidate() {
+        clearTapCandidate(prevTime);
+    }
+
+    public void clearTapCandidate(long now) {
+        if (now > lastRawSampleTime && (fingers > 0 || pendingTap1 || strokeTapCandidate)) {
+            lastRawSampleTime = now;
+        }
+        strokeTapCandidate = false;
+        pendingTap1 = false;
+    }
     /** Reset cursor back to viewport center (e.g. after extended idle). */
     public void recenter() {
         fx = width / 2.0;
@@ -141,6 +176,7 @@ public final class PadGestures {
         microRemY = 0.0;
         histCount = 0;
         strokeDownValid = false;
+        clearTapCandidate();
     }
     public boolean touching() { return fingers > 0 && !blocked; }
     public boolean isTwoFingers() { return fingers == 2 && !blocked; }
@@ -156,11 +192,19 @@ public final class PadGestures {
     }
 
     public void cancel() {
+        cancel(prevTime);
+    }
+
+    public void cancel(long now) {
         release();
         knobHeld = false;
         knobDragUnlocked = false;
         postKnobLockUntil = 0L;
+        postKnobTapGuardUntil = 0L;
+        if (now > lastRawSampleTime) lastRawSampleTime = now;
         strokeDownValid = false;
+        strokeTapCandidate = false;
+        pendingTap1 = false;
         p2TrailingOne = false;
         if (fingers != 0) blocked = true;
         microRemX = 0.0; microRemY = 0.0;
@@ -194,6 +238,7 @@ public final class PadGestures {
         p2TrailingOne = false;
         movedPastDeadzone = false;
         strokeDownValid = false;
+        clearTapCandidate();
         microRemX = 0.0; microRemY = 0.0;
         histCount = 0;
         p2Zooming = false; p2BaseDist = 0; p2RefDist = 0; p2Mode = P2_UNDECIDED;
@@ -230,6 +275,11 @@ public final class PadGestures {
         if (fingers == 2 || knobHeld) return false;
         p2TrailingOne = false;
         postKnobLockUntil = 0L;
+        if (now > 0L) {
+            postKnobTapGuardUntil = now + POST_KNOB_TAP_GUARD_MS;
+            if (now > lastRawSampleTime) lastRawSampleTime = now;
+        }
+        clearTapCandidate(now);
 
         int tx = x;
         int ty = y;
@@ -287,6 +337,10 @@ public final class PadGestures {
         knobDragUnlocked = false;
         microRemX = 0.0; microRemY = 0.0;
         /* Brief post-release un-squish guard absorbs finger rebound as knob rises. */
+        if (now > 0L) {
+            postKnobTapGuardUntil = now + POST_KNOB_TAP_GUARD_MS;
+            if (now > lastRawSampleTime) lastRawSampleTime = now;
+        }
         if (now > 0L && fingers == 1) {
             postKnobLockUntil = now + POST_KNOB_LOCK_MS;
             postKnobLockPadX = prevPadX;
@@ -299,29 +353,83 @@ public final class PadGestures {
     }
 
     /**
-     * Hardware TOUCH_PAD_TAPPED / DOUBLETAPPED: wake-only.
-     * Never clicks and never moves the cursor.
+     * Hardware TOUCH_PAD_TAPPED / DOUBLETAPPED.
+     * Single taps are wake-only (never click or move).
+     * When doubleTapEnabled is true, raw touch contacts have strict precedence (validation and
+     * commit happen strictly on tap-2 lift so hardware notifications can never override palm,
+     * drag, far/slow pairs, or guarded strokes); standalone hardware-only TOUCH_PAD_DOUBLETAPPED
+     * reports still click when no raw contact/palm/knob occurred within HW_TAP_REJECT_WINDOW_MS.
      */
     public boolean hardwareTap(long now) {
+        return hardwareTap(now, false);
+    }
+
+    public boolean hardwareTap(long now, boolean isDoubleTap) {
         if (blocked || fingers > 1 || p2TrailingOne) return false;
         microRemX = 0.0; microRemY = 0.0;
+        if (isDoubleTap && doubleTapEnabled && !knobHeld && fingers == 0
+                && (postKnobTapGuardUntil == 0L || now >= postKnobTapGuardUntil)) {
+            boolean rawActive = lastRawSampleTime > 0L && now >= lastRawSampleTime
+                && (now - lastRawSampleTime) <= HW_TAP_REJECT_WINDOW_MS;
+            boolean deduped = lastDoubleTapClickTime > 0L && now >= lastDoubleTapClickTime
+                && (now - lastDoubleTapClickTime) <= DOUBLE_TAP_DEDUP_MS;
+            if (!rawActive && !deduped) {
+                pendingTap1 = false;
+                strokeTapCandidate = false;
+                lastDoubleTapClickTime = now;
+                output.click(x, y);
+            }
+        }
         return true;
     }
 
     public void sample(int count, int px, int py, int distance, int angle, boolean palm, long now) {
+        if (now > lastRawSampleTime) lastRawSampleTime = now;
         if (count == 0) {
+            boolean cleanTap = !palm && doubleTapEnabled && fingers == 1 && !knobHeld && !p2TrailingOne
+                && !blocked && strokeTapCandidate && strokeDownValid
+                && now >= strokeDownTime && (now - strokeDownTime) <= TAP_MAX_MS;
             if (!knobHeld) release();
             fingers = 0; blocked = false; p2TrailingOne = false;
             movedPastDeadzone = false;
             strokeDownValid = false;
+            strokeTapCandidate = false;
             postKnobLockUntil = 0L;
             microRemX = 0.0; microRemY = 0.0;
             histCount = 0;
             p2Zooming = false; p2BaseDist = 0; p2RefDist = 0; p2Mode = P2_UNDECIDED;
+            if (cleanTap) {
+                boolean secondTap = false;
+                if (pendingTap1 && strokeDownTime >= tap1UpTime
+                        && (strokeDownTime - tap1UpTime) <= DOUBLE_TAP_GAP_MS) {
+                    double tdx = (double)(downPadX - tap1PadX);
+                    double tdy = (double)(downPadY - tap1PadY);
+                    if (Math.sqrt(tdx * tdx + tdy * tdy) <= DOUBLE_TAP_MAX_DIST_PAD) {
+                        secondTap = true;
+                    }
+                }
+                if (secondTap) {
+                    pendingTap1 = false;
+                    fx = tap1Fx; fy = tap1Fy;
+                    x = clip((int)Math.round(fx), width - 1);
+                    y = clip((int)Math.round(fy), height - 1);
+                    lastDoubleTapClickTime = now;
+                    output.click(x, y);
+                } else {
+                    pendingTap1 = true;
+                    tap1UpTime = now;
+                    tap1PadX = downPadX;
+                    tap1PadY = downPadY;
+                    tap1Fx = strokeDownFx;
+                    tap1Fy = strokeDownFy;
+                }
+            } else {
+                pendingTap1 = false;
+            }
             return;
         }
         if (palm || count < 0 || count > 2) {
-            cancel(); blocked = true; fingers = count; return;
+            cancel(now); blocked = true; fingers = count; return;
         }
         if (blocked) return;
 
@@ -352,6 +460,7 @@ public final class PadGestures {
             }
             if (count == 2) {
                 if (knobHeld) knobUp(now);
+                clearTapCandidate(now);
                 boolean wasTrailingOne = p2TrailingOne;
                 p2TrailingOne = false;
                 /* Staggered 2-finger landing (74% of live 2F strokes start as 1F for 1..180ms):
@@ -395,8 +504,11 @@ public final class PadGestures {
                     strokeDownFy = fy;
                     strokeDownTime = now;
                     strokeDownValid = true;
+                    strokeTapCandidate = doubleTapEnabled
+                        && (postKnobTapGuardUntil == 0L || now >= postKnobTapGuardUntil);
                 } else {
                     strokeDownValid = false;
+                    strokeTapCandidate = false;
                 }
                 /* Always re-anchor click-lock on a fresh touch-down while knob is held. */
                 if (knobHeld && !knobDragUnlocked) {
@@ -443,6 +555,14 @@ public final class PadGestures {
                 return;
             }
 
+            if (strokeTapCandidate) {
+                double tdx = (double)(px - downPadX);
+                double tdy = (double)(py - downPadY);
+                if (Math.sqrt(tdx * tdx + tdy * tdy) > TAP_MAX_TRAVEL_PAD) {
+                    strokeTapCandidate = false;
+                    pendingTap1 = false;
+                }
+            }
             if (!movedPastDeadzone) {
                 double ddx = (double)(px - downPadX);
                 double ddy = (double)(py - downPadY);

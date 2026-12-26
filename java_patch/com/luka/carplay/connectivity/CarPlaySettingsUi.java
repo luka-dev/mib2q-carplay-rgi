@@ -118,7 +118,9 @@ public final class CarPlaySettingsUi {
     private static final int KEY_ALT_MAP_VIEW     = 1043;
     private static final int KEY_ALT_SCALE        = 1044;
     /* 1045..1046 belong to SoundProcessingProfiles (CP51_CM / CP512_CM). */
-    private static final int KEY_WIRED_REMINDER_ONLY = 1047;
+    private static final int KEY_WIRED_REMINDER_ONLY   = 1047;
+    private static final int KEY_CURSOR_PHYSICAL_CLICK = 1048;
+    private static final int KEY_CURSOR_DOUBLE_TAP     = 1049;
 
     /* Return-to-Sound navigation when CarPlay settings was opened from Sound (HMIToneEvoHigh). */
     private static final int EVENT_HK_RETURN = 1741; // SMEventSystem.HK_RETURN (verified US MU1316 + CN MU1003)
@@ -213,6 +215,10 @@ public final class CarPlaySettingsUi {
     public static final int CURSOR_SPEED_DEFAULT   = CURSOR_SPEED_NORMAL;
     private static final double[] CURSOR_SPEED_GAINS = new double[]{0.36, 0.54, 0.72, 0.96};
 
+    /* Touchpad cursor click modes (#227): Physical Click default ON, Double-Tap to Click default OFF. */
+    public static final int CURSOR_PHYSICAL_CLICK_DEFAULT = 1;
+    public static final int CURSOR_DOUBLE_TAP_DEFAULT     = 0;
+
     /** Settings snapshot push server port (CarPlaySettingsServer, 127.0.0.1:19811). */
     public static final int SETTINGS_PORT = CarPlaySettingsServer.PORT;
     private static volatile int currentHfpActive = 0;
@@ -240,7 +246,9 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_DEST_SHARING     = 2500524;     // module 25, index 524
     public static final int MODEL_ALT_MAP_VIEW        = 2500525;     // module 25, index 525
     public static final int MODEL_ALT_SCALE           = 2500526;     // module 25, index 526
-    public static final int MODEL_WIRED_REMINDER_ONLY = 2500527;     // module 25, index 527
+    public static final int MODEL_WIRED_REMINDER_ONLY   = 2500527;     // module 25, index 527
+    public static final int MODEL_CURSOR_PHYSICAL_CLICK = 2500528;     // module 25, index 528
+    public static final int MODEL_CURSOR_DOUBLE_TAP     = 2500529;     // module 25, index 529
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -260,7 +268,9 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_DEST_SHARING     = MODEL_DEST_SHARING % 100000;
     private static final int INDEX_ALT_MAP_VIEW        = MODEL_ALT_MAP_VIEW % 100000;
     private static final int INDEX_ALT_SCALE           = MODEL_ALT_SCALE % 100000;
-    private static final int INDEX_WIRED_REMINDER_ONLY = MODEL_WIRED_REMINDER_ONLY % 100000;
+    private static final int INDEX_WIRED_REMINDER_ONLY   = MODEL_WIRED_REMINDER_ONLY % 100000;
+    private static final int INDEX_CURSOR_PHYSICAL_CLICK = MODEL_CURSOR_PHYSICAL_CLICK % 100000;
+    private static final int INDEX_CURSOR_DOUBLE_TAP     = MODEL_CURSOR_DOUBLE_TAP % 100000;
 
     /* Stock ConnectivityModelBank WLAN switches (identical across US/EU/CN jars).
      * Not added to EXTRA_MODELS — already registered in ConnectivityModelBank.modelIDs. */
@@ -298,7 +308,9 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_DEST_SHARING     = 2509949;
     private static final int INTERNAL_ID_ALT_MAP_VIEW        = 2509950;
     private static final int INTERNAL_ID_ALT_SCALE           = 2509951;
-    private static final int INTERNAL_ID_WIRED_REMINDER_ONLY = 2509952;
+    private static final int INTERNAL_ID_WIRED_REMINDER_ONLY   = 2509952;
+    private static final int INTERNAL_ID_CURSOR_PHYSICAL_CLICK = 2509953;
+    private static final int INTERNAL_ID_CURSOR_DOUBLE_TAP     = 2509954;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
@@ -306,7 +318,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
     private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1595 (text ids 2501500..2501595)
+    // HMIConnectivityEvoHigh string table slots 1500..1601 (text ids 2501500..2501601)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -405,7 +417,11 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_ALT_SCALE_HINT               = 2501595;
     public static final int TEXT_WIRED_REMINDER_ONLY          = 2501596;
     public static final int TEXT_WIRED_REMINDER_ONLY_HINT     = 2501597;
-    private static final int TEXT_LAST                        = TEXT_WIRED_REMINDER_ONLY_HINT;
+    public static final int TEXT_CURSOR_PHYSICAL_CLICK        = 2501598;
+    public static final int TEXT_CURSOR_PHYSICAL_CLICK_HINT   = 2501599;
+    public static final int TEXT_CURSOR_DOUBLE_TAP            = 2501600;
+    public static final int TEXT_CURSOR_DOUBLE_TAP_HINT       = 2501601;
+    private static final int TEXT_LAST                        = TEXT_CURSOR_DOUBLE_TAP_HINT;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -512,7 +528,11 @@ public final class CarPlaySettingsUi {
         "Compact (1920x720)",
         "Show more of the map in the cluster (next reconnect)",
         "Wired Phone Reminder Only",
-        "Skip reminder for wireless CarPlay (USB & Phone Box stay on)"
+        "Skip reminder for wireless CarPlay (USB & Phone Box stay on)",
+        "Physical Click",
+        "Press the knob or touchpad to click under the cursor",
+        "Double-Tap to Click",
+        "Double-tap the touchpad to click under the cursor"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -540,6 +560,8 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel wifiInternetModel;
     private static volatile ChoiceModel wiredReminderOnlyModel;
     private static volatile ChoiceModel cursorSpeedModel;
+    private static volatile ChoiceModel cursorPhysicalClickModel;
+    private static volatile ChoiceModel cursorDoubleTapModel;
     private static final ChoiceModel[] keyActionModels = new ChoiceModel[ConsoleKeyCarPlay.KEY_COUNT];
     private static volatile ChoiceModel keyHoldModel;
 
@@ -553,6 +575,8 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController rgiFarTimingMenuItem;
     private static volatile MenuItemController wifiInternetMenuItem;
     private static volatile MenuItemController cursorSpeedMenuItem;
+    private static volatile MenuItemController cursorPhysicalClickMenuItem;
+    private static volatile MenuItemController cursorDoubleTapMenuItem;
     private static volatile MenuItemController keyHoldMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
@@ -572,6 +596,8 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingWifiInternet       = WIFI_INTERNET_DEFAULT;
     private static volatile int pendingWiredReminderOnly  = WIRED_REMINDER_ONLY_DEFAULT;
     private static volatile int pendingCursorSpeed        = CURSOR_SPEED_DEFAULT;
+    private static volatile int pendingCursorPhysicalClick = CURSOR_PHYSICAL_CLICK_DEFAULT;
+    private static volatile int pendingCursorDoubleTap     = CURSOR_DOUBLE_TAP_DEFAULT;
     private static volatile int pendingKeyHold            = KEY_HOLD_DEFAULT;
 
     private static volatile int currentSpatial            = SPATIAL_DEFAULT;
@@ -591,6 +617,8 @@ public final class CarPlaySettingsUi {
     private static volatile int currentWifiInternet       = WIFI_INTERNET_DEFAULT;
     private static volatile int currentWiredReminderOnly  = WIRED_REMINDER_ONLY_DEFAULT;
     private static volatile int currentCursorSpeed        = CURSOR_SPEED_DEFAULT;
+    private static volatile int currentCursorPhysicalClick = CURSOR_PHYSICAL_CLICK_DEFAULT;
+    private static volatile int currentCursorDoubleTap     = CURSOR_DOUBLE_TAP_DEFAULT;
     private static volatile int currentKeyHold         = KEY_HOLD_DEFAULT;
     /* Replaced as a whole on every change, so readers never see a half-written set. */
     private static volatile int[] currentKeyActions    = defaultKeyActions(true, false);
@@ -838,6 +866,16 @@ public final class CarPlaySettingsUi {
         return CURSOR_SPEED_GAINS[idx];
     }
 
+    /** True when pressing the physical knob/touchpad clicks/drags under the cursor (default ON). */
+    public static boolean isCursorPhysicalClickEnabled() {
+        return currentCursorPhysicalClick != 0;
+    }
+
+    /** True when double-tapping the capacitive touchpad clicks under the visible cursor (default OFF). */
+    public static boolean isCursorDoubleTapEnabled() {
+        return currentCursorDoubleTap != 0;
+    }
+
     /** Send active AltScreen enable, URL policy, card placement, map view, and scale mode to the C hook. */
     public static boolean sendAltConfigToHook() {
         byte[] payload = new byte[]{
@@ -908,6 +946,8 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_WIFI_INTERNET);
                 FlushValuesDict.register(NAMESPACE, KEY_WIRED_REMINDER_ONLY);
                 FlushValuesDict.register(NAMESPACE, KEY_CURSOR_SPEED);
+                FlushValuesDict.register(NAMESPACE, KEY_CURSOR_PHYSICAL_CLICK);
+                FlushValuesDict.register(NAMESPACE, KEY_CURSOR_DOUBLE_TAP);
                 FlushValuesDict.register(NAMESPACE, KEY_RADIO_KEY);
                 for (int k = 0; k < ConsoleKeyCarPlay.KEY_COUNT; k++) {
                     FlushValuesDict.register(NAMESPACE, KEY_KEY_ACTION_BASE + k);
@@ -947,6 +987,10 @@ public final class CarPlaySettingsUi {
             currentWiredReminderOnly = readBounded(KEY_WIRED_REMINDER_ONLY, WIRED_REMINDER_ONLY_DEFAULT, 0, 1);
             currentCursorSpeed = readBounded(KEY_CURSOR_SPEED, CURSOR_SPEED_DEFAULT,
                 CURSOR_SPEED_VERY_SLOW, CURSOR_SPEED_FAST);
+            currentCursorPhysicalClick = readBounded(KEY_CURSOR_PHYSICAL_CLICK,
+                CURSOR_PHYSICAL_CLICK_DEFAULT, 0, 1);
+            currentCursorDoubleTap = readBounded(KEY_CURSOR_DOUBLE_TAP,
+                CURSOR_DOUBLE_TAP_DEFAULT, 0, 1);
             int[] keyActions = defaultKeyActions(readBounded(KEY_CONSOLE_KEYS, 1, 0, 1) != 0,
                 readBounded(KEY_RADIO_KEY, 0, 0, 1) != 0);
             for (int k = 0; k < keyActions.length; k++) {
@@ -977,6 +1021,8 @@ public final class CarPlaySettingsUi {
             showWiredReminderOnly(currentWiredReminderOnly);
             TransportDevicePolicy.onWiredReminderPolicyChanged();
             showCursorSpeed(currentCursorSpeed);
+            showCursorPhysicalClick(currentCursorPhysicalClick);
+            showCursorDoubleTap(currentCursorDoubleTap);
             for (int k = 0; k < keyActions.length; k++) showKeyAction(k, keyActions[k]);
             showKeyHold(currentKeyHold);
             try {
@@ -990,6 +1036,7 @@ public final class CarPlaySettingsUi {
             } catch (Throwable t) { Log.w(TAG, "wlan guard boot: " + t); }
             CursorPad.touchpadModeChanged();
             CursorPad.cursorSpeedChanged();
+            CursorPad.clickSettingsChanged();
             requestMenuEnabledStatesSync();
             sendAltConfigToHook();
             Log.i(TAG, "boot level=" + currentLevel + " (choice=" + levelToChoice(currentLevel)
@@ -999,7 +1046,9 @@ public final class CarPlaySettingsUi {
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
                 + ", keys=" + formatKeyActions(keyActions) + ", key_hold=" + currentKeyHold
                 + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad")
-                + ", cursor_speed=" + currentCursorSpeed);
+                + ", cursor_speed=" + currentCursorSpeed
+                + ", cursor_phys_click=" + currentCursorPhysicalClick
+                + ", cursor_double_tap=" + currentCursorDoubleTap);
         } catch (Throwable t) {
             Log.w(TAG, "boot failed: " + t);
         }
@@ -1190,6 +1239,28 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected cursor_speed " + speed + " (gain=" + cursorGain() + ")");
     }
 
+    /** The user toggled Physical Click (0=stock rotary select, 1=click under cursor). Applies live. */
+    public static void selectCursorPhysicalClick(int enable) {
+        int v = enable != 0 ? 1 : 0;
+        currentCursorPhysicalClick = v;
+        storeKey(KEY_CURSOR_PHYSICAL_CLICK, v);
+        showCursorPhysicalClick(v);
+        try { CursorPad.clickSettingsChanged(); }
+        catch (Throwable t) { Log.w(TAG, "cursor physical click sync: " + t); }
+        Log.i(TAG, "selected cursor_phys_click " + v);
+    }
+
+    /** The user toggled Double-Tap to Click (0=Off, 1=On). Applies live. */
+    public static void selectCursorDoubleTap(int enable) {
+        int v = enable != 0 ? 1 : 0;
+        currentCursorDoubleTap = v;
+        storeKey(KEY_CURSOR_DOUBLE_TAP, v);
+        showCursorDoubleTap(v);
+        try { CursorPad.clickSettingsChanged(); }
+        catch (Throwable t) { Log.w(TAG, "cursor double-tap sync: " + t); }
+        Log.i(TAG, "selected cursor_double_tap " + v);
+    }
+
     /** "MENU=0 BACK=0 NAV=2 ..." for the log. */
     static String formatKeyActions(int[] actions) {
         StringBuffer sb = new StringBuffer();
@@ -1253,8 +1324,13 @@ public final class CarPlaySettingsUi {
             if (farItem != null) farItem.setEnabled(rgiOn);
             MenuItemController timingItem = rgiFarTimingMenuItem;
             if (timingItem != null) timingItem.setEnabled(rgiOn && currentRgiFar != RGI_FAR_NEXT);
+            boolean cursorOn = (currentTouchpadMode == TOUCHPAD_MODE_CURSOR);
             MenuItemController speedItem = cursorSpeedMenuItem;
-            if (speedItem != null) speedItem.setEnabled(currentTouchpadMode == TOUCHPAD_MODE_CURSOR);
+            if (speedItem != null) speedItem.setEnabled(cursorOn);
+            MenuItemController physClickItem = cursorPhysicalClickMenuItem;
+            if (physClickItem != null) physClickItem.setEnabled(cursorOn);
+            MenuItemController doubleTapItem = cursorDoubleTapMenuItem;
+            if (doubleTapItem != null) doubleTapItem.setEnabled(cursorOn);
             MenuItemController holdItem = keyHoldMenuItem;
             if (holdItem != null) {
                 int[] actions = currentKeyActions;
@@ -1571,6 +1647,24 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showCursorPhysicalClick(int enable) {
+        try {
+            int v = enable != 0 ? 1 : 0;
+            pendingCursorPhysicalClick = v;
+            ChoiceModel m = cursorPhysicalClickModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
+    public static void showCursorDoubleTap(int enable) {
+        try {
+            int v = enable != 0 ? 1 : 0;
+            pendingCursorDoubleTap = v;
+            ChoiceModel m = cursorDoubleTapModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
@@ -1578,13 +1672,14 @@ public final class CarPlaySettingsUi {
             MODEL_DEST_SHARING,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
             MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_WIRED_REMINDER_ONLY, MODEL_CURSOR_SPEED,
+            MODEL_CURSOR_PHYSICAL_CLICK, MODEL_CURSOR_DOUBLE_TAP,
             MODEL_KEY_ACTION_BASE, MODEL_KEY_ACTION_BASE + 1, MODEL_KEY_ACTION_BASE + 2,
             MODEL_KEY_ACTION_BASE + 3, MODEL_KEY_ACTION_BASE + 4, MODEL_KEY_ACTION_BASE + 5,
             MODEL_KEY_HOLD
         };
 
         Bank() {
-            int need = INDEX_WIRED_REMINDER_ONLY + 1;
+            int need = INDEX_CURSOR_DOUBLE_TAP + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1893,6 +1988,40 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingCursorSpeed);
                 this.models[i] = m;
                 cursorSpeedModel = m;
+                return;
+            }
+            if (i == INDEX_CURSOR_PHYSICAL_CLICK) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CURSOR_PHYSICAL_CLICK);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            selectCursorPhysicalClick(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingCursorPhysicalClick);
+                this.models[i] = m;
+                cursorPhysicalClickModel = m;
+                return;
+            }
+            if (i == INDEX_CURSOR_DOUBLE_TAP) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_CURSOR_DOUBLE_TAP);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            selectCursorDoubleTap(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingCursorDoubleTap);
+                this.models[i] = m;
+                cursorDoubleTapModel = m;
                 return;
             }
             if (i >= INDEX_KEY_ACTION_BASE && i < INDEX_KEY_ACTION_BASE + ConsoleKeyCarPlay.KEY_COUNT) {
@@ -2747,6 +2876,18 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_CURSOR_SPEED, cursorSpeedItem);
             menu.addWithPosition(cursorSpeedItem, pos++);
             cursorSpeedMenuItem = cursorSpeedItem;
+
+            MenuItemController cursorPhysicalClickItem = createCheckboxItem(terminal, MODEL_CURSOR_PHYSICAL_CLICK,
+                TEXT_CURSOR_PHYSICAL_CLICK, TEXT_CURSOR_PHYSICAL_CLICK_HINT, INTERNAL_ID_CURSOR_PHYSICAL_CLICK);
+            registerScreenView(screen, MODEL_CURSOR_PHYSICAL_CLICK, cursorPhysicalClickItem);
+            menu.addWithPosition(cursorPhysicalClickItem, pos++);
+            cursorPhysicalClickMenuItem = cursorPhysicalClickItem;
+
+            MenuItemController cursorDoubleTapItem = createCheckboxItem(terminal, MODEL_CURSOR_DOUBLE_TAP,
+                TEXT_CURSOR_DOUBLE_TAP, TEXT_CURSOR_DOUBLE_TAP_HINT, INTERNAL_ID_CURSOR_DOUBLE_TAP);
+            registerScreenView(screen, MODEL_CURSOR_DOUBLE_TAP, cursorDoubleTapItem);
+            menu.addWithPosition(cursorDoubleTapItem, pos++);
+            cursorDoubleTapMenuItem = cursorDoubleTapItem;
 
             // --- Section 5: Buttons ---
             menu.addWithPosition(createSectionHeaderItem(terminal, TEXT_SECTION_BUTTONS,

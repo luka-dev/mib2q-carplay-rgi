@@ -2157,7 +2157,10 @@ CM_TEXTS_EXTRA = {
         "Compact (1920x720)",
         "Show more of the map in the cluster (next reconnect)",
         "Wired Phone Reminder Only",
-        "Skip reminder for wireless CarPlay (USB & Phone Box stay on)",
+        "Skip reminder for wireless CarPlay (USB & Phone Box stay on)",        "Physical Click",
+        "Press the knob or touchpad to click under the cursor",
+        "Double-Tap to Click",
+        "Double-tap the touchpad to click under the cursor",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2232,7 +2235,10 @@ CM_TEXTS_EXTRA = {
         "Kompakt (1920x720)",
         "Mehr Karte im Kombiinstrument anzeigen (neu verbinden)",
         "Handy-Erinnerung nur per Kabel",
-        "Keine Erinnerung bei kabellosem CarPlay (USB & Phone Box aktiv)",
+        "Keine Erinnerung bei kabellosem CarPlay (USB & Phone Box aktiv)",        "Physischer Klick",
+        "Drehknopf oder Touchpad dr\u00fccken, um am Zeiger zu klicken",
+        "Doppeltippen f\u00fcr Klick",
+        "Auf das Touchpad doppeltippen, um am Zeiger zu klicken",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2307,7 +2313,10 @@ CM_TEXTS_EXTRA = {
         "\u041a\u043e\u043c\u043f\u0430\u043a\u0442\u043d\u044b\u0439 (1920x720)",
         "\u0411\u043e\u043b\u044c\u0448\u0435 \u043a\u0430\u0440\u0442\u044b \u043d\u0430 \u043f\u0440\u0438\u0431\u043e\u0440\u043d\u043e\u0439 \u043f\u0430\u043d\u0435\u043b\u0438 (\u043f\u0435\u0440\u0435\u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0435)",
         "\u041d\u0430\u043f\u043e\u043c\u0438\u043d\u0430\u043d\u0438\u0435 \u0442\u043e\u043b\u044c\u043a\u043e \u043f\u043e \u043f\u0440\u043e\u0432\u043e\u0434\u0443",
-        "\u0411\u0435\u0437 \u043d\u0430\u043f\u043e\u043c\u0438\u043d\u0430\u043d\u0438\u044f \u043f\u043e Wi-Fi CarPlay (USB \u0438 Phone Box \u0440\u0430\u0431\u043e\u0442\u0430\u044e\u0442)",
+        "\u0411\u0435\u0437 \u043d\u0430\u043f\u043e\u043c\u0438\u043d\u0430\u043d\u0438\u044f \u043f\u043e Wi-Fi CarPlay (USB \u0438 Phone Box \u0440\u0430\u0431\u043e\u0442\u0430\u044e\u0442)",        "\u0424\u0438\u0437\u0438\u0447\u0435\u0441\u043a\u0438\u0439 \u043a\u043b\u0438\u043a",
+        "\u041d\u0430\u0436\u0430\u0442\u0438\u0435 \u0448\u0430\u0439\u0431\u044b \u0438\u043b\u0438 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0438\u043a\u0430 \u043f\u043e\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
+        "\u041a\u043b\u0438\u043a \u0434\u0432\u043e\u0439\u043d\u044b\u043c \u043a\u0430\u0441\u0430\u043d\u0438\u0435\u043c",
+        "\u0414\u0432\u043e\u0439\u043d\u043e\u0435 \u043a\u0430\u0441\u0430\u043d\u0438\u0435 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0438\u043a\u0430 \u043f\u043e\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2382,7 +2391,10 @@ CM_TEXTS_EXTRA = {
         "\u041a\u043e\u043c\u043f\u0430\u043a\u0442\u043d\u0438\u0439 (1920x720)",
         "\u0411\u0456\u043b\u044c\u0448\u0435 \u043a\u0430\u0440\u0442\u0438 \u043d\u0430 \u043f\u0430\u043d\u0435\u043b\u0456 \u043f\u0440\u0438\u043b\u0430\u0434\u0456\u0432 (\u043f\u0435\u0440\u0435\u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f)",
         "\u041d\u0430\u0433\u0430\u0434\u0443\u0432\u0430\u043d\u043d\u044f \u043b\u0438\u0448\u0435 \u043f\u043e \u0434\u0440\u043e\u0442\u0443",
-        "\u0411\u0435\u0437 \u043d\u0430\u0433\u0430\u0434\u0443\u0432\u0430\u043d\u043d\u044f \u043f\u043e Wi-Fi CarPlay (USB \u0456 Phone Box \u043f\u0440\u0430\u0446\u044e\u044e\u0442\u044c)",
+        "\u0411\u0435\u0437 \u043d\u0430\u0433\u0430\u0434\u0443\u0432\u0430\u043d\u043d\u044f \u043f\u043e Wi-Fi CarPlay (USB \u0456 Phone Box \u043f\u0440\u0430\u0446\u044e\u044e\u0442\u044c)",        "\u0424\u0456\u0437\u0438\u0447\u043d\u0438\u0439 \u043a\u043b\u0456\u043a",
+        "\u041d\u0430\u0442\u0438\u0441\u043a\u0430\u043d\u043d\u044f \u0448\u0430\u0439\u0431\u0438 \u0430\u0431\u043e \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0456\u043a\u0443 \u043f\u0456\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
+        "\u041a\u043b\u0456\u043a \u043f\u043e\u0434\u0432\u0456\u0439\u043d\u0438\u043c \u0434\u043e\u0442\u0438\u043a\u043e\u043c",
+        "\u041f\u043e\u0434\u0432\u0456\u0439\u043d\u0438\u0439 \u0434\u043e\u0442\u0438\u043a \u0434\u043e \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0456\u043a\u0443 \u043f\u0456\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2457,7 +2469,10 @@ CM_TEXTS_EXTRA = {
         "\u0645\u062f\u0645\u062c (1920x720)",
         "\u0639\u0631\u0636 \u0645\u0633\u0627\u062d\u0629 \u0623\u0643\u0628\u0631 \u0645\u0646 \u0627\u0644\u062e\u0631\u064a\u0637\u0629 \u0628\u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a (\u0639\u0646\u062f \u0625\u0639\u0627\u062f\u0629 \u0627\u0644\u0627\u062a\u0635\u0627\u0644)",
         "\u062a\u0630\u0643\u064a\u0631 \u0627\u0644\u0647\u0627\u062a\u0641 \u0639\u0628\u0631 \u0627\u0644\u0633\u0644\u0643 \u0641\u0642\u0637",
-        "\u062a\u062e\u0637\u064a \u0627\u0644\u062a\u0630\u0643\u064a\u0631 \u0644\u0640 CarPlay \u0627\u0644\u0644\u0627\u0633\u0644\u0643\u064a (\u064a\u0628\u0642\u0649 USB \u0648Phone Box \u0646\u0634\u0637\u064a\u0646)",
+        "\u062a\u062e\u0637\u064a \u0627\u0644\u062a\u0630\u0643\u064a\u0631 \u0644\u0640 CarPlay \u0627\u0644\u0644\u0627\u0633\u0644\u0643\u064a (\u064a\u0628\u0642\u0649 USB \u0648Phone Box \u0646\u0634\u0637\u064a\u0646)",        "\u0627\u0644\u0646\u0642\u0631 \u0627\u0644\u0641\u0639\u0644\u064a",
+        "\u0627\u0636\u063a\u0637 \u0627\u0644\u0642\u0631\u0635 \u0623\u0648 \u0644\u0648\u062d\u0629 \u0627\u0644\u0644\u0645\u0633 \u0644\u0644\u0646\u0642\u0631 \u0639\u0646\u062f \u0627\u0644\u0645\u0624\u0634\u0631",
+        "\u0627\u0644\u0646\u0642\u0631 \u0627\u0644\u0645\u0632\u062f\u0648\u062c",
+        "\u0627\u0646\u0642\u0631 \u0645\u0631\u062a\u064a\u0646 \u0639\u0644\u0649 \u0644\u0648\u062d\u0629 \u0627\u0644\u0644\u0645\u0633 \u0644\u0644\u0646\u0642\u0631 \u0639\u0646\u062f \u0627\u0644\u0645\u0624\u0634\u0631",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2532,7 +2547,10 @@ CM_TEXTS_EXTRA = {
         "Kompaktn\u00ed (1920x720)",
         "Zobrazit v\u00edce mapy na p\u0159\u00edstroj\u00edch (p\u0159\u00ed\u0161t\u00ed p\u0159ipojen\u00ed)",
         "P\u0159ipomenut\u00ed jen p\u0159es kabel",
-        "P\u0159esko\u010dit pro bezdr\u00e1tov\u00e9 CarPlay (USB a Phone Box z\u016fst\u00e1vaj\u00ed)",
+        "P\u0159esko\u010dit pro bezdr\u00e1tov\u00e9 CarPlay (USB a Phone Box z\u016fst\u00e1vaj\u00ed)",        "Fyzick\u00e9 kliknut\u00ed",
+        "Stiskn\u011bte ovlada\u010d nebo touchpad pro kliknut\u00ed pod kurzorem",
+        "Kliknut\u00ed poklep\u00e1n\u00edm",
+        "Dvojit\u00fdm poklep\u00e1n\u00edm na touchpad kliknete pod kurzorem",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2607,7 +2625,10 @@ CM_TEXTS_EXTRA = {
         "Kompakt (1920x720)",
         "Vis mere af kortet i kombiinstrumentet (n\u00e6ste tilslutning)",
         "Telefonp\u00e5mindelse kun med kabel",
-        "Spring over ved tr\u00e5dl\u00f8s CarPlay (USB og Phone Box forbliver til)",
+        "Spring over ved tr\u00e5dl\u00f8s CarPlay (USB og Phone Box forbliver til)",        "Fysisk klik",
+        "Tryk p\u00e5 drejeknappen eller touchpaden for at klikke",
+        "Dobbelttryk for klik",
+        "Dobbelttryk p\u00e5 touchpaden for at klikke under mark\u00f8ren",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2682,7 +2703,10 @@ CM_TEXTS_EXTRA = {
         "\u03a3\u03c5\u03bc\u03c0\u03b1\u03b3\u03ae\u03c2 (1920x720)",
         "\u03a0\u03b5\u03c1\u03b9\u03c3\u03c3\u03cc\u03c4\u03b5\u03c1\u03bf\u03c2 \u03c7\u03ac\u03c1\u03c4\u03b7\u03c2 \u03c3\u03c4\u03bf\u03bd \u03c0\u03af\u03bd\u03b1\u03ba\u03b1 \u03bf\u03c1\u03b3\u03ac\u03bd\u03c9\u03bd (\u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03cd\u03bd\u03b4\u03b5\u03c3\u03b7)",
         "\u03a5\u03c0\u03b5\u03bd\u03b8\u03cd\u03bc\u03b9\u03c3\u03b7 \u03bc\u03cc\u03bd\u03bf \u03bc\u03b5 \u03ba\u03b1\u03bb\u03ce\u03b4\u03b9\u03bf",
-        "\u03a0\u03b1\u03c1\u03ac\u03bb\u03b5\u03b9\u03c8\u03b7 \u03c3\u03b5 \u03b1\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay (USB & Phone Box \u03b5\u03bd\u03b5\u03c1\u03b3\u03ac)",
+        "\u03a0\u03b1\u03c1\u03ac\u03bb\u03b5\u03b9\u03c8\u03b7 \u03c3\u03b5 \u03b1\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay (USB & Phone Box \u03b5\u03bd\u03b5\u03c1\u03b3\u03ac)",        "\u03a6\u03c5\u03c3\u03b9\u03ba\u03cc \u03ba\u03bb\u03b9\u03ba",
+        "\u03a0\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 \u03c4\u03bf\u03bd \u03b5\u03c0\u03b9\u03bb\u03bf\u03b3\u03ad\u03b1 \u03ae \u03c4\u03bf touchpad \u03b3\u03b9\u03b1 \u03ba\u03bb\u03b9\u03ba \u03c3\u03c4\u03bf\u03bd \u03b4\u03b5\u03af\u03ba\u03c4\u03b7",
+        "\u0394\u03b9\u03c0\u03bb\u03cc \u03c0\u03ac\u03c4\u03b7\u03bc\u03b1 \u03b3\u03b9\u03b1 \u03ba\u03bb\u03b9\u03ba",
+        "\u03a0\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 \u03b4\u03cd\u03bf \u03c6\u03bf\u03c1\u03ad\u03c2 \u03c3\u03c4\u03bf touchpad \u03b3\u03b9\u03b1 \u03ba\u03bb\u03b9\u03ba \u03c3\u03c4\u03bf\u03bd \u03b4\u03b5\u03af\u03ba\u03c4\u03b7",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2757,7 +2781,10 @@ CM_TEXTS_EXTRA = {
         "Compacta (1920x720)",
         "Mostrar m\u00e1s mapa en el cuadro (pr\u00f3xima conexi\u00f3n)",
         "Aviso de tel\u00e9fono solo por cable",
-        "Omitir en CarPlay inal\u00e1mbrico (USB y Phone Box activos)",
+        "Omitir en CarPlay inal\u00e1mbrico (USB y Phone Box activos)",        "Clic f\u00edsico",
+        "Pulsa la rueda o el panel t\u00e1ctil para hacer clic",
+        "Doble toque para clic",
+        "Toca dos veces el panel t\u00e1ctil para hacer clic",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2832,7 +2859,10 @@ CM_TEXTS_EXTRA = {
         "Tiivis (1920x720)",
         "N\u00e4yt\u00e4 enemm\u00e4n karttaa mittaristossa (uudelleenyhdistys)",
         "Puhelinmuistutus vain kaapelilla",
-        "Ohita langattomassa CarPlayssa (USB ja Phone Box pysyv\u00e4t p\u00e4\u00e4ll\u00e4)",
+        "Ohita langattomassa CarPlayssa (USB ja Phone Box pysyv\u00e4t p\u00e4\u00e4ll\u00e4)",        "Fyysinen napsautus",
+        "Napsauta osoittimen kohdalta painamalla s\u00e4\u00e4dint\u00e4 tai levy\u00e4",
+        "Kaksoisnapautus",
+        "Napsauta osoittimen kohdalta kaksoisnapauttamalla levy\u00e4",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2907,7 +2937,10 @@ CM_TEXTS_EXTRA = {
         "Compacte (1920x720)",
         "Afficher plus de carte sur le combin\u00e9 (reconnexion)",
         "Rappel t\u00e9l\u00e9phone par c\u00e2ble seul.",
-        "Ignorer en CarPlay sans fil (USB et Phone Box restent actifs)",
+        "Ignorer en CarPlay sans fil (USB et Phone Box restent actifs)",        "Clic physique",
+        "Appuyez sur la molette ou le pav\u00e9 pour cliquer",
+        "Double appui pour cliquer",
+        "Touchez deux fois le pav\u00e9 pour cliquer sous le curseur",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -2982,7 +3015,10 @@ CM_TEXTS_EXTRA = {
         "Kompakt (1920x720)",
         "T\u00f6bb t\u00e9rk\u00e9p a m\u0171szerfalon (\u00fajracsatlakoz\u00e1s)",
         "Eml\u00e9keztet\u0151 csak k\u00e1beln\u00e9l",
-        "Kihagy\u00e1s vezet\u00e9k n\u00e9lk\u00fcli CarPlay-n\u00e9l (USB \u00e9s Phone Box akt\u00edv)",
+        "Kihagy\u00e1s vezet\u00e9k n\u00e9lk\u00fcli CarPlay-n\u00e9l (USB \u00e9s Phone Box akt\u00edv)",        "Fizikai kattint\u00e1s",
+        "Nyomja meg a gombot vagy a touchpadot a kattint\u00e1shoz",
+        "Dupla koppint\u00e1s",
+        "Koppintson dupl\u00e1n a touchpadra a kattint\u00e1shoz",
     ],
     "it": [
         "CarPlay wireless",
@@ -3057,7 +3093,10 @@ CM_TEXTS_EXTRA = {
         "Compatta (1920x720)",
         "Mostra pi\u00f9 mappa sul cruscotto (riconnessione)",
         "Avviso telefono solo via cavo",
-        "Salta avviso con CarPlay wireless (USB e Phone Box restano attivi)",
+        "Salta avviso con CarPlay wireless (USB e Phone Box restano attivi)",        "Clic fisico",
+        "Premi la manopola o il touchpad per cliccare sul cursore",
+        "Doppio tocco per clic",
+        "Tocca due volte il touchpad per cliccare sul cursore",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -3132,7 +3171,10 @@ CM_TEXTS_EXTRA = {
         "\u30b3\u30f3\u30d1\u30af\u30c8 (1920x720)",
         "\u30e1\u30fc\u30bf\u30fc\u5730\u56f3\u306e\u8868\u793a\u7bc4\u56f2\u3092\u5e83\u3052\u308b\uff08\u6b21\u56de\u518d\u63a5\u7d9a\u6642\uff09",
         "\u6709\u7dda\u63a5\u7d9a\u6642\u306e\u307f\u5fd8\u308c\u7269\u901a\u77e5",
-        "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u3067\u306f\u901a\u77e5\u3057\u306a\u3044\uff08USB\u30fbPhone Box\u306f\u6709\u52b9\uff09",
+        "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u3067\u306f\u901a\u77e5\u3057\u306a\u3044\uff08USB\u30fbPhone Box\u306f\u6709\u52b9\uff09",        "\u7269\u7406\u30af\u30ea\u30c3\u30af",
+        "\u30c0\u30a4\u30e4\u30eb\u307e\u305f\u306f\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9\u3092\u62bc\u3057\u3066\u30ab\u30fc\u30bd\u30eb\u4f4d\u7f6e\u3092\u30af\u30ea\u30c3\u30af",
+        "\u30c0\u30d6\u30eb\u30bf\u30c3\u30d7\u3067\u30af\u30ea\u30c3\u30af",
+        "\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9\u3092\u30c0\u30d6\u30eb\u30bf\u30c3\u30d7\u3057\u3066\u30ab\u30fc\u30bd\u30eb\u4f4d\u7f6e\u3092\u30af\u30ea\u30c3\u30af",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3207,7 +3249,10 @@ CM_TEXTS_EXTRA = {
         "Padat (1920x720)",
         "Papar lebih peta pada kluster (sambung semula)",
         "Peringatan telefon kabel sahaja",
-        "Langkau untuk CarPlay tanpa wayar (USB & Phone Box kekal aktif)",
+        "Langkau untuk CarPlay tanpa wayar (USB & Phone Box kekal aktif)",        "Klik fizikal",
+        "Tekan tombol atau pad sentuh untuk klik di kursor",
+        "Ketik dua kali untuk klik",
+        "Ketik dua kali pad sentuh untuk klik di kursor",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3282,7 +3327,10 @@ CM_TEXTS_EXTRA = {
         "Kompakt (1920x720)",
         "Vis mer av kartet i kombiinstrumentet (neste tilkobling)",
         "Telefonvarsel kun med kabel",
-        "Hopp over ved tr\u00e5dl\u00f8s CarPlay (USB og Phone Box forblir p\u00e5)",
+        "Hopp over ved tr\u00e5dl\u00f8s CarPlay (USB og Phone Box forblir p\u00e5)",        "Fysisk klikk",
+        "Trykk p\u00e5 hjulet eller styreplaten for \u00e5 klikke",
+        "Dobbelttrykk for klikk",
+        "Dobbelttrykk p\u00e5 styreplaten for \u00e5 klikke ved pekeren",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3357,7 +3405,10 @@ CM_TEXTS_EXTRA = {
         "Compact (1920x720)",
         "Toon meer kaart op het instrumentenpaneel (herverbinden)",
         "Telefoonmelding alleen via kabel",
-        "Overslaan bij draadloze CarPlay (USB en Phone Box blijven aan)",
+        "Overslaan bij draadloze CarPlay (USB en Phone Box blijven aan)",        "Fysieke klik",
+        "Druk op de knop of touchpad om bij de cursor te klikken",
+        "Dubbeltikken voor klik",
+        "Tik tweemaal op het touchpad om bij de cursor te klikken",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3432,7 +3483,10 @@ CM_TEXTS_EXTRA = {
         "Kompakt (1920x720)",
         "Poka\u017c wi\u0119cej mapy na zegarach (ponowne po\u0142\u0105czenie)",
         "Przypomnienie tylko po kablu",
-        "Pomi\u0144 dla bezprzewodowego CarPlay (USB i Phone Box zostaj\u0105)",
+        "Pomi\u0144 dla bezprzewodowego CarPlay (USB i Phone Box zostaj\u0105)",        "Klikni\u0119cie fizyczne",
+        "Naci\u015bnij pokr\u0119t\u0142o lub panel, aby klikn\u0105\u0107 pod kursorem",
+        "Podw\u00f3jne stukni\u0119cie",
+        "Stuknij dwukrotnie panel, aby klikn\u0105\u0107 pod kursorem",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3507,7 +3561,10 @@ CM_TEXTS_EXTRA = {
         "Compacta (1920x720)",
         "Mostrar mais mapa no painel (pr\u00f3xima liga\u00e7\u00e3o)",
         "Aviso de telefone s\u00f3 por cabo",
-        "Ignorar no CarPlay sem fio (USB e Phone Box continuam ativos)",
+        "Ignorar no CarPlay sem fio (USB e Phone Box continuam ativos)",        "Clique f\u00edsico",
+        "Prima o bot\u00e3o ou touchpad para clicar sob o cursor",
+        "Toque duplo para clicar",
+        "Toque duas vezes no touchpad para clicar sob o cursor",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3582,7 +3639,10 @@ CM_TEXTS_EXTRA = {
         "Compact\u0103 (1920x720)",
         "Afi\u0219eaz\u0103 mai mult\u0103 hart\u0103 pe bord (reconectare)",
         "Memento telefon doar prin cablu",
-        "Omite la CarPlay wireless (USB \u0219i Phone Box r\u0103m\u00e2n active)",
+        "Omite la CarPlay wireless (USB \u0219i Phone Box r\u0103m\u00e2n active)",        "Clic fizic",
+        "Ap\u0103sa\u021bi butonul sau touchpad-ul pentru clic la cursor",
+        "Atingere dubl\u0103 pentru clic",
+        "Atinge\u021bi de dou\u0103 ori touchpad-ul pentru clic la cursor",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3657,7 +3717,10 @@ CM_TEXTS_EXTRA = {
         "Kompaktno (1920x720)",
         "Prika\u017ei ve\u010d zemljevida na merilnikih (ponovna povezava)",
         "Opomnik za telefon le po kablu",
-        "Presko\u010di za brez\u017ei\u010dni CarPlay (USB in Phone Box ostaneta aktivna)",
+        "Presko\u010di za brez\u017ei\u010dni CarPlay (USB in Phone Box ostaneta aktivna)",        "Fizi\u010dni klik",
+        "Pritisnite gumb ali sledilno plo\u0161\u010dico za klik pod kazalcem",
+        "Dvoklik z dotikom",
+        "Dvakrat se dotaknite plo\u0161\u010dice za klik pod kazalcem",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3732,7 +3795,10 @@ CM_TEXTS_EXTRA = {
         "Kompakt (1920x720)",
         "Visa mer av kartan i kombiinstrumentet (n\u00e4sta anslutning)",
         "Telefonp\u00e5minnelse endast kabel",
-        "Hoppa \u00f6ver f\u00f6r tr\u00e5dl\u00f6s CarPlay (USB och Phone Box f\u00f6rblir p\u00e5)",
+        "Hoppa \u00f6ver f\u00f6r tr\u00e5dl\u00f6s CarPlay (USB och Phone Box f\u00f6rblir p\u00e5)",        "Fysiskt klick",
+        "Tryck p\u00e5 vredet eller styrplattan f\u00f6r att klicka",
+        "Dubbeltryck f\u00f6r klick",
+        "Dubbeltryck p\u00e5 styrplattan f\u00f6r att klicka vid pekaren",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -3807,7 +3873,10 @@ CM_TEXTS_EXTRA = {
         "Kompakt (1920x720)",
         "G\u00f6stergede daha geni\u015f harita g\u00f6ster (sonraki ba\u011flant\u0131)",
         "Telefon uyar\u0131s\u0131 yaln\u0131zca kablolu",
-        "Kablosuz CarPlay i\u00e7in atla (USB ve Phone Box etkin kal\u0131r)",
+        "Kablosuz CarPlay i\u00e7in atla (USB ve Phone Box etkin kal\u0131r)",        "Fiziksel t\u0131klama",
+        "\u0130mle\u00e7 alt\u0131nda t\u0131klamak i\u00e7in d\u00fc\u011fmeye veya y\u00fczeye bas\u0131n",
+        "\u00c7ift dokunarak t\u0131klama",
+        "\u0130mle\u00e7 alt\u0131nda t\u0131klamak i\u00e7in y\u00fczeye \u00e7ift dokunun",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -3882,7 +3951,10 @@ CM_TEXTS_EXTRA = {
         "\u7d27\u51d1 (1920x720)",
         "\u5728\u4eea\u8868\u663e\u793a\u66f4\u5927\u8303\u56f4\u5730\u56fe\uff08\u4e0b\u6b21\u91cd\u8fde\u751f\u6548\uff09",
         "\u4ec5\u9650\u6709\u7ebf\u624b\u673a\u9057\u5fd8\u63d0\u9192",
-        "\u65e0\u7ebf CarPlay \u8df3\u8fc7\u63d0\u9192\uff08USB \u4e0e Phone Box \u4ecd\u6709\u6548\uff09",
+        "\u65e0\u7ebf CarPlay \u8df3\u8fc7\u63d0\u9192\uff08USB \u4e0e Phone Box \u4ecd\u6709\u6548\uff09",        "\u7269\u7406\u70b9\u51fb",
+        "\u6309\u4e0b\u65cb\u94ae\u6216\u89e6\u63a7\u677f\u5728\u5149\u6807\u5904\u70b9\u51fb",
+        "\u53cc\u51fb\u89e6\u63a7\u677f\u70b9\u51fb",
+        "\u8f7b\u70b9\u4e24\u6b21\u89e6\u63a7\u677f\u5728\u5149\u6807\u5904\u70b9\u51fb",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -3957,12 +4029,17 @@ CM_TEXTS_EXTRA = {
         "\u7dca\u6e4a (1920x720)",
         "\u5728\u5100\u9336\u986f\u793a\u66f4\u5927\u7bc4\u570d\u5730\u5716\uff08\u4e0b\u6b21\u91cd\u9023\u751f\u6548\uff09",
         "\u50c5\u9650\u6709\u7dda\u624b\u6a5f\u907a\u5fd8\u63d0\u9192",
-        "\u7121\u7dda CarPlay \u7565\u904e\u63d0\u9192\uff08USB \u8207 Phone Box \u4ecd\u6709\u6548\uff09",
+        "\u7121\u7dda CarPlay \u7565\u904e\u63d0\u9192\uff08USB \u8207 Phone Box \u4ecd\u6709\u6548\uff09",        "\u5be6\u9ad4\u9ede\u64ca",
+        "\u6309\u4e0b\u65cb\u9215\u6216\u89f8\u63a7\u677f\u65bc\u6e38\u6a19\u4f4d\u7f6e\u9ede\u64ca",
+        "\u96d9\u64ca\u89f8\u63a7\u677f\u9ede\u64ca",
+        "\u8f15\u9ede\u5169\u6b21\u89f8\u63a7\u677f\u65bc\u6e38\u6a19\u4f4d\u7f6e\u9ede\u64ca",
     ],
 }
 
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
-CM_WIRED_REMINDER_OUR_TEXTS = set(t for vals in CM_TEXTS_EXTRA.values() for t in vals[-2:])
+CM_ADDED_OUR_SLOTS = tuple(
+    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-6, 0)
+)
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
 
@@ -4026,10 +4103,14 @@ def _tone_added_foreign(have):
     return bad
 
 def _cm_added_foreign(have):
-    # Slots 96..97 (1596..1597) were added for "Wired Phone Reminder Only";
-    # older Connectivity installs (<=96 slots) never owned them, so any unrecognized
-    # non-empty text there belongs to another mod and must not be overwritten.
-    return [t for t in have[96:] if t and t not in CM_WIRED_REMINDER_OUR_TEXTS]
+    # Slots 96..101 (1596..1601) were added for "Wired Phone Reminder Only" and
+    # touchpad cursor click options; older Connectivity installs never owned them,
+    # so any text that does not match that exact slot belongs to another mod.
+    bad = []
+    for k, t in enumerate(have[96:]):
+        if t and (k >= len(CM_ADDED_OUR_SLOTS) or t not in CM_ADDED_OUR_SLOTS[k]):
+            bad.append(t)
+    return bad
 
 def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, trim_max=None):
     m = meta[n][0]

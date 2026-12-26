@@ -67,6 +67,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         gestures = new PadGestures(c.getWindowResolutionX(), c.getWindowResolutionY(),
             c.getTouchPadResolutionX(), rhd, this);
         gestures.setGain(CarPlaySettingsUi.cursorGain());
+        gestures.setDoubleTapEnabled(CarPlaySettingsUi.isCursorDoubleTapEnabled());
         PadTrace.init(f.getMonotonicTime(), c.getWindowResolutionX(), c.getWindowResolutionY(),
             c.getTouchPadResolutionX(), rhd, false, pinch.available());
     }
@@ -103,6 +104,13 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         CursorPad pad = current;
         if (pad == null || pad.failed) return;
         pad.gestures.setGain(CarPlaySettingsUi.cursorGain());
+    }
+
+    /** Live update from MMI CarPlay Settings ("Physical Click" / "Double-Tap to Click"). */
+    public static synchronized void clickSettingsChanged() {
+        CursorPad pad = current;
+        if (pad == null || pad.failed) return;
+        pad.gestures.setDoubleTapEnabled(CarPlaySettingsUi.isCursorDoubleTapEnabled());
     }
 
     /** Reset cursor back to center when waking after >= 10 s of inactivity. */
@@ -241,6 +249,15 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                     return true;
                 }
                 long now = pad.fw.getMonotonicTime();
+                if (!CarPlaySettingsUi.isCursorPhysicalClickEnabled()) {
+                    /* Physical Click disabled in settings: let DDS_SELECT act as stock CarPlay
+                     * rotary select, drop any visible cursor/tap state, and guard against lift rebound. */
+                    pad.captured = false;
+                    pad.stockInputGuardUntil = now + STOCK_INPUT_WAKE_GUARD_MS;
+                    pad.release();
+                    PadTrace.knob(now, true, false, pad.gestures.x(), pad.gestures.y(), 0, 0);
+                    return false;
+                }
                 if (!pad.visible) {
                     /* Pressing the knob while cursor is hidden must stay on stock focus and
                      * cancel any pre-wake touch so finger squish/lift cannot pop up the cursor. */
@@ -383,8 +400,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             public void run() {
                 synchronized (CursorPad.class) {
                     if (pendingClickUp == this) {
-                        try { finishClick(); }
-                        catch (RuntimeException e) { fail(e); }
+                        try {
+                            finishClick();
+                            if (current == CursorPad.this && visible && !failed && foreground() != null) {
+                                if (!draw(1.0F, fw.getMonotonicTime())) release();
+                            }
+                        } catch (RuntimeException e) { fail(e); }
                     }
                 }
             }
@@ -425,7 +446,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private boolean draw(float opacity, long now) {
         if (!cursorUsable()) return false;
         moving = CarPlayApp.cursorVehicleMoving();
-        boolean pressed = gestures.knobHeld() || gestures.isTwoFingers();
+        boolean pressed = gestures.knobHeld() || gestures.isTwoFingers() || pendingClickUp != null;
         return nativeCursor.show(ox + gestures.x(), oy + gestures.y(), moving, pressed,
             opacity, now);
     }
@@ -525,11 +546,18 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 return true;
             }
             if (hardwareTap) {
-                /* Capacitive tap never clicks or moves, and does NOT wake a hidden cursor
-                 * (physical knob clicks emit TOUCH_PAD_TAPPED on release, which would otherwise
-                 * pop up a ghost cursor and hijack the next knob click). */
+                /* Capacitive tap never wakes a hidden cursor (physical knob clicks emit
+                 * TOUCH_PAD_TAPPED on release, which would otherwise pop up a ghost cursor).
+                 * When Double-Tap to Click is enabled and cursor is already visible past guards,
+                 * TOUCH_PAD_DOUBLETAPPED triggers a click (deduplicated against software double-tap). */
                 long now = pad.fw.getMonotonicTime();
-                boolean woke = pad.visible && !event.isPalm() && pad.gestures.hardwareTap(now);
+                boolean allowDoubleTap = (id == TouchEvent.TOUCH_PAD_DOUBLETAPPED)
+                    && pad.visible
+                    && !event.isPalm()
+                    && event.getFingerCount() <= 1
+                    && now >= pad.stockInputGuardUntil
+                    && (pad.wakeTime == 0L || now < pad.wakeTime || (now - pad.wakeTime) >= WAKE_CLICK_GUARD_MS);
+                boolean woke = pad.visible && !event.isPalm() && pad.gestures.hardwareTap(now, allowDoubleTap);
                 if (woke) {
                     pad.lastInput = now;
                     if (pad.draw(1.0F, now)) {
@@ -545,11 +573,12 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             }
             if (phase == 0) {
                 if (event.isPalm()) {
-                    PadTrace.pad(pad.fw.getMonotonicTime(), phase, id, event.getFingerCount(),
+                    long palmNow = pad.fw.getMonotonicTime();
+                    PadTrace.pad(palmNow, phase, id, event.getFingerCount(),
                         event.getX(), event.getY(), event.getDistance(), event.getAngle(),
                         true, false, true, pad.gestures.x(), pad.gestures.y(), 0, 0, pad.visible);
                     pad.wakePending = false;
-                    pad.gestures.cancel(); return true;
+                    pad.gestures.cancel(palmNow); return true;
                 }
                 if (!owned) {
                     pad.gestures.clearStaleBlock();
@@ -585,7 +614,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
                 }
                 if (event.isPalm()) {
                     pad.wakePending = false;
-                    pad.gestures.cancel();
+                    pad.gestures.cancel(now);
                     return true;
                 }
                 if (event.getFingerCount() == 1) {
@@ -609,8 +638,16 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             boolean wasVisible = pad.visible;
             if (phase != 2) pad.maybeRecenterOnWake(now);
             pad.lastInput = now;
+            if (!wasVisible || now < pad.stockInputGuardUntil
+                    || (pad.wakeTime > 0L && now >= pad.wakeTime && (now - pad.wakeTime) < WAKE_CLICK_GUARD_MS)) {
+                pad.gestures.clearTapCandidate(now);
+            }
             pad.gestures.sample(phase == 2 ? 0 : event.getFingerCount(), event.getX(), event.getY(),
                 event.getDistance(), event.getAngle(), event.isPalm(), pad.lastInput);
+            if (!wasVisible || now < pad.stockInputGuardUntil
+                    || (pad.wakeTime > 0L && now >= pad.wakeTime && (now - pad.wakeTime) < WAKE_CLICK_GUARD_MS)) {
+                pad.gestures.clearTapCandidate(now);
+            }
             if (phase == 2) released = true;
             if (phase == 2) {
                 if (pad.visible && !pad.draw(1.0F, now)) pad.release();
@@ -640,9 +677,10 @@ public final class CursorPad implements PadGestures.Output, Runnable {
             if (phase == 2) {
                 pad.captured = false;
                 pad.wakePending = false;
-                /* Also clear a suppressed contact whose release arrived under a popup. */
-                if (!released) {
-                    try { pad.gestures.sample(0,0,0,0,0,true,0); }
+                /* Also clear a suppressed contact whose release arrived under a popup
+                 * (skip for discrete hardwareTap notifications so tap-1 state is preserved). */
+                if (!released && !hardwareTap) {
+                    try { pad.gestures.sample(0,0,0,0,0,true,pad.fw.getMonotonicTime()); }
                     catch (RuntimeException ignored) { }
                 }
             }
