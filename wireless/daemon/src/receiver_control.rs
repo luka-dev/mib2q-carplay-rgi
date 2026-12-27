@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
-use std::sync::{Arc,atomic::{AtomicBool,AtomicU32,Ordering}};
+use std::sync::{Arc,atomic::{AtomicBool,AtomicU32,AtomicUsize,Ordering}};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -666,6 +666,24 @@ impl<R: ReceiverControl> Drop for ReceiverLease<R> {
     }
 }
 
+const MAX_PENDING_METADATA: usize = 32;
+// Wi-Fi iAPChannel delivers cover-art JPEGs (up to 800 KB) in rapid bursts of
+// 50-800 FileTransfer chunks; keep generous headroom so no chunk drops mid-image.
+const MAX_PENDING_SEMANTIC: usize = 1024;
+
+fn try_reserve_slot(counter: &AtomicUsize, cap: usize) -> bool {
+    let mut cur = counter.load(Ordering::Acquire);
+    loop {
+        if cur >= cap {
+            return false;
+        }
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(next) => cur = next,
+        }
+    }
+}
+
 enum Command {
     Start(u32, u32),
     Reset,
@@ -673,7 +691,9 @@ enum Command {
     TunnelClosed(u32),
     Peer(Option<PeerIdentity>),
     PeerName(String),
-    Identification(u32,Vec<u8>),
+    Identification(u32, u32, Vec<u8>),
+    Semantic(u32, u8, Vec<u8>),
+    Metadata(u32, Vec<u8>),
     SetPolicy(u8),
     ForgetPeer(String),
     Wake,
@@ -722,10 +742,11 @@ enum ReceiverEvent {
 /// generation even if the acknowledgement arrives after the RFCOMM disconnect.
 pub struct ReceiverWorker {
     commands: Sender<Command>,
-    metadata: SyncSender<(u32, Vec<u8>)>,
-    semantic: SyncSender<(u32,u8,Vec<u8>)>,
-    outgoing: Receiver<(u32,u32,Vec<u8>)>,
+    metadata_queued: Arc<AtomicUsize>,
+    semantic_queued: Arc<AtomicUsize>,
+    outgoing: Receiver<(u32, u32, u32, Vec<u8>)>,
     delivery_epoch: Arc<AtomicU32>,
+    tunnel_outgoing_epoch: Arc<AtomicU32>,
     session_epoch: Arc<AtomicU32>,
     wired_active: Arc<AtomicBool>,
     media_active: Arc<AtomicBool>,
@@ -744,12 +765,13 @@ pub struct ReceiverWorker {
 impl ReceiverWorker {
     pub fn new<R: ReceiverControl + Send + 'static>(control: R) -> Self {
         let (commands, requests) = mpsc::channel();
-        let (metadata, metadata_rx) = mpsc::sync_channel::<(u32, Vec<u8>)>(32);
-        // Wi-Fi iAPChannel delivers cover-art JPEGs (up to 800 KB) in rapid bursts of
-        // 50-800 FileTransfer chunks; keep generous headroom so no chunk drops mid-image.
-        let (semantic, semantic_rx) = mpsc::sync_channel::<(u32, u8, Vec<u8>)>(1024);
-        let (outgoing_tx, outgoing) = mpsc::sync_channel::<(u32, u32, Vec<u8>)>(32);
+        let metadata_queued = Arc::new(AtomicUsize::new(0));
+        let worker_metadata_queued = metadata_queued.clone();
+        let semantic_queued = Arc::new(AtomicUsize::new(0));
+        let worker_semantic_queued = semantic_queued.clone();
+        let (outgoing_tx, outgoing) = mpsc::sync_channel::<(u32, u32, u32, Vec<u8>)>(32);
         let delivery_epoch=Arc::new(AtomicU32::new(1));let worker_epoch=delivery_epoch.clone();
+        let tunnel_outgoing_epoch = Arc::new(AtomicU32::new(1));
         let session_epoch = Arc::new(AtomicU32::new(1));
         let worker_session_epoch = session_epoch.clone();
         let wired_active = Arc::new(AtomicBool::new(false));
@@ -775,20 +797,39 @@ impl ReceiverWorker {
             let mut suppress_failed_start_end = false;
             let mut last_peer_key: Option<String> = None;
             let mut polled = std::time::Instant::now();
-            let mut identification:Option<(u32,Vec<u8>)>=None;
-            let mut semantic_ready=false;
-            let mut semantic_polled=std::time::Instant::now();
-            let mut semantic_retry=std::time::Instant::now();
+            let mut current_id_epoch: u64 = 0;
+            let mut identification: Option<(u32, u64, u32, Vec<u8>)> = None;
+            let mut pending_semantic: VecDeque<(u32, u64, u8, Vec<u8>)> = VecDeque::new();
+            let mut pending_metadata: VecDeque<(u32, u64, Vec<u8>)> = VecDeque::new();
+            let mut semantic_ready = false;
+            let mut semantic_polled = std::time::Instant::now();
+            let mut semantic_retry = std::time::Instant::now();
             let mut desired_policy: Option<u8> = None;
             let mut applied_policy: Option<u8> = None;
             let mut policy_retry = std::time::Instant::now();
             let mut pending_forgets: VecDeque<String> = VecDeque::new();
             let mut forget_retry = std::time::Instant::now();
             let mut next_command: Option<Command> = None;
+
+            let clear_semantic = |q: &mut VecDeque<(u32, u64, u8, Vec<u8>)>| {
+                let n = q.len();
+                if n > 0 {
+                    q.clear();
+                    worker_semantic_queued.fetch_sub(n, Ordering::AcqRel);
+                }
+            };
+            let clear_metadata = |q: &mut VecDeque<(u32, u64, Vec<u8>)>| {
+                let n = q.len();
+                if n > 0 {
+                    q.clear();
+                    worker_metadata_queued.fetch_sub(n, Ordering::AcqRel);
+                }
+            };
+
             'worker: loop {
-                /* Drain queued commands BEFORE semantic_rx/metadata_rx so a
-                 * freshly queued Command::Peer + Command::Identification is
-                 * installed before its paired semantic/metadata frames are read. */
+                /* Drain the single ordered command/data FIFO so Identification,
+                 * TunnelClosed, Semantic and Metadata preserve exact caller
+                 * order across replacements and rollbacks. */
                 let mut did_work = false;
                 loop {
                     let command = if let Some(cmd) = next_command.take() {
@@ -802,31 +843,51 @@ impl ReceiverWorker {
                     };
                     did_work = true;
                     match command {
-                        Command::Identification(generation, frame) => {
+                        Command::Identification(generation, tunnel_epoch, frame) => {
                             /* Never let a passenger BT RFCOMM Identification clobber a
                              * live Wi-Fi iAPChannel tunnel's semantic session. */
                             let keep_tunnel = !is_tunnel_generation(generation)
                                 && identification
                                     .as_ref()
-                                    .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                                    .is_some_and(|(g, _, _, _)| is_tunnel_generation(*g));
                             if !keep_tunnel {
-                                if identification.as_ref().is_some_and(|(g, _)| *g != generation) {
-                                    if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
-                                        break 'worker;
-                                    }
+                                if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
+                                    break 'worker;
                                 }
-                                identification = Some((generation, frame));
+                                current_id_epoch = current_id_epoch.wrapping_add(1);
+                                clear_semantic(&mut pending_semantic);
+                                clear_metadata(&mut pending_metadata);
+                                identification =
+                                    Some((generation, current_id_epoch, tunnel_epoch, frame));
                                 semantic_ready = false;
                                 semantic_retry = std::time::Instant::now();
+                            }
+                        }
+                        Command::Semantic(origin, kind, data) => {
+                            if let Some((active_gen, id_epoch, _, _)) = &identification
+                                && *active_gen == origin
+                            {
+                                pending_semantic.push_back((origin, *id_epoch, kind, data));
+                            } else {
+                                worker_semantic_queued.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
+                        Command::Metadata(origin, frame) => {
+                            if let Some((active_gen, id_epoch, _, _)) = &identification
+                                && *active_gen == origin
+                            {
+                                pending_metadata.push_back((origin, *id_epoch, frame));
+                            } else {
+                                worker_metadata_queued.fetch_sub(1, Ordering::AcqRel);
                             }
                         }
                         Command::Peer(peer) => {
                             last_peer_key = peer.as_ref().map(|p| p.key.clone());
                             let keep_tunnel = identification
                                 .as_ref()
-                                .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                                .is_some_and(|(g, _, _, _)| is_tunnel_generation(*g));
                             if peer.is_none() && !keep_tunnel {
-                                while metadata_rx.try_recv().is_ok() {}
+                                clear_metadata(&mut pending_metadata);
                             }
                             if let Err(error) = lease.control.set_peer(peer) {
                                 crate::wlog!("[receiver-control] peer identity rejected: {error}");
@@ -848,7 +909,7 @@ impl ReceiverWorker {
                             let prev_media_active = worker_media_active.load(Ordering::Acquire);
                             let keep_tunnel = identification
                                 .as_ref()
-                                .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                                .is_some_and(|(g, _, _, _)| is_tunnel_generation(*g));
                             let result = lease.start(generation).and_then(|()| {
                                 let identity = lease.control.pairing_identity(generation);
                                 if identity.is_err() {
@@ -860,10 +921,10 @@ impl ReceiverWorker {
                                 if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
                                     break 'worker;
                                 }
-                                while semantic_rx.try_recv().is_ok() {}
+                                clear_semantic(&mut pending_semantic);
                                 semantic_ready = false;
                                 semantic_retry = std::time::Instant::now();
-                                while metadata_rx.try_recv().is_ok() {}
+                                clear_metadata(&mut pending_metadata);
                             }
                             if result.is_ok() {
                                 current = Some((generation, epoch));
@@ -904,15 +965,16 @@ impl ReceiverWorker {
                              * Wi-Fi iAPChannel semantic session on TUNNEL_GEN_BASE. */
                             let keep_tunnel = identification
                                 .as_ref()
-                                .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                                .is_some_and(|(g, _, _, _)| is_tunnel_generation(*g));
                             if !keep_tunnel {
                                 if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
                                     break 'worker;
                                 }
-                                while semantic_rx.try_recv().is_ok() {}
+                                current_id_epoch = current_id_epoch.wrapping_add(1);
+                                clear_semantic(&mut pending_semantic);
                                 semantic_ready = false;
                                 identification = None;
-                                while metadata_rx.try_recv().is_ok() {}
+                                clear_metadata(&mut pending_metadata);
                             }
                             let had_active = lease.active.is_some()
                                 || worker_media_active.load(Ordering::Acquire);
@@ -989,26 +1051,28 @@ impl ReceiverWorker {
                         Command::ClearRfcommIdentification => {
                             let keep_tunnel = identification
                                 .as_ref()
-                                .is_some_and(|(g, _)| is_tunnel_generation(*g));
+                                .is_some_and(|(g, _, _, _)| is_tunnel_generation(*g));
                             if !keep_tunnel {
                                 if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
                                     break 'worker;
                                 }
-                                while semantic_rx.try_recv().is_ok() {}
+                                current_id_epoch = current_id_epoch.wrapping_add(1);
+                                clear_semantic(&mut pending_semantic);
                                 semantic_ready = false;
                                 identification = None;
-                                while metadata_rx.try_recv().is_ok() {}
+                                clear_metadata(&mut pending_metadata);
                             }
                         }
                         Command::TunnelClosed(gen_id) => {
-                            if identification.as_ref().is_some_and(|(g, _)| *g == gen_id) {
+                            if identification.as_ref().is_some_and(|(g, _, _, _)| *g == gen_id) {
                                 if worker_epoch.fetch_add(1, Ordering::AcqRel) == u32::MAX {
                                     break 'worker;
                                 }
-                                while semantic_rx.try_recv().is_ok() {}
+                                current_id_epoch = current_id_epoch.wrapping_add(1);
+                                clear_semantic(&mut pending_semantic);
                                 semantic_ready = false;
                                 identification = None;
-                                while metadata_rx.try_recv().is_ok() {}
+                                clear_metadata(&mut pending_metadata);
                             }
                         }
                         Command::SetPolicy(flags) => {
@@ -1074,8 +1138,10 @@ impl ReceiverWorker {
                 /* Authenticated bootstrap and native media have independent
                  * lifetimes. SI can retain IP media across an RFCOMM reset;
                  * the control implementation revalidates that admission. */
-                if let Some((generation,frame))=&identification {
-                    let generation=*generation;
+                if let Some((generation, id_epoch, tunnel_epoch, frame)) = &identification {
+                    let generation = *generation;
+                    let id_epoch = *id_epoch;
+                    let tunnel_epoch = *tunnel_epoch;
                     if !semantic_ready && std::time::Instant::now()>=semantic_retry {
                         semantic_retry=std::time::Instant::now()+Duration::from_millis(250);
                         match lease.control.semantic(generation,0,frame) {
@@ -1087,12 +1153,14 @@ impl ReceiverWorker {
                     }
                     if semantic_ready {
                         for _ in 0..32 {
-                            let Ok((origin,kind,data))=semantic_rx.try_recv() else { break; };
+                            let Some((origin, epoch, kind, data)) = pending_semantic.pop_front() else { break; };
+                            worker_semantic_queued.fetch_sub(1, Ordering::AcqRel);
                             did_work = true;
-                            if origin==generation {
+                            if origin == generation && epoch == id_epoch {
                                 if let Err(error)=lease.control.semantic(generation,kind,&data) {
                                     crate::wlog!("[receiver-control] semantic input rejected: {error}");
-                                    while semantic_rx.try_recv().is_ok(){}semantic_ready=false;
+                                    clear_semantic(&mut pending_semantic);
+                                    semantic_ready=false;
                                     break;
                                 }
                             }
@@ -1102,19 +1170,27 @@ impl ReceiverWorker {
                             match lease.control.semantic_outgoing(generation) {
                                 Ok(Some(frame))=> {
                                     did_work = true;
-                                    if outgoing_tx.try_send((generation,worker_epoch.load(Ordering::Acquire),frame)).is_err(){semantic_ready=false;}
+                                    if outgoing_tx.try_send((generation, worker_epoch.load(Ordering::Acquire), tunnel_epoch, frame)).is_err(){semantic_ready=false;}
                                     else { semantic_polled = std::time::Instant::now() - Duration::from_millis(50); }
                                 },
                                 Ok(None)=>{},Err(error)=>crate::wlog!("[receiver-control] semantic poll rejected: {error}"),
                             }
                         }
                     }
-                } else { while semantic_rx.try_recv().is_ok(){} }
-                if semantic_ready {
+                } else {
+                    clear_semantic(&mut pending_semantic);
+                    clear_metadata(&mut pending_metadata);
+                }
+                if semantic_ready
+                    && let Some((generation, id_epoch, _, _)) = &identification
+                {
+                    let generation = *generation;
+                    let id_epoch = *id_epoch;
                     for _ in 0..16 {
-                        let Ok((generation, frame)) = metadata_rx.try_recv() else { break; };
+                        let Some((origin, epoch, frame)) = pending_metadata.pop_front() else { break; };
+                        worker_metadata_queued.fetch_sub(1, Ordering::AcqRel);
                         did_work = true;
-                        if identification.as_ref().is_some_and(|(g,_)|*g==generation) {
+                        if origin == generation && epoch == id_epoch {
                             if let Err(error) = lease.control.now_playing(generation, &frame) {
                                 crate::wlog!("[receiver-control] metadata rejected: {error}");
                             }
@@ -1230,10 +1306,11 @@ impl ReceiverWorker {
         });
         Self {
             commands,
-            metadata,
-            semantic,
+            metadata_queued,
+            semantic_queued,
             outgoing,
             delivery_epoch,
+            tunnel_outgoing_epoch,
             session_epoch,
             wired_active,
             media_active,
@@ -1307,13 +1384,33 @@ impl ReceiverWorker {
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
     }
     pub fn now_playing(&self, generation: u32, frame: Vec<u8>) -> io::Result<()> {
-        self.metadata
-            .try_send((generation, frame))
-            .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e.to_string()))
+        if !try_reserve_slot(&self.metadata_queued, MAX_PENDING_METADATA) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "metadata backlog full",
+            ));
+        }
+        if self
+            .commands
+            .send(Command::Metadata(generation, frame))
+            .is_err()
+        {
+            self.metadata_queued.fetch_sub(1, Ordering::AcqRel);
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "receiver worker stopped",
+            ));
+        }
+        Ok(())
     }
     pub fn identification(&self,generation:u32,frame:Vec<u8>)->io::Result<()> {
         if generation==0||frame.len()>4096{return Err(io::Error::other("invalid identification"));}
-        self.commands.send(Command::Identification(generation,frame)).map_err(|_|io::Error::other("receiver worker stopped"))
+        let tunnel_epoch = if is_tunnel_generation(generation) {
+            self.tunnel_outgoing_epoch.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+        } else {
+            0
+        };
+        self.commands.send(Command::Identification(generation, tunnel_epoch, frame)).map_err(|_|io::Error::other("receiver worker stopped"))
     }
     pub fn clear_rfcomm_identification(&self) -> io::Result<()> {
         self.commands
@@ -1322,11 +1419,33 @@ impl ReceiverWorker {
     }
     pub fn semantic(&self,generation:u32,kind:u8,data:Vec<u8>)->io::Result<()> {
         if data.len()>8187||kind<1||kind>2{return Err(io::Error::other("invalid semantic input"));}
-        self.semantic.try_send((generation,kind,data)).map_err(|_|io::Error::new(io::ErrorKind::WouldBlock,"semantic backlog full"))
+        if !try_reserve_slot(&self.semantic_queued, MAX_PENDING_SEMANTIC) {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "semantic backlog full",
+            ));
+        }
+        if self
+            .commands
+            .send(Command::Semantic(generation, kind, data))
+            .is_err()
+        {
+            self.semantic_queued.fetch_sub(1, Ordering::AcqRel);
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "receiver worker stopped",
+            ));
+        }
+        Ok(())
     }
     pub fn try_outgoing(&self)->Option<(u32,Vec<u8>)> {
-        while let Ok((generation,epoch,frame))=self.outgoing.try_recv() {
-            if epoch==self.delivery_epoch.load(Ordering::Acquire){return Some((generation,frame));}
+        while let Ok((generation, epoch, tunnel_epoch, frame)) = self.outgoing.try_recv() {
+            if epoch == self.delivery_epoch.load(Ordering::Acquire)
+                && (!is_tunnel_generation(generation)
+                    || tunnel_epoch == self.tunnel_outgoing_epoch.load(Ordering::Acquire))
+            {
+                return Some((generation, frame));
+            }
         }
         None
     }
@@ -1338,6 +1457,9 @@ impl ReceiverWorker {
     }
 
     pub fn tunnel_closed(&self, generation: u32) -> io::Result<()> {
+        if is_tunnel_generation(generation) {
+            self.tunnel_outgoing_epoch.fetch_add(1, Ordering::AcqRel);
+        }
         self.commands
             .send(Command::TunnelClosed(generation))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "receiver worker stopped"))
@@ -1525,11 +1647,16 @@ mod tests {
     }
     #[test]
     fn semantic_outgoing_discards_old_child_even_on_same_link_generation() {
-        let (commands,_)=mpsc::channel();let (metadata,_)=mpsc::sync_channel(1);
-        let (semantic,_)=mpsc::sync_channel(1);let (tx,outgoing)=mpsc::sync_channel(4);
+        let (commands, _cmd_rx) = mpsc::channel();
+        let (tx,outgoing)=mpsc::sync_channel(4);
         let (ev_tx,events)=mpsc::channel();let (_,renamed_peers)=mpsc::channel();let (_,forgotten_peers)=mpsc::channel();let (_,wakes)=mpsc::sync_channel(1);
-        let worker=ReceiverWorker{commands,metadata,semantic,outgoing,
-            delivery_epoch:Arc::new(AtomicU32::new(3)),session_epoch:Arc::new(AtomicU32::new(1)),
+        let worker=ReceiverWorker{commands,
+            metadata_queued:Arc::new(AtomicUsize::new(0)),
+            semantic_queued:Arc::new(AtomicUsize::new(0)),
+            outgoing,
+            delivery_epoch:Arc::new(AtomicU32::new(3)),
+            tunnel_outgoing_epoch:Arc::new(AtomicU32::new(1)),
+            session_epoch:Arc::new(AtomicU32::new(1)),
             wired_active:Arc::new(AtomicBool::new(false)),
             media_active:Arc::new(AtomicBool::new(false)),
             streaming:Arc::new(AtomicBool::new(false)),
@@ -1537,10 +1664,23 @@ mod tests {
             events,peeked:std::sync::Mutex::new(None),renamed_peers,forgotten_peers,wakes,
             standby:Arc::new(AtomicBool::new(false)),
             standby_wake_epoch:Arc::new(AtomicU32::new(0)),thread:None};
-        tx.send((7,2,vec![1])).unwrap();tx.send((7,3,vec![2])).unwrap();
+        tx.send((7,2,0,vec![1])).unwrap();tx.send((7,3,0,vec![2])).unwrap();
         assert_eq!(worker.try_outgoing(),Some((7,vec![2])));
-        tx.send((7,3,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);
+        tx.send((7,3,0,vec![3])).unwrap();worker.delivery_epoch.store(4,Ordering::Release);
         assert!(worker.try_outgoing().is_none());
+        /* Synchronous tunnel outgoing fence: tunnel_closed / same-gen re-identification
+         * immediately retires queued stale tunnel outgoing frames before worker wakes. */
+        let tgen = TUNNEL_GEN_BASE + 1;
+        worker.tunnel_outgoing_epoch.store(2, Ordering::Release);
+        tx.send((tgen, 4, 2, vec![0x52, 0x00])).unwrap();
+        worker.tunnel_closed(tgen).unwrap();
+        assert!(worker.try_outgoing().is_none());
+        tx.send((tgen, 4, 3, vec![0x52, 0x00])).unwrap();
+        worker.identification(tgen, vec![1]).unwrap();
+        assert!(worker.try_outgoing().is_none());
+        let cur_te = worker.tunnel_outgoing_epoch.load(Ordering::Acquire);
+        tx.send((tgen, 4, cur_te, vec![0x52, 0x00])).unwrap();
+        assert_eq!(worker.try_outgoing(), Some((tgen, vec![0x52, 0x00])));
         /* Session epoch fencing drops in-flight Start(1) results/phases from prior graft sockets. */
         ev_tx.send((1,ReceiverEvent::StartResult(1,Ok("old-pi".into())))).unwrap();
         ev_tx.send((1,ReceiverEvent::Phase(1,ReceiverPhase::Ended))).unwrap();
@@ -2351,5 +2491,119 @@ mod tests {
         lease.control.allow_stop = true;
         lease.start(7).unwrap();
         assert_eq!(lease.control.starts, 2);
+    }
+
+    #[test]
+    fn worker_preserves_order_across_close_replace_and_same_gen_reidentify() {
+        use std::sync::{Condvar, Mutex};
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum Ev {
+            Begin(u32, u8),
+            Sem(u32, u8, u8),
+            Meta(u32, u8),
+        }
+
+        struct PausedControl {
+            log: Arc<Mutex<Vec<Ev>>>,
+            paused: Arc<(Mutex<bool>, Condvar)>,
+            release: Arc<(Mutex<bool>, Condvar)>,
+            poll_count: usize,
+        }
+        impl ReceiverControl for PausedControl {
+            fn start(&mut self, _: u32) -> io::Result<()> { Ok(()) }
+            fn stop(&mut self, _: u32) -> io::Result<()> { Ok(()) }
+            fn semantic(&mut self, gen_id: u32, kind: u8, data: &[u8]) -> io::Result<()> {
+                let tag = data.last().copied().unwrap_or(0);
+                let ev = if kind == 0 {
+                    Ev::Begin(gen_id, tag)
+                } else {
+                    Ev::Sem(gen_id, kind, tag)
+                };
+                self.log.lock().unwrap().push(ev);
+                Ok(())
+            }
+            fn now_playing(&mut self, gen_id: u32, frame: &[u8]) -> io::Result<()> {
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push(Ev::Meta(gen_id, frame.last().copied().unwrap_or(0)));
+                Ok(())
+            }
+            fn semantic_outgoing(&mut self, _: u32) -> io::Result<Option<Vec<u8>>> {
+                self.poll_count += 1;
+                if self.poll_count == 1 {
+                    let (m, cv) = &*self.paused;
+                    *m.lock().unwrap() = true;
+                    cv.notify_all();
+                    let (rm, rcv) = &*self.release;
+                    let mut g = rm.lock().unwrap();
+                    while !*g {
+                        g = rcv.wait(g).unwrap();
+                    }
+                }
+                Ok(None)
+            }
+        }
+
+        for mode in ["replace", "two_steps", "one_step"] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let paused = Arc::new((Mutex::new(false), Condvar::new()));
+            let release = Arc::new((Mutex::new(false), Condvar::new()));
+            let worker = ReceiverWorker::new(PausedControl {
+                log: log.clone(),
+                paused: paused.clone(),
+                release: release.clone(),
+                poll_count: 0,
+            });
+            let g1 = TUNNEL_GEN_BASE + 1;
+            let g2 = if mode == "replace" { TUNNEL_GEN_BASE + 2 } else { g1 };
+            worker.identification(g1, vec![0x40, 0x40, 0, 7, 0x1D, 0x01, 1]).unwrap();
+            {
+                let (m, cv) = &*paused;
+                let mut g = m.lock().unwrap();
+                while !*g {
+                    g = cv.wait(g).unwrap();
+                }
+            }
+            // Worker is paused inside semantic_outgoing after first BEGIN(g1, 1).
+            // Enqueue stale frame on g1, transition, then fresh BEGIN + frames on g2.
+            worker.semantic(g1, 1, vec![0x40, 0x40, 0, 7, 0x52, 0x01, 0xAA]).unwrap();
+            worker.now_playing(g1, vec![0x40, 0x40, 0, 7, 0x50, 0x01, 0xAB]).unwrap();
+            if mode == "replace" || mode == "two_steps" {
+                worker.tunnel_closed(g1).unwrap();
+            }
+            worker.identification(g2, vec![0x40, 0x40, 0, 7, 0x1D, 0x01, 2]).unwrap();
+            worker.semantic(g2, 1, vec![0x40, 0x40, 0, 7, 0x52, 0x01, 0xBB]).unwrap();
+            worker.semantic(g2, 2, vec![7, 4, 0xCC]).unwrap();
+            worker.now_playing(g2, vec![0x40, 0x40, 0, 7, 0x50, 0x01, 0xDD]).unwrap();
+
+            {
+                let (rm, rcv) = &*release;
+                *rm.lock().unwrap() = true;
+                rcv.notify_all();
+            }
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while std::time::Instant::now() < deadline {
+                if log.lock().unwrap().len() >= 5 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let events = log.lock().unwrap().clone();
+            assert_eq!(
+                events,
+                vec![
+                    Ev::Begin(g1, 1),
+                    Ev::Begin(g2, 2),
+                    Ev::Sem(g2, 1, 0xBB),
+                    Ev::Sem(g2, 2, 0xCC),
+                    Ev::Meta(g2, 0xDD),
+                ],
+                "mode={mode}: stale frames leaked or fresh frames reordered/dropped"
+            );
+            drop(worker);
+        }
     }
 }

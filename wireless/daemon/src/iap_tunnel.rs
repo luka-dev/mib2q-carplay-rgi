@@ -25,6 +25,19 @@ pub const TUNNEL_ADDR: &str = "127.0.0.1:57344";
 /// Cap local loopback buffering for ephemeral 0xFFFB telemetry so a temporary
 /// stall cannot grow `tx_buf` unbounded or overflow `iap2-link`'s TX queue.
 const MAX_LOCATION_TX_BUF: usize = 16 * 1024;
+/// Bound unsent non-ephemeral application control frames held outside LinkEngine
+/// so protocol handshake replies never queue behind stale application traffic
+/// and rollback can retire unsent application frames cleanly.
+const MAX_APP_TX_QUEUE: usize = 64;
+/// Dedicated headroom for FileTransfer protocol replies (Start/Success/Cancel):
+/// `Transfers` caps active transfers at 4, so a full control `app_tx_queue`
+/// must never drop a required FileTransfer reply while the link stays live.
+const MAX_FILE_TX_QUEUE: usize = 32;
+
+enum LinkItem {
+    Control(Vec<u8>),
+    File(Vec<u8>),
+}
 
 struct ActiveTunnel<A: AuthProvider> {
     generation: u32,
@@ -34,6 +47,9 @@ struct ActiveTunnel<A: AuthProvider> {
     csm_reader: CsmReader,
     transfers: Transfers,
     tx_buf: VecDeque<u8>,
+    app_tx_queue: VecDeque<Vec<u8>>,
+    file_tx_queue: VecDeque<Vec<u8>>,
+    handshake_epoch: u64,
     authenticated: bool,
     subscribed: bool,
     location_tx_count: u64,
@@ -64,6 +80,9 @@ impl<A: AuthProvider> ActiveTunnel<A> {
             csm_reader: CsmReader::default(),
             transfers: Transfers::default(),
             tx_buf,
+            app_tx_queue: VecDeque::new(),
+            file_tx_queue: VecDeque::new(),
+            handshake_epoch: 0,
             authenticated: false,
             subscribed: false,
             location_tx_count: 0,
@@ -92,25 +111,92 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         Ok(())
     }
 
-    fn send_control(&mut self, frame: Vec<u8>, now_ms: u64) {
-        if self.engine.state() != LinkState::Normal {
+    fn drain_app_tx(&mut self, now_ms: u64) {
+        while self.authenticated
+            && self.engine.state() == LinkState::Normal
+            && !self.engine.has_tx_backpressure()
+        {
+            if let Some(frame) = self.file_tx_queue.pop_front() {
+                self.engine.send(FILE_TRANSFER_SESSION_ID, frame, now_ms);
+                self.tx_buf.extend(self.engine.take_output());
+            } else if let Some(frame) = self.app_tx_queue.pop_front() {
+                self.engine.send(CONTROL_SESSION_ID, frame, now_ms);
+                self.tx_buf.extend(self.engine.take_output());
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn queue_file_reply(&mut self, reply: [u8; 2], now_ms: u64) -> io::Result<()> {
+        if !self.authenticated || self.engine.state() != LinkState::Normal {
+            return Ok(());
+        }
+        self.drain_app_tx(now_ms);
+        if self.file_tx_queue.is_empty() && !self.engine.has_tx_backpressure() {
+            self.engine
+                .send(FILE_TRANSFER_SESSION_ID, reply.to_vec(), now_ms);
+            self.tx_buf.extend(self.engine.take_output());
+            let _ = self.flush_tx();
+            Ok(())
+        } else if self.file_tx_queue.len() < MAX_FILE_TX_QUEUE {
+            self.file_tx_queue.push_back(reply.to_vec());
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "FileTransfer reply queue overflow ({MAX_FILE_TX_QUEUE}) gen={:#x}",
+                self.generation
+            )))
+        }
+    }
+
+    fn queue_app_control(&mut self, frame: Vec<u8>, now_ms: u64) {
+        if !self.authenticated || self.engine.state() != LinkState::Normal {
             return;
         }
+        self.drain_app_tx(now_ms);
+        if self.file_tx_queue.is_empty()
+            && self.app_tx_queue.is_empty()
+            && !self.engine.has_tx_backpressure()
+        {
+            self.engine.send(CONTROL_SESSION_ID, frame, now_ms);
+            self.tx_buf.extend(self.engine.take_output());
+            let _ = self.flush_tx();
+        } else if self.app_tx_queue.len() < MAX_APP_TX_QUEUE {
+            self.app_tx_queue.push_back(frame);
+        } else {
+            let msgid = message_id(&frame).unwrap_or(0);
+            crate::wlog!(
+                "[iap-tunnel] dropping app control tx=0x{msgid:04X}: app_tx_queue full ({MAX_APP_TX_QUEUE}) gen={:#x}",
+                self.generation
+            );
+        }
+    }
+
+    fn send_control(&mut self, frame: Vec<u8>, now_ms: u64) {
+        if !self.authenticated || self.engine.state() != LinkState::Normal {
+            return;
+        }
+        self.drain_app_tx(now_ms);
         match message_id(&frame).ok() {
             Some(LOCATION_INFORMATION) => {
                 // Drain any already-writable loopback bytes before checking backpressure.
                 let flush_err = self.flush_tx().is_err();
                 if flush_err
                     || self.engine.has_tx_backpressure()
+                    || !self.app_tx_queue.is_empty()
+                    || !self.file_tx_queue.is_empty()
                     || self.tx_buf.len().saturating_add(frame.len()) >= MAX_LOCATION_TX_BUF
                 {
                     self.location_drop_count = self.location_drop_count.wrapping_add(1);
                     if self.location_drop_count == 1 || self.location_drop_count % 50 == 0 {
                         crate::wlog!(
-                            "[iap-tunnel] dropping ephemeral tx=0x{:04X} under backpressure (drop #{} queued={} tx_buf={} gen={:#x})",
+                            "[iap-tunnel] dropping ephemeral tx=0x{:04X} under backpressure (drop #{} queued={} app_q={} file_q={} tx_buf={} gen={:#x})",
                             LOCATION_INFORMATION,
                             self.location_drop_count,
                             self.engine.queued_len(),
+                            self.app_tx_queue.len(),
+                            self.file_tx_queue.len(),
                             self.tx_buf.len(),
                             self.generation
                         );
@@ -127,6 +213,10 @@ impl<A: AuthProvider> ActiveTunnel<A> {
                         self.generation
                     );
                 }
+                self.engine.send(CONTROL_SESSION_ID, frame, now_ms);
+                self.tx_buf.extend(self.engine.take_output());
+                let _ = self.flush_tx();
+                return;
             }
             Some(msgid @ (0x5200 | 0x5203 | 0x10DA | 0x10DC | 0x10DD)) => {
                 crate::wlog!(
@@ -137,9 +227,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
             }
             _ => {}
         }
-        self.engine.send(CONTROL_SESSION_ID, frame, now_ms);
-        self.tx_buf.extend(self.engine.take_output());
-        let _ = self.flush_tx();
+        self.queue_app_control(frame, now_ms);
     }
 
     /// Returns `Ok(true)` to keep alive, `Ok(false)` on clean EOF / dead link.
@@ -163,17 +251,12 @@ impl<A: AuthProvider> ActiveTunnel<A> {
         self.engine.advance_time(now_ms);
         self.tx_buf.extend(self.engine.take_output());
 
-        let mut control_chunks = Vec::new();
-        let mut file_chunks = Vec::new();
+        let mut items = Vec::new();
         let mut dead = false;
         while let Some(ev) = self.engine.poll_event() {
             match ev {
-                Event::Control(bytes) => control_chunks.push(bytes),
-                Event::FileTransfer(bytes) => {
-                    if self.authenticated {
-                        file_chunks.push(bytes);
-                    }
-                }
+                Event::Control(bytes) => items.push(LinkItem::Control(bytes)),
+                Event::FileTransfer(bytes) => items.push(LinkItem::File(bytes)),
                 Event::Dead { reason } => {
                     crate::wlog!("[iap-tunnel] link dead gen={:#x}: {:?}", self.generation, reason);
                     dead = true;
@@ -182,15 +265,46 @@ impl<A: AuthProvider> ActiveTunnel<A> {
             }
         }
 
-        for chunk in control_chunks {
-            for frame in self.csm_reader.push(&chunk).map_err(io::Error::other)? {
-                if let Some(reply) = self.machine.handle(&frame).map_err(io::Error::other)? {
-                    // Never emit 0x4301 CarPlayStartSession over the in-session Wi-Fi iAPChannel.
-                    if message_id(&reply).map_err(io::Error::other)? != 0x4301 {
-                        self.engine.send(CONTROL_SESSION_ID, reply, now_ms);
+        // Process Control and FileTransfer events in arrival order. Each FileTransfer
+        // is tagged with self.handshake_epoch; a speculative-resume rollback clears
+        // pending_files, self.transfers, and unsent app_tx_queue immediately so
+        // pre-reset file setups or application frames never leak across the reset.
+        let mut pending_files: Vec<(u64, Vec<u8>)> = Vec::new();
+        for item in items {
+            match item {
+                LinkItem::Control(chunk) => {
+                    for frame in self.csm_reader.push(&chunk).map_err(io::Error::other)? {
+                        let reply = self.machine.handle(&frame).map_err(io::Error::other)?;
+                        self.authenticated = self.machine.phase() == Phase::Authenticated;
+                        if self.machine.take_rehandshake_reset() {
+                            self.handshake_epoch = self.handshake_epoch.wrapping_add(1);
+                            self.subscribed = false;
+                            self.app_tx_queue.clear();
+                            self.file_tx_queue.clear();
+                            self.transfers.clear();
+                            pending_files.clear();
+                            let _ = receiver.tunnel_closed(self.generation);
+                        }
+                        if let Some(reply) = reply {
+                            // Never emit 0x4301 CarPlayStartSession over the in-session Wi-Fi iAPChannel.
+                            // Route Identify/Auth handshake replies (0x1D01/0xAA01/0xAA03) directly
+                            // to LinkEngine, while post-auth replies (e.g. 0x5703) go through
+                            // app_tx_queue so rollback retires unsent post-auth replies cleanly.
+                            match message_id(&reply).map_err(io::Error::other)? {
+                                0x4301 => {}
+                                0x1D01 | 0xAA01 | 0xAA03 => {
+                                    self.engine.send(CONTROL_SESSION_ID, reply, now_ms);
+                                }
+                                _ => {
+                                    self.queue_app_control(reply, now_ms);
+                                }
+                            }
+                        }
                     }
                 }
-                self.authenticated = self.machine.phase() == Phase::Authenticated;
+                LinkItem::File(bytes) => {
+                    pending_files.push((self.handshake_epoch, bytes));
+                }
             }
         }
 
@@ -215,7 +329,7 @@ impl<A: AuthProvider> ActiveTunnel<A> {
                 ControlMachine::<crate::control::UnavailableAuth>::list_updates_subscription(20, 20),
                 ControlMachine::<crate::control::UnavailableAuth>::power_subscription(),
             ] {
-                self.engine.send(CONTROL_SESSION_ID, sub, now_ms);
+                self.send_control(sub, now_ms);
             }
         }
         while let Some(frame) = self.machine.take_semantic() {
@@ -233,27 +347,32 @@ impl<A: AuthProvider> ActiveTunnel<A> {
             let _ = receiver.update_peer_name(name);
         }
 
-        for file_frame in file_chunks {
-            let file_id = file_frame.first().copied().unwrap_or(0);
-            let file_len = file_frame.len();
-            let (forward, mut replies) = self.transfers.accept(&file_frame);
-            if forward {
-                if let Err(err) = receiver.semantic(self.generation, 2, file_frame) {
-                    crate::wlog!(
-                        "[iap-tunnel] semantic file drop gen={:#x} id={file_id} len={file_len}: {err}",
-                        self.generation
-                    );
-                    self.transfers.cancel(file_id);
-                    replies.retain(|r| r[0] != file_id);
-                    replies.push([file_id, 2]);
+        if self.authenticated {
+            for (epoch, file_frame) in pending_files {
+                if epoch != self.handshake_epoch {
+                    continue;
                 }
-            }
-            for reply in replies {
-                self.engine
-                    .send(FILE_TRANSFER_SESSION_ID, reply.to_vec(), now_ms);
+                let file_id = file_frame.first().copied().unwrap_or(0);
+                let file_len = file_frame.len();
+                let (forward, mut replies) = self.transfers.accept(&file_frame);
+                if forward {
+                    if let Err(err) = receiver.semantic(self.generation, 2, file_frame) {
+                        crate::wlog!(
+                            "[iap-tunnel] semantic file drop gen={:#x} id={file_id} len={file_len}: {err}",
+                            self.generation
+                        );
+                        self.transfers.cancel(file_id);
+                        replies.retain(|r| r[0] != file_id);
+                        replies.push([file_id, 2]);
+                    }
+                }
+                for reply in replies {
+                    self.queue_file_reply(reply, now_ms)?;
+                }
             }
         }
 
+        self.drain_app_tx(now_ms);
         self.tx_buf.extend(self.engine.take_output());
         self.flush_tx()?;
 
@@ -289,7 +408,10 @@ impl<A: AuthProvider> TunnelServer<A> {
 
     pub fn send_control(&mut self, generation: u32, frame: Vec<u8>, now_ms: u64) -> bool {
         if let Some(t) = self.active.as_mut() {
-            if t.generation == generation && t.engine.state() == LinkState::Normal {
+            if t.generation == generation
+                && t.authenticated
+                && t.engine.state() == LinkState::Normal
+            {
                 t.send_control(frame, now_ms);
                 return true;
             }
@@ -715,7 +837,8 @@ mod tests {
             assert_eq!(active.engine.state(), LinkState::Normal);
             assert!(active.authenticated);
             assert!(active.location_drop_count > 300, "expected >300 ephemeral drops, got {}", active.location_drop_count);
-            assert_eq!(active.engine.queued_len(), 1, "only non-ephemeral 0x5200 should be queued");
+            assert_eq!(active.engine.queued_len(), 0, "application traffic must not queue inside LinkEngine");
+            assert_eq!(active.app_tx_queue.len(), 1, "only non-ephemeral 0x5200 should be queued in app_tx_queue");
         }
 
         // 3) Resume phone reads/ACKs: queued 0x5200 MUST arrive, fresh 0xFFFB MUST resume,
@@ -792,5 +915,719 @@ mod tests {
                 .any(|(g, k, d)| *g == gen_id && *k == 1 && message_id(d).ok() == Some(0x5201)),
             "incoming 0x5201 RGI was not forwarded after recovery"
         );
+    }
+
+    #[test]
+    fn reconnected_tunnel_mid_session_resumes_rgi_without_identify_or_auth() {
+        // Reproduces #225 (4LOGS.zip/004): after gen=0x40000001 closes, the local
+        // relay reconnects as gen=0x40000002 inside the SAME AirPlay session. iOS
+        // completes iAP2 link SYN/SYN+ACK and resumes sending 0x5201 directly
+        // without 0x1D00/0xAA00.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let mock = MockReceiver::default();
+        let worker = ReceiverWorker::new(mock.clone());
+        let cfg = Config {
+            name: "CarPlay".into(),
+            manufacturer: "Audi".into(),
+            model: "MHI2Q".into(),
+            serial: "MHI2Q-TEST".into(),
+            firmware: "1.0".into(),
+            hardware: "MHI2Q".into(),
+            bt_mac: [0x2C, 0xDC, 0xAD, 0x56, 0x64, 0x3E],
+            ssid: "Audi_MMI_9137".into(),
+            passphrase: "password123".into(),
+            channel: 1,
+            ip_address: "10.173.189.1".into(),
+            airplay_port: 5000,
+            device_id: "00:05:04:03:02:01".into(),
+            pairing_id: Some("TEST-PAIR-ID".into()),
+            source_version: "210.81".into(),
+            vehicle_engine: iap2_csm::messages::identification::EngineType::Gas,
+            language: "en".into(),
+            supported_languages: vec!["en".into()],
+            vehicle_display_name: "Audi".into(),
+            destination_sharing: true,
+            maps_display_name: "Audi".into(),
+        };
+        let mut server = TunnelServer::<MockAuth>::default();
+
+        // 1) First tunnel generation connects and closes (simulating link dead).
+        let phone1 = TcpStream::connect(addr).unwrap();
+        server.poll(Some(&listener), 0, &cfg, &mut || MockAuth, &worker);
+        let gen1 = server.generation().expect("gen1 active");
+        drop(phone1);
+        for tick in 1..20u64 {
+            server.poll(Some(&listener), tick * 20, &cfg, &mut || MockAuth, &worker);
+            if server.generation().is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(server.generation(), None, "gen1 should have closed");
+
+        // 2) Relay reconnects as gen2 inside the same AirPlay session. Phone sends
+        //    ONLY link SYN+ACK and then live 0x5201 RGI + FileTransfer (no 0x1D00/0xAA00).
+        let mut phone2 = TcpStream::connect(addr).unwrap();
+        phone2.set_nonblocking(true).unwrap();
+        let mut phone_link = LinkEngine::new(LinkConfig {
+            max_outgoing: 4,
+            control_version: 2,
+            zero_ack: true,
+            ..LinkConfig::default()
+        });
+        phone_link.start(false, 400);
+        let mut phone_csm = CsmReader::default();
+        let mut sent_live_rgi = false;
+        let mut saw_sub_5000 = false;
+        let mut saw_tx_5200 = false;
+        let mut gen2 = 0u32;
+
+        // Queue an outgoing 0x5200 from hook once gen2 becomes semantic_ready.
+        mock.outgoing
+            .lock()
+            .unwrap()
+            .push_back(csm(0x5200, &[0, 6, 0, 0, 0, 16]));
+
+        for tick in 20..160u64 {
+            let now = tick * 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            if let Some(g) = server.generation() {
+                gen2 = g;
+            }
+            while let Some((g, frame)) = worker.try_outgoing() {
+                let _ = server.send_control(g, frame, now);
+            }
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone2.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+            while let Some(ev) = phone_link.poll_event() {
+                if let Event::Control(bytes) = ev {
+                    for f in phone_csm.push(&bytes).unwrap() {
+                        match message_id(&f).unwrap() {
+                            0x5000 => saw_sub_5000 = true,
+                            0x5200 => saw_tx_5200 = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if phone_link.state() == LinkState::Normal && !sent_live_rgi {
+                sent_live_rgi = true;
+                // Before receiving 0x5201, unauthenticated send_control must be refused.
+                assert!(!server.send_control(gen2, csm(0x5200, &[0, 6, 0, 0, 0, 16]), now));
+                phone_link.send(
+                    CONTROL_SESSION_ID,
+                    csm(0x5201, &[0, 6, 0, 0, 0, 16, 0, 5, 0, 1, 1]),
+                    now,
+                );
+                // Cover-art FileTransfer setup frame (header: id=7, type=0x04 setup, size=10)
+                let mut ft = vec![7u8, 0x04];
+                ft.extend_from_slice(&10u64.to_be_bytes());
+                phone_link.send(FILE_TRANSFER_SESSION_ID, ft, now);
+            }
+            let out = phone_link.take_output();
+            if !out.is_empty() {
+                phone2.write_all(&out).unwrap();
+            }
+            let got_all = {
+                let rx = mock.semantic_in.lock().unwrap();
+                rx.iter().any(|(g, k, _)| *g == gen2 && *k == 0)
+                    && rx.iter().any(|(g, k, d)| *g == gen2 && *k == 1 && message_id(d).ok() == Some(0x5201))
+                    && rx.iter().any(|(g, k, _)| *g == gen2 && *k == 2)
+            };
+            if got_all && saw_sub_5000 && saw_tx_5200 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(gen2 > gen1, "expected new tunnel generation");
+        assert!(server.is_authenticated(), "gen2 must resume authenticated on 0x5201");
+        assert!(saw_sub_5000, "gen2 must re-subscribe NowPlaying (0x5000) on resume");
+        assert!(saw_tx_5200, "hook's 0x5200 must traverse resumed gen2");
+
+        let rx = mock.semantic_in.lock().unwrap();
+        let begin_pos = rx
+            .iter()
+            .position(|(g, k, _)| *g == gen2 && *k == 0)
+            .expect("CP_IAP2_BEGIN missing for resumed gen2");
+        let rgd_pos = rx
+            .iter()
+            .position(|(g, k, d)| *g == gen2 && *k == 1 && message_id(d).ok() == Some(0x5201))
+            .expect("triggering 0x5201 missing for resumed gen2");
+        let ft_pos = rx
+            .iter()
+            .position(|(g, k, _)| *g == gen2 && *k == 2)
+            .expect("same-burst FileTransfer missing for resumed gen2");
+        assert!(begin_pos < rgd_pos, "CP_IAP2_BEGIN must precede triggering 0x5201");
+        assert!(begin_pos < ft_pos, "CP_IAP2_BEGIN must precede FileTransfer");
+    }
+
+    #[test]
+    fn reconnected_tunnel_rolls_back_and_completes_real_handshake_if_phone_sends_aa00() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let mock = MockReceiver::default();
+        let worker = ReceiverWorker::new(mock.clone());
+        let cfg = Config {
+            name: "CarPlay".into(),
+            manufacturer: "Audi".into(),
+            model: "MHI2Q".into(),
+            serial: "MHI2Q-TEST".into(),
+            firmware: "1.0".into(),
+            hardware: "MHI2Q".into(),
+            bt_mac: [0x2C, 0xDC, 0xAD, 0x56, 0x64, 0x3E],
+            ssid: "Audi_MMI_9137".into(),
+            passphrase: "password123".into(),
+            channel: 1,
+            ip_address: "10.173.189.1".into(),
+            airplay_port: 5000,
+            device_id: "00:05:04:03:02:01".into(),
+            pairing_id: Some("TEST-PAIR-ID".into()),
+            source_version: "210.81".into(),
+            vehicle_engine: iap2_csm::messages::identification::EngineType::Gas,
+            language: "en".into(),
+            supported_languages: vec!["en".into()],
+            vehicle_display_name: "Audi".into(),
+            destination_sharing: true,
+            maps_display_name: "Audi".into(),
+        };
+        let mut server = TunnelServer::<MockAuth>::default();
+
+        let mut phone = TcpStream::connect(addr).unwrap();
+        phone.set_nonblocking(true).unwrap();
+        let mut phone_link = LinkEngine::new(LinkConfig {
+            max_outgoing: 4,
+            control_version: 2,
+            zero_ack: true,
+            ..LinkConfig::default()
+        });
+        phone_link.start(false, 0);
+        let mut phone_csm = CsmReader::default();
+
+        let mut phase = 0u8;
+        let mut saw_cert = false;
+        let mut saw_ident = false;
+        let mut sub_count = 0usize;
+        let mut gen_id = 0u32;
+
+        for tick in 0..180u64 {
+            let now = tick * 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            if let Some(g) = server.generation() {
+                gen_id = g;
+            }
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+            while let Some(ev) = phone_link.poll_event() {
+                if let Event::Control(bytes) = ev {
+                    for f in phone_csm.push(&bytes).unwrap() {
+                        match message_id(&f).unwrap() {
+                            0x5000 => sub_count += 1,
+                            0xAA01 => {
+                                saw_cert = true;
+                                phone_link.send(CONTROL_SESSION_ID, csm(0xAA05, &[]), now);
+                                phone_link.send(CONTROL_SESSION_ID, csm(0x1D00, &[]), now);
+                            }
+                            0x1D01 => {
+                                saw_ident = true;
+                                phone_link.send(CONTROL_SESSION_ID, csm(0x1D02, &[]), now);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if phase == 0 && phone_link.state() == LinkState::Normal {
+                phase = 1;
+                // Speculative resume on a buffered 0x5201.
+                phone_link.send(
+                    CONTROL_SESSION_ID,
+                    csm(0x5201, &[0, 6, 0, 0, 0, 16, 0, 5, 0, 1, 1]),
+                    now,
+                );
+            } else if phase == 1 && server.is_authenticated() && sub_count >= 1 {
+                phase = 2;
+                // Phone now decides to run a fresh Identify + MFi Auth!
+                phone_link.send(CONTROL_SESSION_ID, csm(0xAA00, &[]), now);
+            } else if phase == 2 && saw_cert && saw_ident && server.is_authenticated() && sub_count >= 2 {
+                phase = 3;
+                phone_link.send(
+                    CONTROL_SESSION_ID,
+                    csm(0x5201, &[0, 6, 0, 0, 0, 16, 0, 5, 0, 1, 2]),
+                    now,
+                );
+            }
+            let out = phone_link.take_output();
+            if !out.is_empty() {
+                phone.write_all(&out).unwrap();
+            }
+            if phase == 3 {
+                let rx = mock.semantic_in.lock().unwrap();
+                let begin_count = rx.iter().filter(|(g, k, _)| *g == gen_id && *k == 0).count();
+                let saw_post_rgd = rx
+                    .iter()
+                    .any(|(g, k, d)| *g == gen_id && *k == 1 && d.ends_with(&[0, 5, 0, 1, 2]));
+                if begin_count >= 2 && saw_post_rgd {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert_eq!(phase, 3, "rehandshake sequence did not finish (saw_cert={saw_cert} saw_ident={saw_ident} sub_count={sub_count})");
+        assert!(server.is_authenticated());
+        let rx = mock.semantic_in.lock().unwrap();
+        let begin_count = rx.iter().filter(|(g, k, _)| *g == gen_id && *k == 0).count();
+        assert!(begin_count >= 2, "expected CP_IAP2_BEGIN on resume and again after real handshake, got {begin_count}");
+        assert!(
+            rx.iter()
+                .any(|(g, k, d)| *g == gen_id && *k == 1 && d.ends_with(&[0, 5, 0, 1, 2])),
+            "post-rehandshake 0x5201 was not delivered"
+        );
+    }
+
+    fn test_cfg() -> Config {
+        Config {
+            name: "CarPlay".into(),
+            manufacturer: "Audi".into(),
+            model: "MHI2Q".into(),
+            serial: "MHI2Q-TEST".into(),
+            firmware: "1.0".into(),
+            hardware: "MHI2Q".into(),
+            bt_mac: [0x2C, 0xDC, 0xAD, 0x56, 0x64, 0x3E],
+            ssid: "Audi_MMI_9137".into(),
+            passphrase: "password123".into(),
+            channel: 1,
+            ip_address: "10.173.189.1".into(),
+            airplay_port: 5000,
+            device_id: "00:05:04:03:02:01".into(),
+            pairing_id: Some("TEST-PAIR-ID".into()),
+            source_version: "210.81".into(),
+            vehicle_engine: iap2_csm::messages::identification::EngineType::Gas,
+            language: "en".into(),
+            supported_languages: vec!["en".into()],
+            vehicle_display_name: "Audi".into(),
+            destination_sharing: true,
+            maps_display_name: "Audi".into(),
+        }
+    }
+
+    #[test]
+    fn zero_ack_crossed_identify_and_auth_requests_never_stall_behind_subscriptions() {
+        // Reproduces P1 (review225_cross_identify & review225_cross_auth):
+        // With zero_ack=true and max_outgoing=4, speculative resume sends 5
+        // subscriptions; the phone sends 0x1D00 or 0xAA00 BEFORE reading those
+        // subscriptions (carrying the older piggyback ACK). Both replies MUST
+        // be delivered promptly without any extra peer data packet.
+        for (req_id, want_reply) in [(0x1D00u16, 0x1D01u16), (0xAA00u16, 0xAA01u16)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+
+            let mock = MockReceiver::default();
+            let worker = ReceiverWorker::new(mock);
+            let cfg = test_cfg();
+            let mut server = TunnelServer::<MockAuth>::default();
+
+            let mut phone = TcpStream::connect(addr).unwrap();
+            phone.set_nonblocking(true).unwrap();
+            let mut phone_link = LinkEngine::new(LinkConfig {
+                max_outgoing: 4,
+                control_version: 2,
+                zero_ack: true,
+                ..LinkConfig::default()
+            });
+            phone_link.start(false, 0);
+            let mut phone_csm = CsmReader::default();
+
+            // 1) Reach LinkState::Normal on both sides.
+            let mut now = 0u64;
+            for tick in 0..80u64 {
+                now = tick * 20;
+                server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = phone.read(&mut buf) {
+                    if n == 0 { break; }
+                    phone_link.feed(&buf[..n], now);
+                }
+                phone_link.advance_time(now);
+                let out = phone_link.take_output();
+                if !out.is_empty() { phone.write_all(&out).unwrap(); }
+                if phone_link.state() == LinkState::Normal
+                    && server.active.as_ref().is_some_and(|t| t.engine.state() == LinkState::Normal)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(phone_link.state(), LinkState::Normal);
+
+            // 2) Send 0x5201 so server speculatively resumes and transmits 5 subscriptions.
+            phone_link.send(CONTROL_SESSION_ID, csm(0x5201, &[0, 6, 0, 0, 0, 16]), now);
+            phone.write_all(&phone_link.take_output()).unwrap();
+            for _ in 0..20 {
+                now += 20;
+                server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+                if server.is_authenticated() { break; }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(server.is_authenticated(), "expected speculative resume before crossed request");
+
+            // 3) WITHOUT reading the 5 subscriptions from phone socket first, send
+            //    crossed 0x1D00 or 0xAA00 (its piggyback ACK is still the pre-sub SYN PSN!).
+            phone_link.send(CONTROL_SESSION_ID, csm(req_id, &[]), now);
+            phone.write_all(&phone_link.take_output()).unwrap();
+
+            // 4) Now let server process the crossed request and phone read everything,
+            //    sending NO further phone data packets, advancing well past 20000 ms.
+            let mut saw_reply = false;
+            for _ in 0..80 {
+                now += 250;
+                server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = phone.read(&mut buf) {
+                    if n == 0 { break; }
+                    phone_link.feed(&buf[..n], now);
+                }
+                phone_link.advance_time(now);
+                while let Some(ev) = phone_link.poll_event() {
+                    if let Event::Control(bytes) = ev {
+                        for f in phone_csm.push(&bytes).unwrap() {
+                            if message_id(&f).unwrap() == want_reply {
+                                saw_reply = true;
+                            }
+                        }
+                    }
+                }
+                let out = phone_link.take_output();
+                if !out.is_empty() { phone.write_all(&out).unwrap(); }
+                if saw_reply { break; }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(
+                saw_reply,
+                "crossed request {req_id:#06x} stalled waiting for {want_reply:#06x} in zero-ACK mode"
+            );
+            assert_eq!(
+                server.active.as_ref().unwrap().engine.queued_len(),
+                0,
+                "server LinkEngine still has queued packets after crossed {req_id:#06x}"
+            );
+        }
+    }
+
+    #[test]
+    fn rollback_clears_file_ledger_same_step_old_file_and_unsent_app_control() {
+        // Reproduces P2 file ledger + same-step old file + queued 0x5200 crossing rollback.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let mock = MockReceiver::default();
+        let worker = ReceiverWorker::new(mock.clone());
+        let cfg = test_cfg();
+        let mut server = TunnelServer::<MockAuth>::default();
+
+        let mut phone = TcpStream::connect(addr).unwrap();
+        phone.set_nonblocking(true).unwrap();
+        let mut phone_link = LinkEngine::new(LinkConfig {
+            max_outgoing: 4,
+            control_version: 2,
+            zero_ack: false,
+            ack_timeout_ms: 50,
+            ..LinkConfig::default()
+        });
+        phone_link.lsp.retransmission_timeout = 30_000;
+        phone_link.lsp.max_retransmissions = 30;
+        phone_link.start(false, 0);
+        let mut phone_csm = CsmReader::default();
+
+        // 1) Bring up Normal link with ACK-enabled peer window.
+        let mut now = 0u64;
+        for tick in 0..80u64 {
+            now = tick * 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone.read(&mut buf) {
+                if n == 0 { break; }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+            let out = phone_link.take_output();
+            if !out.is_empty() { phone.write_all(&out).unwrap(); }
+            if phone_link.state() == LinkState::Normal
+                && server.active.as_ref().is_some_and(|t| t.engine.state() == LinkState::Normal)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Enable peer ACKs and switch server to ACK-required mode (simulating non-zero-ACK peer LSP).
+        phone_link.lsp.max_ack = 1;
+        phone_link.lsp.ack_timeout = 50;
+        {
+            let active = server.active.as_mut().unwrap();
+            active.engine.lsp.max_retransmissions = 30;
+            active.engine.lsp.retransmission_timeout = 30_000;
+            active.engine.lsp.max_ack = 1;
+            active.engine.lsp.ack_timeout = 50;
+        }
+        let gen_id = server.generation().unwrap();
+
+        // 2) Speculatively resume with 0x5201 + FileTransfer setup id=7 (size=3),
+        //    WITHOUT phone ACKing server's 5 subscriptions so window is FULL!
+        phone_link.send(CONTROL_SESSION_ID, csm(0x5201, &[0, 6, 0, 0, 0, 16]), now);
+        let mut ft_setup = vec![7u8, 0x04];
+        ft_setup.extend_from_slice(&3u64.to_be_bytes());
+        ft_setup.extend_from_slice(&[0, 2]);
+        phone_link.send(FILE_TRANSFER_SESSION_ID, ft_setup.clone(), now);
+        phone.write_all(&phone_link.take_output()).unwrap();
+        for _ in 0..20 {
+            now += 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            if server.is_authenticated() { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(server.is_authenticated());
+        // Queue 0x5200 while window is full -> must land in app_tx_queue, NOT LinkEngine!
+        assert!(server.send_control(gen_id, csm(0x5200, &[0, 6, 0, 0, 0, 16]), now));
+        assert_eq!(server.active.as_ref().unwrap().engine.queued_len(), 0);
+        assert!(!server.active.as_ref().unwrap().app_tx_queue.is_empty());
+
+        // 3) Send pre-reset FileTransfer setup id=8 AND rollback 0xAA00 + 0x1D00 in one burst.
+        let mut ft_setup_same_step = vec![8u8, 0x04];
+        ft_setup_same_step.extend_from_slice(&3u64.to_be_bytes());
+        ft_setup_same_step.extend_from_slice(&[0, 2]);
+        phone_link.send(FILE_TRANSFER_SESSION_ID, ft_setup_same_step, now);
+        phone_link.send(CONTROL_SESSION_ID, csm(0xAA00, &[]), now);
+        phone_link.send(CONTROL_SESSION_ID, csm(0x1D00, &[]), now);
+        phone.write_all(&phone_link.take_output()).unwrap();
+
+        // 4) Let server process rollback, then let phone drain and ACK everything.
+        let mut saw_5200 = false;
+        let mut saw_aa01 = false;
+        let mut saw_1d01 = false;
+        for _ in 0..80 {
+            now += 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone.read(&mut buf) {
+                if n == 0 { break; }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+            while let Some(ev) = phone_link.poll_event() {
+                if let Event::Control(bytes) = ev {
+                    for f in phone_csm.push(&bytes).unwrap() {
+                        match message_id(&f).unwrap() {
+                            0x5200 => saw_5200 = true,
+                            0xAA01 => saw_aa01 = true,
+                            0x1D01 => saw_1d01 = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let out = phone_link.take_output();
+            if !out.is_empty() { phone.write_all(&out).unwrap(); }
+            if saw_aa01 && saw_1d01 { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        assert!(!server.is_authenticated(), "tunnel must remain unauthenticated during rollback");
+        assert!(saw_aa01 && saw_1d01, "handshake replies must arrive (aa01={saw_aa01} 1d01={saw_1d01})");
+        assert!(!saw_5200, "queued stale 0x5200 must be retired on rollback, never transmitted");
+
+        // 5) Verify file transfer ledger was cleared for BOTH id=7 (earlier step) and id=8 (same step).
+        let active = server.active.as_mut().unwrap();
+        assert_eq!(active.transfers.accept(&[7, 0xC0, 1, 2, 3]), (false, vec![]));
+        assert_eq!(active.transfers.accept(&[8, 0xC0, 1, 2, 3]), (false, vec![]));
+    }
+
+    #[test]
+    fn post_auth_5703_retires_on_rollback_and_full_app_queue_preserves_file_replies() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+
+        let mock = MockReceiver::default();
+        let worker = ReceiverWorker::new(mock);
+        let cfg = test_cfg();
+        let mut server = TunnelServer::<MockAuth>::default();
+
+        let mut phone = TcpStream::connect(addr).unwrap();
+        phone.set_nonblocking(true).unwrap();
+        let mut phone_link = LinkEngine::new(LinkConfig {
+            max_outgoing: 4,
+            control_version: 2,
+            zero_ack: false,
+            ack_timeout_ms: 50,
+            ..LinkConfig::default()
+        });
+        phone_link.lsp.retransmission_timeout = 30_000;
+        phone_link.lsp.max_retransmissions = 30;
+        phone_link.start(false, 0);
+        let mut phone_csm = CsmReader::default();
+
+        let mut now = 0u64;
+        for tick in 0..80u64 {
+            now = tick * 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone.read(&mut buf) {
+                if n == 0 { break; }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+            let out = phone_link.take_output();
+            if !out.is_empty() { phone.write_all(&out).unwrap(); }
+            if phone_link.state() == LinkState::Normal
+                && server.active.as_ref().is_some_and(|t| t.engine.state() == LinkState::Normal)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        phone_link.lsp.max_ack = 1;
+        phone_link.lsp.ack_timeout = 50;
+        {
+            let active = server.active.as_mut().unwrap();
+            active.engine.lsp.max_retransmissions = 30;
+            active.engine.lsp.retransmission_timeout = 30_000;
+            active.engine.lsp.max_ack = 1;
+            active.engine.lsp.ack_timeout = 50;
+        }
+        let gen_id = server.generation().unwrap();
+
+        // 1) Speculatively resume so the 5 subscriptions fill the ACK window.
+        phone_link.send(CONTROL_SESSION_ID, csm(0x5201, &[0, 6, 0, 0, 0, 16]), now);
+        phone.write_all(&phone_link.take_output()).unwrap();
+        for _ in 0..20 {
+            now += 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            if server.is_authenticated() { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(server.is_authenticated());
+
+        // 2) Fill app_tx_queue completely to MAX_APP_TX_QUEUE (64) with 0x5200 frames,
+        //    then send a complete single-chunk FileTransfer (setup + last data chunk).
+        //    Its Start [9, 1] and Success [9, 5] replies MUST NOT be dropped!
+        for _ in 0..(MAX_APP_TX_QUEUE + 4) {
+            assert!(server.send_control(gen_id, csm(0x5200, &[0, 6, 0, 0, 0, 16]), now));
+        }
+        assert_eq!(server.active.as_ref().unwrap().app_tx_queue.len(), MAX_APP_TX_QUEUE);
+
+        let mut ft_setup = vec![9u8, 0x04];
+        ft_setup.extend_from_slice(&3u64.to_be_bytes());
+        ft_setup.extend_from_slice(&[0, 2]);
+        phone_link.send(FILE_TRANSFER_SESSION_ID, ft_setup, now);
+        phone_link.send(FILE_TRANSFER_SESSION_ID, vec![9u8, 0xC0, 1, 2, 3], now);
+        phone.write_all(&phone_link.take_output()).unwrap();
+
+        let mut file_replies = Vec::new();
+        for _ in 0..120 {
+            now += 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone.read(&mut buf) {
+                if n == 0 { break; }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+            while let Some(ev) = phone_link.poll_event() {
+                if let Event::FileTransfer(bytes) = ev {
+                    file_replies.push(bytes);
+                }
+            }
+            let out = phone_link.take_output();
+            if !out.is_empty() { phone.write_all(&out).unwrap(); }
+            if file_replies.iter().any(|r| r.as_slice() == [9, 1])
+                && file_replies.iter().any(|r| r.as_slice() == [9, 5])
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(file_replies.iter().any(|r| r.as_slice() == [9, 1]), "FileTransfer Start dropped: {file_replies:?}");
+        assert!(file_replies.iter().any(|r| r.as_slice() == [9, 5]), "FileTransfer Success dropped: {file_replies:?}");
+
+        // 3) Now drain window, refill it with 0x5200s, then send 0x5702 + rollback 0xAA00
+        //    in one burst without ACKing: 0x5703 MUST queue in app_tx_queue and be retired
+        //    by rollback, never reaching the phone!
+        for _ in 0..80 {
+            now += 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone.read(&mut buf) {
+                if n == 0 { break; }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+            while phone_link.poll_event().is_some() {}
+            let out = phone_link.take_output();
+            if !out.is_empty() { phone.write_all(&out).unwrap(); }
+            if server.active.as_ref().unwrap().app_tx_queue.is_empty()
+                && !server.active.as_ref().unwrap().engine.has_tx_backpressure()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Fill window (max_outgoing=4 -> 5 packets put engine into backpressure).
+        for _ in 0..6 {
+            assert!(server.send_control(gen_id, csm(0x5200, &[0, 6, 0, 0, 0, 16]), now));
+        }
+        assert!(server.active.as_ref().unwrap().engine.has_tx_backpressure());
+        phone_link.send(CONTROL_SESSION_ID, csm(0x5702, &[]), now);
+        phone_link.send(CONTROL_SESSION_ID, csm(0xAA00, &[]), now);
+        phone.write_all(&phone_link.take_output()).unwrap();
+
+        let mut saw_5703 = false;
+        let mut saw_aa01 = false;
+        for _ in 0..80 {
+            now += 20;
+            server.poll(Some(&listener), now, &cfg, &mut || MockAuth, &worker);
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = phone.read(&mut buf) {
+                if n == 0 { break; }
+                phone_link.feed(&buf[..n], now);
+            }
+            phone_link.advance_time(now);
+            while let Some(ev) = phone_link.poll_event() {
+                if let Event::Control(bytes) = ev {
+                    for f in phone_csm.push(&bytes).unwrap() {
+                        match message_id(&f).unwrap() {
+                            0x5703 => saw_5703 = true,
+                            0xAA01 => saw_aa01 = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let out = phone_link.take_output();
+            if !out.is_empty() { phone.write_all(&out).unwrap(); }
+            if saw_aa01 { break; }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(saw_aa01, "0xAA01 reply must arrive after rollback");
+        assert!(!saw_5703, "post-auth 0x5703 must retire on rollback, never reach phone");
     }
 }
