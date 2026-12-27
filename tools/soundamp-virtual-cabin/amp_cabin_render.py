@@ -18,7 +18,11 @@ from scipy.signal import oaconvolve
 from amp_dsp_chain import AmpChain, IN, SR
 from amp_music_report import fingerprint, load_upstream_scenario, read_audio
 
-DOMAINS = {'most_inputs': IN, 'post_amp_config_outputs': [f'cfg{i:02d}' for i in range(16)]}
+DOMAINS = {
+    'most_inputs': IN,
+    'most_inputs_512': ['L', 'R', 'C', 'LFE', 'Ls', 'Rs', 'TFL', 'TFR'],
+    'post_amp_config_outputs': [f'cfg{i:02d}' for i in range(16)],
+}
 
 
 def _nonempty(value):
@@ -48,6 +52,7 @@ def load_transfer(path):
     if 'global_ir_gain_db' in manifest:
         raise ValueError('global normalization is not supported; supply explicit per-response gain_db')
     irs, sources = {}, {}
+    out_channels = None
     for name in channels:
         record = manifest['responses'][name]
         if not isinstance(record, dict) or not isinstance(record.get('file'), str) or not record['file'].strip():
@@ -58,19 +63,25 @@ def load_transfer(path):
             raise ValueError(f'{name}: response hash mismatch')
         ir, rate = sf.read(file, always_2d=True, dtype='float64')
         gain = record.get('gain_db')
-        if (rate != SR or ir.shape[1] != 2 or len(ir) < 1 or not np.isfinite(ir).all()
+        allowed_ch = (1, 2) if domain == 'most_inputs_512' else (2,)
+        if (rate != SR or ir.shape[1] not in allowed_ch or len(ir) < 1 or not np.isfinite(ir).all()
                 or isinstance(gain, bool) or not isinstance(gain, (int, float))
                 or not np.isfinite(gain) or abs(gain) > 120):
-            raise ValueError(f'{name}: finite nonempty 48k stereo IR and explicit gain_db within +/-120 required')
+            raise ValueError(f'{name}: finite nonempty 48k IR (ch in {allowed_ch}) and explicit gain_db within +/-120 required')
+        if out_channels is None:
+            out_channels = ir.shape[1]
+        elif ir.shape[1] != out_channels:
+            raise ValueError(f'{name}: inconsistent IR channel count ({ir.shape[1]} != {out_channels})')
         irs[name] = ir * 10**(gain/20)
-        sources[name] = dict(path=str(file), sha256=sha, frames=len(ir), gain_db=gain)
+        sources[name] = dict(path=str(file), sha256=sha, frames=len(ir), channels=ir.shape[1], gain_db=gain)
     if not any(np.any(v) for v in irs.values()):
         raise ValueError('all acoustic responses are silent')
-    metadata = dict(domain=domain, channels=list(channels), sample_rate=SR,
+    is_end_to_end = domain in ('most_inputs', 'most_inputs_512')
+    metadata = dict(domain=domain, channels=list(channels), output_channels=out_channels, sample_rate=SR,
                     provenance=provenance, capture=capture, manifest=fingerprint(path),
                     responses=sources, response_hashes_verified=True, responses_validated=True,
                     hardware_verified=False,
-                    stage_order=['upmix_pcm'] + ([] if domain == 'most_inputs' else ['amp_chain']) + ['measured_brir'],
+                    stage_order=['upmix_pcm'] + ([] if is_end_to_end else ['amp_chain']) + ['measured_brir'],
                     boundary='declared provenance only; no live state, physical mapping or measurement accuracy proof; fixed linear acoustic transfer')
     return irs, metadata
 
@@ -80,18 +91,21 @@ def validate_manifest(path):
 
 
 def convolve_outputs(audio, responses):
-    """Coherent sum at each ear, full FIR tails, no normalization/clipping."""
+    """Coherent sum at each output mic/ear, full FIR tails, no normalization/clipping."""
     if np.iscomplexobj(audio) or any(np.iscomplexobj(h) for h in responses):
         raise ValueError('real audio and responses required')
     x = np.asarray(audio, dtype=float)
     if x.ndim != 2 or x.shape[1] != len(responses) or not len(x) or not np.isfinite(x).all():
         raise ValueError('finite nonempty frames x response-count audio required')
     impulse = [np.asarray(h, dtype=float) for h in responses]
-    if any(h.ndim != 2 or h.shape[1] != 2 or not len(h) or not np.isfinite(h).all() for h in impulse):
-        raise ValueError('finite nonempty stereo FIRs required')
-    out = np.zeros((len(x)+max(map(len, impulse))-1, 2))
+    if any(h.ndim != 2 or h.shape[1] not in (1, 2) or not len(h) or not np.isfinite(h).all() for h in impulse):
+        raise ValueError('finite nonempty mono/stereo FIRs required')
+    out_ch = impulse[0].shape[1]
+    if any(h.shape[1] != out_ch for h in impulse):
+        raise ValueError('all FIRs must have identical output channel count')
+    out = np.zeros((len(x)+max(map(len, impulse))-1, out_ch))
     for channel, h in enumerate(impulse):
-        for ear in range(2):
+        for ear in range(out_ch):
             y = oaconvolve(x[:, channel], h[:, ear], mode='full')
             out[:len(y), ear] += y
     if not np.isfinite(out).all():
@@ -102,20 +116,22 @@ def convolve_outputs(audio, responses):
 def render(x6, manifest_path, *, chain=None, electronic_tail_frames=None, stage_inputs=None):
     """Caller explicitly supplies all non-default electronic scenarios.
 
+    Accepts PCM6 for most_inputs / post_amp_config_outputs, or PCM8 for most_inputs_512.
     stage_inputs may contain first_b, second_b, second_b_auxiliary, complex_auxiliary; supplied
     boundary arrays must include the requested padded electronic tail.
     Finite zero padding does not prove that an IIR/adaptive tail has decayed.
     """
     if np.iscomplexobj(x6):
-        raise ValueError('real PCM6 required')
+        raise ValueError('real PCM required')
     x = np.asarray(x6, dtype=float)
-    if x.ndim != 2 or x.shape[1] != 6 or not len(x) or not np.isfinite(x).all():
-        raise ValueError('finite nonempty PCM6 required')
     irs, metadata = load_transfer(manifest_path)
+    expected_in = 8 if metadata['domain'] == 'most_inputs_512' else 6
+    if x.ndim != 2 or x.shape[1] != expected_in or not len(x) or not np.isfinite(x).all():
+        raise ValueError(f'finite nonempty PCM{expected_in} required')
     supplied = {} if stage_inputs is None else dict(stage_inputs)
     if set(supplied) - {'first_b', 'second_b', 'second_b_auxiliary', 'complex_auxiliary'}:
         raise ValueError('unknown stage input')
-    if metadata['domain'] == 'most_inputs':
+    if metadata['domain'] in ('most_inputs', 'most_inputs_512'):
         if chain is not None or electronic_tail_frames is not None or supplied:
             raise ValueError('MOST end-to-end IR already includes DSP: no AmpChain or electronic tail allowed')
         electrical = x

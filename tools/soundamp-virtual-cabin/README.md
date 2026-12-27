@@ -1,6 +1,17 @@
 # SoundAmp Virtual Cabin
 
-Current relevant Python validation: **704 tests (121 extraction +583 model/cabin)**.
+Current relevant Python validation: **715 tests (121 extraction + 583 model/cabin + 11 pure-NumPy 5.1.2 / measured-cabin / LF physics / 3D binaural)**.
+
+## Measured 5.1.2 Cabin, LF Physics & 3D Binaural (pure NumPy + stdlib)
+
+- [`amp_512_model.py`](amp_512_model.py) — pure-NumPy J525 `stock_51` and Cave-2 `patched_512` electronic model (crosstalk-free matrix, stock hardware LFE crossover, `+1719` sample ch6/ch7 delay, Bank-2 Height presets `Off / 0 / +3 / +6 dB`).
+- [`cabin_measured.py`](cabin_measured.py) — extracts hash-verified 48 kHz 8-channel IR manifests (`domain: "most_inputs_512"`) from raw `cabin-lab` takes with automatic mid-take clock-slip detection (same-take voice superposition check), validates linear cabin predictions against paired `.cpab` + mic music recordings (`validate-music`), decomposes measured acoustics against `J525ElectronicModel` (`decompose`), and audits 8ch renders at real seats (`audit`).
+- [`cabin_lf_physics.py`](cabin_lf_physics.py) — Layer 2 LF transducer/enclosure model (Thiele–Small sealed & bass-reflex SPL/phase/GD/impedance/`Xpeak`/port velocity), lumped cabin pressure gain + leak, 3D cavity modes (20–200 Hz), and measured LFE-vs-front phase-summation sweep.
+- [`cabin_3d_binaural.py`](cabin_3d_binaural.py) — Layer 3 3D geometric cabin (19 B9 S5 Sportback drivers, circular-piston directivity, 1st-order windshield/glass/roof reflections, Brown–Duda spherical-head ITD/ILD + pinna elevation notch) and hybrid calibrated stereo BRIR builder (`build-hybrid`, `audition`, `ILD`/`IACC`/envelopment metrics).
+- [`amp_cabin_render.py`](amp_cabin_render.py) now also accepts `domain: "most_inputs_512"` (8ch PCM, mono or stereo measured/hybrid IRs) alongside the existing 6ch/16ch domains.
+- Regression tests: `python3 -m unittest tools/soundamp-virtual-cabin/test_cabin_measured.py tools/soundamp-virtual-cabin/test_cabin_physics_and_binaural.py -v`.
+
+---
 
 Newest [static full-path extensions and limits](<../../docs/audio/archive/UPMIX_CALIBRATION_AND_TUNING.md>):
 opt-in source-derived log/pow + internal FFT table, full target publication and
