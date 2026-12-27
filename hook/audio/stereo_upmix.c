@@ -68,7 +68,7 @@ static const struct spa_upmix_biquad_coefficients kLfeLow = {   /* Butterworth, 
     -1.98796733592390140e+00f,
     9.88039296780469978e-01f
 };
-#define SPA_UPMIX_LFE_LOOKAHEAD 350u   /* frames; the LR4's delay in its passband */
+#define SPA_UPMIX_LFE_LOOKAHEAD 250u   /* frames (5.21 ms); balances sub-bus & 55-80 Hz door-woofer phase */
 static const float kDoorReliefCut = 0.25f;
 static const float kLfeKickAccent = 0.40f;   /* +3.3 dB over the 0.96 rest gain */
 /* Rear dynamics and the kick accent at the NORMAL level, as a share of scene_dynamics
