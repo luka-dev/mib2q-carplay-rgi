@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Analyze a live MHI2Q CarPlay network profile captured by scripts/net_profile_hu.sh
-and diagnose the exact throughput / pixelation bottleneck layer.
+and report independent network, main-screen and cluster timing observations.
+Optional altscreen_render.txt contains a matching slice of altscreen_render.log.
+The 80 ms gap flag is a triage hint, not a diagnosis or a frame-loss count.
 
 Usage:
   python3 tools/analyze_net_profile.py <profile_dir>
@@ -53,56 +55,42 @@ def parse_netstat_s(text: str) -> dict[str, int]:
 
 
 def parse_uap0_samples(text: str) -> list[dict[str, int]]:
-    """Parse 1 Hz `netstat -I uap0 -b` rows (QNX/BSD format)."""
+    """Use a single link row per sample, ignoring IP aliases."""
     rows = []
+    stamp = None
     for line in text.splitlines():
+        if line.startswith("=== SAMPLE"):
+            match = re.match(r"=== SAMPLE \d+ (\d{1,20}) ===", line)
+            stamp = int(match.group(1)) if match else None
+            continue
         parts = line.split()
-        if len(parts) >= 10 and parts[0].startswith("uap0") and parts[2].startswith("<Link"):
-            # Name Mtu Network Address Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll
-            try:
-                rows.append({
-                    "ipkts": int(parts[4]),
-                    "ierrs": int(parts[5]),
-                    "ibytes": int(parts[6]),
-                    "opkts": int(parts[7]),
-                    "oerrs": int(parts[8]),
-                    "obytes": int(parts[9]),
-                })
-            except ValueError:
-                pass
-        elif len(parts) == 6 and parts[0].startswith("uap0") and parts[2].startswith("<Link"):
-            # QNX netstat -I uap0 -b: Name Mtu Network Address Ibytes Obytes
-            try:
-                rows.append({
-                    "ipkts": 0,
-                    "ierrs": 0,
-                    "ibytes": int(parts[4]),
-                    "opkts": 0,
-                    "oerrs": 0,
-                    "obytes": int(parts[5]),
-                })
-            except ValueError:
-                pass
-        elif len(parts) >= 9 and parts[0].startswith("uap0") and parts[4].isdigit():
-            # Variant without Address column
-            try:
-                rows.append({
-                    "ipkts": int(parts[3]),
-                    "ierrs": int(parts[4]),
-                    "ibytes": int(parts[5]),
-                    "opkts": int(parts[6]),
-                    "oerrs": int(parts[7]),
-                    "obytes": int(parts[8]),
-                })
-            except ValueError:
-                pass
+        if len(parts) < 6 or not parts[0].startswith("uap0") or not parts[2].startswith("<Link"):
+            continue
+        try:
+            if len(parts) >= 10:
+                counts = [int(x) for x in parts[4:10]]
+            elif len(parts) == 9:
+                counts = [int(x) for x in parts[3:9]]
+            elif len(parts) == 6:
+                counts = [0, 0, int(parts[4]), 0, 0, int(parts[5])]
+            else:
+                continue
+        except ValueError:
+            continue
+        row = dict(zip(("ipkts", "ierrs", "ibytes", "opkts", "oerrs", "obytes"), counts))
+        if stamp is not None:
+            row["time"] = stamp
+            stamp = None
+        rows.append(row)
     return rows
 
 
 def parse_ping(text: str) -> dict[str, float]:
-    rtts = [float(m.group(1)) for m in re.finditer(r"time[=<]\s*([0-9.]+)\s*ms", text)]
-    loss_m = re.search(r"([0-9.]+)%\s+packet loss", text)
+    rtts = [float(m.group(1)) for m in re.finditer(r"\btime[=<]\s*(\d{1,12}(?:\.\d{1,12})?)\s*ms\b", text)]
+    loss_m = re.search(r"(?<![.\d-])(\d{1,3}(?:\.\d{1,8})?)%\s*packet loss", text)
     loss = float(loss_m.group(1)) if loss_m else -1.0
+    if loss > 100:
+        loss = -1.0
     if not rtts:
         return {"count": 0.0, "loss_pct": loss}
     rtts_sorted = sorted(rtts)
@@ -120,12 +108,13 @@ def parse_ping(text: str) -> dict[str, float]:
 def parse_110_stats(text: str) -> list[dict[str, float]]:
     rows = []
     pat = re.compile(
-        r"110 stats:\s*fps=([0-9.]+)\s+kbps=(\d+)\s+frames=(\d+)\s+bytes=(\d+)\s+"
+        r"110 stats:\s*fps=(\d+(?:\.\d+)?)\s+kbps=(\d+)\s+frames=(\d+)\s+bytes=(\d+)\s+"
         r"read_avg_us=(\d+)\s+read_max_us=(\d+)\s+aead_avg_us=(\d+)\s+aead_max_us=(\d+)\s+gap_max_ms=(\d+)"
     )
     for m in pat.finditer(text):
         rows.append({
             "fps": float(m.group(1)),
+            "frames": float(m.group(3)),
             "kbps": float(m.group(2)),
             "read_avg_us": float(m.group(5)),
             "read_max_us": float(m.group(6)),
@@ -168,6 +157,108 @@ def parse_wifi_info(text: str) -> dict[str, str]:
     return info
 
 
+def report_displays(media: str, renderer: str, lines: list[str], findings: list[str]) -> None:
+    """Keep raw windows separate. Hook and renderer intervals need not coincide."""
+    main = cluster = 0
+    session = 0
+    active_gen = None
+    lines.append("Display windows (line numbers per log; no cross-clock correlation):")
+    lines.append("  session is the local 111 begin marker number, not a phone identifier.")
+    for number, line in enumerate(media.splitlines(), 1):
+        where = f"media:{number}"
+        if "110 stats:" in line:
+            rows = parse_110_stats(line)
+            if not rows or rows[0]["frames"] == 0:
+                findings.append(f"INSUFFICIENT: {where} incomplete 110 stats")
+                continue
+            main += 1
+            r = rows[0]
+            lines.append(f"  {where} Screen 110 fps={r['fps']:.1f} kbps={r['kbps']:.0f} "
+                         f"read_max_us={r['read_max_us']:.0f} aead_avg_us={r['aead_avg_us']:.0f} "
+                         f"aead_max_us={r['aead_max_us']:.0f} gap_max_ms={r['gap_max_ms']:.0f}")
+            if r["aead_avg_us"] > 3000:
+                findings.append(f"CPU_AEAD: {where} screen 110 average processing over 3 ms")
+            if r["gap_max_ms"] > 80:
+                findings.append(f"GAP_110: {where} long arrival interval; sender, transport or local wait")
+            continue
+
+        if "111 pace begin" in line:
+            session += 1
+            begin = re.search(r"111 pace begin gen=(\d+)\b", line)
+            active_gen = begin.group(1) if begin else None
+            continue
+        match = re.search(r"\b(111 pace|111 sender|forward pace) gen=(\d+)\b(.*)", line)
+        if not match:
+            continue
+        kind, gen, data = match.groups()
+        label = f"{where} 111 session={session if active_gen == gen else 'unknown'} gen={gen}"
+        # Only pass known numeric fields to the report. Never echo log payloads.
+        values = dict(re.findall(r"\b(\w+)=(\d{1,20}(?:[./]\d{1,20})?)(?=\s|$)", data))
+        counts = {k: int(v) for k, v in values.items() if v.isdigit()}
+        if kind == "111 sender":
+            names = ("after_au", "submitSurfaceFPS", "encoderCurrentFPS", "beforeEncoderFPS",
+                     "sinkOverflowDropFPS", "encoderDropFPS", "encoderQueueDropFPS", "idleEncoderFPS")
+            lines.append(f"  {label} sender " + " ".join(f"{k}={values[k]}" for k in names if k in values))
+        elif kind == "forward pace":
+            fields = ("attempted", "sent", "queue_p95_us", "work_p95_us")
+            if not all(k in counts for k in fields) or not 0 <= counts["sent"] <= counts["attempted"] or not counts["attempted"]:
+                findings.append(f"INSUFFICIENT: {label} incomplete forward window")
+                continue
+            lines.append(f"  {label} forward " + " ".join(f"{k}={counts[k]}" for k in fields))
+            if counts["queue_p95_us"] > 66666:
+                findings.append(f"QUEUE_111: {where} local forwarding queue p95 estimate over 66.7 ms")
+            if counts["sent"] < counts["attempted"]:
+                findings.append(f"FORWARD_111: {where} some forwarding attempts were unsuccessful")
+        else:
+            n, fwd = counts.get("n", 0), counts.get("fwd", -1)
+            if not n or not 0 <= fwd <= n:
+                findings.append(f"INSUFFICIENT: {label} invalid frame counts")
+                continue
+            cluster += 1
+            label += f" n={n} fwd={fwd}"
+            if not fwd:
+                findings.append(f"NO_FORWARD: {label}; check scene visibility, IDR and readiness")
+            pairs = {k: tuple(map(int, v.split("/"))) for k, v in values.items() if "/" in v}
+            pts = values["pts_us"] if counts.get("pts_n") and "pts_us" in pairs else "unknown"
+            lines.append(f"  {label} mean/max us: arrival={values.get('arrival_us', '?')} "
+                         f"read={values.get('read_us', '?')} work={values.get('work_us', '?')} "
+                         f"pts={pts} pts_n={counts.get('pts_n', '?')}")
+            if not counts.get("samples") or not all(k in pairs for k in ("arrival_us", "work_us", "read_us")):
+                findings.append(f"INSUFFICIENT: {where} partial 111 timing window")
+                continue
+            if pairs["arrival_us"][1] > 80000:
+                findings.append(f"GAP_111: {where} long arrival interval; idle maps can update rarely")
+            if pairs["work_us"][1] > 66666:
+                findings.append(f"WORK_111: {where} long local receiver work")
+            if pts != "unknown" and pairs["pts_us"][1] > 80000:
+                findings.append(f"PTS_111: {where} long sender interval; check idle vs moving scene")
+
+    has_timing = False
+    # Each timing record is a separate histogram, not a count of lost frames.
+    for number, line in enumerate(renderer.splitlines(), 1):
+        m = re.search(r"altscreen_render(\[[a-z ]+\])? timing (\w+) n=(\d+) mean_us=\d+ "
+                      r"p50_us=\d+ p95_us=(\d+) p99_us=\d+ max_us=(\d+) over33=\d+ over66=(\d+)", line)
+        if not m:
+            continue
+        domain, stage, n, p95, peak, slow = m.groups()
+        label = f"renderer:{number} 111 {domain or ''} {stage}"
+        lines.append(f"  {label} n={n} p95_us={p95} max_us={peak} over66={slow}")
+        has_timing |= n != "0"
+        if n == "0":
+            findings.append(f"INSUFFICIENT: {label} no samples")
+        elif slow != "0":
+            if stage in ("socket_arrivals", "sender_gaps"):
+                findings.append(f"GAP_111: {label} interval over 66.7 ms; check frame cap and idle time")
+            else:
+                findings.append(f"STAGE_111: {label} durations over 66.7 ms (not frame losses)")
+    if not main and not cluster:
+        findings.append("INSUFFICIENT: no usable 110 or 111 receiver windows")
+    if not main or not cluster:
+        lines.append(f"  Missing receiver windows for {('110' if not main else '')} {('111' if not cluster else '')}".rstrip())
+    if not has_timing:
+        lines.append("  Renderer timing unavailable; display latency unknown.")
+
+
 def analyze_dir(profile_dir: Path) -> tuple[str, list[str]]:
     def read(name: str) -> str:
         p = profile_dir / name
@@ -178,8 +269,9 @@ def analyze_dir(profile_dir: Path) -> tuple[str, list[str]]:
     ns0 = parse_netstat_s(read("netstat_before.txt"))
     ns1 = parse_netstat_s(read("netstat_after.txt"))
     uap = parse_uap0_samples(read("uap0_samples.txt"))
-    ping = parse_ping(read("ping_iphone.txt"))
-    s110 = parse_110_stats(read("media_logs.txt"))
+    ping_log = read("ping_iphone.txt")
+    ping = parse_ping(ping_log)
+    media = read("media_logs.txt")
     wifi = parse_wifi_info(read("wifi_after.txt") or read("wifi_before.txt"))
 
     lines = [f"=== MHI2Q CarPlay Network Profile: {profile_dir.name} ==="]
@@ -189,84 +281,75 @@ def analyze_dir(profile_dir: Path) -> tuple[str, list[str]]:
     if wifi:
         lines.append("Wi-Fi uap0 : " + ", ".join(f"{k}={v}" for k, v in sorted(wifi.items())))
         if "DISABLED" in wifi.get("wmm_vi_ampdu", ""):
-            verdicts.append("WIFI_WMM: TID 4/5 (Video) A-MPDU is DISABLED — apply Wave 1 wifi_ie WMM tune")
+            verdicts.append("WIFI_WMM: TID 4/5 (Video) A-MPDU is DISABLED")
         if wifi.get("rxwinsize") and int(wifi["rxwinsize"]) <= 16:
-            verdicts.append(f"WIFI_BA: rxwinsize={wifi['rxwinsize']} <= 16 — raise addbapara to 32")
+            verdicts.append(f"WIFI_BA: rxwinsize={wifi['rxwinsize']} <= 16")
 
     # 2. PF ALTQ queue deltas
-    pf_drops_total = 0
     if pf1:
         lines.append("PF ALTQ deltas (pkts / dropped):")
         for q in sorted(pf1):
             p1, b1, d1, _ = pf1[q]
-            p0, b0, d0, _ = pf0.get(q, (0, 0, 0, 0))
+            if q not in pf0 or any(a < b for a, b in zip(pf1[q], pf0[q])):
+                lines.append(f"  {q}: baseline missing or counters reset")
+                continue
+            p0, b0, d0, _ = pf0[q]
             dp, db, dd = p1 - p0, b1 - b0, d1 - d0
             if dp > 0 or dd > 0:
                 lines.append(f"  {q:12s}: +{dp:6d} pkts ({db/1024.0:8.1f} KB), dropped=+{dd}")
-            pf_drops_total += max(0, dd)
             if dd > 0 and q in ("video_out", "video_ack", "med_out", "med_ack", "control_out", "audio_out", "default_out"):
                 verdicts.append(f"PF_DROP: queue {q} dropped +{dd} packets during capture")
 
     # 3. uap0 interface throughput & errors
     if len(uap) >= 2:
-        rx_mbps = [max(0, uap[i]["ibytes"] - uap[i - 1]["ibytes"]) * 8.0 / 1e6 for i in range(1, len(uap))]
-        tx_mbps = [max(0, uap[i]["obytes"] - uap[i - 1]["obytes"]) * 8.0 / 1e6 for i in range(1, len(uap))]
+        pairs = list(zip(uap, uap[1:]))
+        totals = ("ibytes", "obytes", "ierrs", "oerrs")
+        reset = any(b[k] < a[k] for a, b in pairs for k in totals)
+        if reset or any("time" not in row for row in uap) or any(b["time"] <= a["time"] for a, b in pairs):
+            lines.append("uap0 L2    : rate unknown (timestamps missing or counters reset)")
+        else:
+            elapsed = uap[-1]["time"] - uap[0]["time"]
+            rx_mbps = (uap[-1]["ibytes"] - uap[0]["ibytes"]) * 8e-6 / elapsed
+            tx_mbps = (uap[-1]["obytes"] - uap[0]["obytes"]) * 8e-6 / elapsed
+            lines.append(f"uap0 L2    : RX avg={rx_mbps:.2f} Mbps, TX avg={tx_mbps:.2f} Mbps over {elapsed}s")
         dierr = uap[-1]["ierrs"] - uap[0]["ierrs"]
         doerr = uap[-1]["oerrs"] - uap[0]["oerrs"]
-        lines.append(
-            f"uap0 L2    : RX avg={statistics.mean(rx_mbps):.2f} Mbps (max={max(rx_mbps):.2f}), "
-            f"TX avg={statistics.mean(tx_mbps):.2f} Mbps, Ierrs=+{dierr}, Oerrs=+{doerr}"
-        )
-        if dierr > 0 or doerr > 0:
+        if not reset and (dierr > 0 or doerr > 0):
             verdicts.append(f"WIFI_ERR: uap0 interface errors Ierrs=+{dierr} Oerrs=+{doerr}")
 
     # 4. TCP/UDP stack deltas
     if ns1:
-        retrans = max(0, ns1.get("tcp_retrans_pkts", 0) - ns0.get("tcp_retrans_pkts", 0))
-        ooo = max(0, ns1.get("tcp_ooo_pkts", 0) - ns0.get("tcp_ooo_pkts", 0))
-        dupack = max(0, ns1.get("tcp_dup_acks", 0) - ns0.get("tcp_dup_acks", 0))
-        udp_drop = max(0, ns1.get("udp_full_sock", 0) - ns0.get("udp_full_sock", 0))
-        lines.append(f"TCP/UDP    : retrans=+{retrans} ooo=+{ooo} dup_acks=+{dupack} udp_buf_drops=+{udp_drop}")
-        if ooo > 50 or dupack > 50 or retrans > 20:
-            verdicts.append(f"TCP_LOSS: elevated TCP recovery (retrans=+{retrans}, ooo=+{ooo}, dup_acks=+{dupack})")
-        if udp_drop > 0:
-            verdicts.append(f"UDP_DROP: socket buffer overflow drops=+{udp_drop} (check SO_RCVBUF)")
+        deltas = {k: ns1[k] - ns0[k] for k in ns1.keys() & ns0.keys() if ns1[k] >= ns0[k]}
+        lines.append("TCP/UDP deltas: " + (", ".join(f"{k}=+{deltas[k]}" for k in sorted(deltas)) or "unknown"))
+        for key, threshold in (("tcp_retrans_pkts", 20), ("tcp_ooo_pkts", 50), ("tcp_dup_acks", 50)):
+            if deltas.get(key, 0) > threshold:
+                verdicts.append(f"TCP_LOSS: elevated TCP recovery ({key}=+{deltas[key]})")
+        if deltas.get("udp_full_sock", 0):
+            verdicts.append(f"UDP_DROP: socket buffer overflow drops=+{deltas['udp_full_sock']}")
 
     # 5. Ping RTT & loss to iPhone
+    loss = f"{ping['loss_pct']:.1f}%" if ping["loss_pct"] >= 0 else "unknown"
     if ping.get("count", 0) > 0:
         lines.append(
-            f"Ping iPhone: n={int(ping['count'])} loss={ping['loss_pct']:.1f}% "
+            f"Ping iPhone: n={int(ping['count'])} loss={loss} "
             f"min={ping['min_ms']:.1f}ms p50={ping['p50_ms']:.1f}ms p95={ping['p95_ms']:.1f}ms max={ping['max_ms']:.1f}ms"
         )
         if ping["loss_pct"] > 1.0 or ping["p95_ms"] > 45.0:
             verdicts.append(
-                f"RF_JITTER: iPhone RTT p95={ping['p95_ms']:.1f}ms max={ping['max_ms']:.1f}ms loss={ping['loss_pct']:.1f}% (2.4 GHz congestion / BT coex / iPhone PS)"
+                f"PING: iPhone RTT p95={ping['p95_ms']:.1f}ms max={ping['max_ms']:.1f}ms loss={loss}"
             )
 
-    # 6. Main screen 110 telemetry
-    if s110:
-        fps_avg = statistics.mean(r["fps"] for r in s110)
-        kbps_avg = statistics.mean(r["kbps"] for r in s110)
-        kbps_min = min(r["kbps"] for r in s110)
-        r_max = max(r["read_max_us"] for r in s110)
-        a_avg = statistics.mean(r["aead_avg_us"] for r in s110)
-        a_max = max(r["aead_max_us"] for r in s110)
-        gap_max = max(r["gap_max_ms"] for r in s110)
-        lines.append(
-            f"Screen 110 : windows={len(s110)} fps_avg={fps_avg:.1f} kbps_avg={kbps_avg:.0f} (min={kbps_min:.0f}) "
-            f"read_max={r_max/1000.0:.1f}ms aead_avg={a_avg:.0f}us (max={a_max:.0f}us) gap_max={gap_max:.0f}ms"
-        )
-        if a_avg > 3000.0:
-            verdicts.append(f"CPU_AEAD: screen 110 ChaCha20 avg={a_avg:.0f}us (>3ms/frame)")
-        if gap_max > 80.0 and a_max < 3000.0:
-            verdicts.append(
-                f"NET_STALL: screen 110 frame gap_max={gap_max:.0f}ms while AEAD max={a_max:.0f}us -> pure network/socket stall"
-            )
+    elif ping["loss_pct"] >= 0:
+        verdicts.append(f"PING: no timed replies, reported packet loss {ping['loss_pct']:.1f}%")
 
+    elif ping_log.strip():
+        verdicts.append("INSUFFICIENT: no usable ping measurements")
+
+    report_displays(media, read("altscreen_render.txt"), lines, verdicts)
     if not verdicts:
-        verdicts.append("HEALTHY: no PF drops, low RTT/loss, and smooth 110 delivery")
+        verdicts.append("NO_FLAGS: no thresholds exceeded in available windows; missing stages unknown")
 
-    lines.append("BOTTLENECK VERDICT:")
+    lines.append("OBSERVATIONS:")
     for v in verdicts:
         lines.append(f"  - {v}")
     return "\n".join(lines), verdicts
@@ -300,9 +383,9 @@ def self_test() -> None:
         )
         report, verdicts = analyze_dir(d)
         joined = "\n".join(verdicts)
-        for tag in ("WIFI_WMM", "WIFI_BA", "PF_DROP", "WIFI_ERR", "TCP_LOSS", "RF_JITTER", "NET_STALL"):
+        for tag in ("WIFI_WMM", "WIFI_BA", "PF_DROP", "WIFI_ERR", "TCP_LOSS", "PING:", "GAP_110"):
             assert tag in joined, f"missing {tag} in:\n{report}"
-    print("analyze_net_profile self-test: PASS (detected all 7 bottleneck signatures)")
+    print("analyze_net_profile self-test: PASS (detected all 7 sample observations)")
 
 
 def main() -> None:
