@@ -149,10 +149,10 @@ void test_media_register_event_fd(int fd)
     __atomic_store_n(&event_active_count, 1u, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&event_lock);
 }
-void test_media_arm_stalled_event(int fd, void *session, uint64_t age_ms)
+void test_media_arm_stalled_event(int fd, void *session, uint64_t age_ms, uint64_t write_ms)
 {
     uint64_t now = media_now_ms();
-    assert(now > age_ms);
+    assert(now > age_ms && age_ms >= write_ms);
     pthread_mutex_lock(&event_lock);
     memset(&events[0], 0, sizeof(events[0]));
     events[0].used = 1;
@@ -164,11 +164,21 @@ void test_media_arm_stalled_event(int fd, void *session, uint64_t age_ms)
     events[0].write_done = 1;
     events[0].seq = 5u;
     events[0].req_start_ms = now - age_ms;
-    events[0].write_done_ms = now - age_ms;
+    events[0].write_done_ms = now - age_ms + write_ms;
     snprintf(events[0].kind, sizeof(events[0].kind), "cmd:iAPSendMessage");
     __atomic_store_n(&event_fds[0], fd, __ATOMIC_RELEASE);
     __atomic_store_n(&event_active_count, 1u, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&event_lock);
+}
+void test_media_screen_socket(void *session, int fd)
+{
+    static struct screen_reader reader;
+    pthread_mutex_lock(&screen_readers_lock);
+    assert(!session || !readers[0]);
+    reader.session = session;
+    reader.sock_fd = fd;
+    readers[0] = session ? &reader : NULL;
+    pthread_mutex_unlock(&screen_readers_lock);
 }
 void test_media_clear_event_fd(void)
 {
@@ -182,6 +192,56 @@ void test_media_event_lock(int acquire)
 {
     if (acquire) pthread_mutex_lock(&event_lock);
     else pthread_mutex_unlock(&event_lock);
+}
+void test_media_write_result(int rc);
+static void check_events_write_deadline(void)
+{
+    int pair[2], result = -1;
+    struct cp_events_stall_info stall;
+    void *session = (void *)(uintptr_t)0xA001u;
+    char req[] = "POST /command HTTP/1.1\r\nContent-Length: 0\r\n\r\n";
+    struct iovec iov = { .iov_base = req, .iov_len = sizeof(req) - 1u };
+    struct iovec *vecs = &iov;
+    int count = 1;
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    test_media_register_event_fd(pair[0]);
+    struct event_slot *ev = &events[0];
+    ev->session = session;
+    test_media_write_result(EWOULDBLOCK);
+    assert(cp_media_event_write(pair[0], &vecs, &count, &result) && result == EWOULDBLOCK);
+    assert(ev->in_flight && !ev->write_done && ev->tx_eagain == 1u);
+    /* Simulate 9.9s of backpressure before the retry succeeds. */
+    uint64_t started = ev->req_start_ms - (CP_EVENTS_RECOVERY_MS - 100u);
+    ev->req_start_ms = started;
+    test_media_write_result(0);
+    assert(cp_media_event_write(pair[0], &vecs, &count, &result) && result == 0);
+    assert(ev->write_done && ev->req_start_ms == started && ev->write_done_ms > started);
+    uint64_t sent = ev->write_done_ms;
+    assert(!cp_media_events_take_recovery(session, sent - 1u, &stall));
+    assert(!cp_media_events_take_recovery(session, started + CP_EVENTS_RECOVERY_MS, &stall));
+    assert(!cp_media_events_take_recovery(session, sent + CP_EVENTS_RECOVERY_MS - 1u, &stall));
+    assert(!ev->shut_down && !ev->recovery_fired);
+    assert(cp_media_events_take_recovery(session, sent + CP_EVENTS_RECOVERY_MS, &stall));
+    assert(stall.write_done && stall.tx_eagain == 1u);
+    assert(stall.write_ms == sent - started);
+    assert(stall.age_ms == sent - started + CP_EVENTS_RECOVERY_MS);
+    char byte;
+    assert(recv(pair[1], &byte, 1, MSG_DONTWAIT) == 0);
+    test_media_clear_event_fd();
+    assert(!close(pair[0]) && !close(pair[1]));
+    /* A request that never flushes still expires from its first attempt. */
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    test_media_register_event_fd(pair[0]);
+    ev->session = session;
+    test_media_write_result(EWOULDBLOCK);
+    assert(cp_media_event_write(pair[0], &vecs, &count, &result) && result == EWOULDBLOCK);
+    assert(!cp_media_events_take_recovery(session, ev->req_start_ms + CP_EVENTS_RECOVERY_MS - 1u, &stall));
+    assert(cp_media_events_take_recovery(session, ev->req_start_ms + CP_EVENTS_RECOVERY_MS, &stall));
+    assert(!stall.write_done && stall.age_ms == CP_EVENTS_RECOVERY_MS);
+    test_media_write_result(0);
+    test_media_clear_event_fd();
+    assert(!close(pair[0]) && !close(pair[1]));
+    puts("wireless events: a delayed write leaves a full reply window PASS");
 }
 static void check_events_diagnostics(void)
 {
@@ -285,6 +345,7 @@ static void check_events_diagnostics(void)
     events[0].shut_down = 0;
     events[0].in_flight = 0;
     events[0].req_start_ms = now;
+    events[0].write_done_ms = now;
     events[0].tx_eagain = 2u;
     events[0].rx_eagain = 11u;
     events[0].completed = 1700u;
@@ -376,6 +437,7 @@ static void check_events_diagnostics(void)
 
 int run_media_contract_tests(void) {
     check_events_diagnostics();
+    check_events_write_deadline();
     check_screen_audio_contention();
     pthread_once(&cf_once,once_done);
     cf.string=str;cf.release=release;cf.type=type;cf.dict_type=dict_type;

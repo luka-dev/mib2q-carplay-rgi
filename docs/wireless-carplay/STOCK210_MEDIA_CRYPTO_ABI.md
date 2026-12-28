@@ -140,6 +140,25 @@ Events copy their own keys and outlive control/session sidecars when necessary: 
 interposition removes the transport only when its actual fd is relinquished. Matching event I/O
 and close share a mutex. There is no global read/write replacement.
 
+### Wireless Events watchdog
+
+After RECORD the receiver checks peer health first. Ten seconds of peer silence still trigger
+shutdown independently of Events. While the peer is active, an Events write gets 10 seconds
+from its first attempt. A successful write starts a separate 10-second reply deadline. If the
+write takes 9.9 seconds and the reply never arrives, the next poll at or after 19.9 seconds
+can trigger recovery. Retrying after `EAGAIN` does not restart either timer. Queued reply
+bytes still defer recovery.
+
+The `events stall` and `wireless events stall deadline expired` warnings show total `age_ms`.
+When `write_done=1`, subtract `write_ms` to get the reply wait. An expired deadline shuts down
+control, Events and the main screen socket. Look for `shut down wireless screen 110 socket`
+to check whether the receiver also stopped the registered video reader.
+
+Run `python3 -B tests/test_wireless_hook_contract.py WirelessHookContract.test_callbacks`
+on the host. The fixture uses local sockets, simulated timestamps and a stubbed phone response.
+It exercises a 9.9-second write followed by a 200 ms reply wait, a stalled write, a missing
+reply and a silent peer. It does not exercise calls, video decoding or the physical display.
+
 <a id="offline-fixture"></a>
 
 ## 📋 Offline fixture

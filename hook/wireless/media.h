@@ -21,6 +21,7 @@ int cp_media_prepare(void *owner, void *session, void *request, cp_pair_connecti
 void cp_media_setup_response(hook_setup_ctx_t *setup);
 void cp_media_teardown_request(void *session,void *request,int reason);
 void cp_media_teardown(void *session, void *request, int reason);
+/* Per phase: writing the request, then waiting for its response. */
 #define CP_EVENTS_RECOVERY_MS UINT64_C(10000)
 struct cp_events_stall_info {
     int fd;
@@ -30,6 +31,7 @@ struct cp_events_stall_info {
     uint32_t rx_eagain;
     uint32_t completed;
     uint64_t age_ms;
+    uint64_t write_ms;
     char kind[40];
 };
 int cp_media_shutdown_screen(void *session);

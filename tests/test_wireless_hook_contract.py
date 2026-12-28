@@ -56,7 +56,7 @@ class WirelessHookContract(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="wireless-contract-") as directory:
             binary = Path(directory) / "contract"
             compiler = os.environ.get("CC", "clang" if platform.system() != "Darwin" else "cc")
-            flags = ["-Wl,-dead_strip"] if platform.system() == "Darwin" else [
+            flags = ["-D_DARWIN_C_SOURCE", "-Wl,-dead_strip"] if platform.system() == "Darwin" else [
                 "-fuse-ld=lld", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
                 "-fsanitize-address-globals-dead-stripping", "-ldl"]
             command = [compiler, "-O1", "-g", "-pthread",
