@@ -1,0 +1,38 @@
+# Python packages used by the tests and tools in this repository.
+# Needs Python 3.12 or newer. Install in a virtual environment:
+#   python3 -m venv .venv
+#   .venv/bin/pip install -r requirements.txt
+#
+# PyTorch, torchaudio and demucs are not listed. Only the upmix training
+# scripts in tools/stereo-upmix-render use them, and their versions depend
+# on the CUDA setup of the training PC.
+
+# Firmware analysis and ARM emulation
+capstone==5.0.9
+pyelftools==0.33
+unicorn==2.1.4
+
+# Audio and amplifier models
+matplotlib==3.11.2
+numpy==2.5.5
+scipy==1.18.1
+soundfile==0.14.0
+sympy==1.14.0
+
+# APAC table generator; sympy 1.14.0 needs mpmath older than 1.4
+mpmath==1.3.0
+
+# Fonts and images
+fonttools==4.69.1
+pillow==13.0.0
+
+# CarPlay lab: MFi fixtures and live viewer
+cryptography==51.0.1
+PyQt6==6.12.2
+
+# Pioneer firmware tools
+gmpy2==2.3.2
+pycryptodome==4.8.0
+
+# Cabin lab browser test
+playwright==1.66.1
