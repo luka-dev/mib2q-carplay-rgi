@@ -136,7 +136,7 @@ static void snapshot_failure(void) {
 static void reused_descriptor(void) {
     int old_pair[2], pair[2];
     uint8_t payload[] = {1, 2, 3};
-    frame_t f = {EVT_RGD_UPDATE, 0, 1, sizeof(payload), payload};
+    frame_t f = {EVT_RGD_UPDATE, 0, 1, sizeof(payload), payload, 0};
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, old_pair) == 0);
     int old_fd = old_pair[0];
     uint32_t old_gen = ++g_client_gen;
@@ -168,12 +168,21 @@ static void reused_descriptor(void) {
 static int race_pair[2];
 static pthread_t race_writer;
 static int race_armed;
+static pthread_mutex_t race_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t race_cv = PTHREAD_COND_INITIALIZER;
+static int race_writer_ready;
 static void *race_writer_main(void *ctx) {
     frame_t f;
     (void)ctx;
     pthread_mutex_lock(&g_lock);
     assert(q_dequeue_nolock(&f));
     pthread_mutex_unlock(&g_lock);
+    /* Must still be excluded by send_sync_snapshot's g_sock_write hold. */
+    assert(pthread_mutex_trylock(&g_sock_write) == EBUSY);
+    pthread_mutex_lock(&race_mu);
+    race_writer_ready = 1;
+    pthread_cond_signal(&race_cv);
+    pthread_mutex_unlock(&race_mu);
     assert(send_frame(race_pair[0], g_client_gen, true, &f) == 0);
     frame_dispose(&f);
     return NULL;
@@ -181,9 +190,12 @@ static void *race_writer_main(void *ctx) {
 static void race_new_value(void) {
     if (!race_armed) return;
     race_armed = 0;
+    race_writer_ready = 0;
     assert(bus_send(EVT_COVERART, BUS_FLAG_STICKY, (const uint8_t *)"new", 3) == HOOK_OK);
     assert(pthread_create(&race_writer, NULL, race_writer_main, NULL) == 0);
-    usleep(50 * 1000); /* without the frame lock the writer wins here */
+    pthread_mutex_lock(&race_mu);
+    while (!race_writer_ready) pthread_cond_wait(&race_cv, &race_mu);
+    pthread_mutex_unlock(&race_mu);
 }
 
 static void clear_cache(uint16_t type) {
@@ -248,7 +260,64 @@ static void queued_before_snapshot(void) {
     bus_set_sticky(EVT_APPLINKS_CATALOG, false);
 }
 
-/* No Java server: the timer and the reconnect backoff must not hold up exit. */
+/* EVT_RGD_UPDATE carries one-shot lane clears (lgN_index=-1) that later frames
+ * omit.  Queued RGD updates before a snapshot must all be delivered so the
+ * lane clear is not lost while the latest update still lands last. */
+static void rgd_lane_clear_preserved(void) {
+    int pair[2];
+    frame_t f;
+    clear_cache(EVT_RGD_UPDATE);
+    assert(bus_send(EVT_RGD_UPDATE, BUS_FLAG_STICKY, (const uint8_t *)"lg0_index:n:-1\n", 15) == HOOK_OK);
+    assert(bus_send(EVT_RGD_UPDATE, BUS_FLAG_STICKY, (const uint8_t *)"dist:n:400\n", 11) == HOOK_OK);
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    reset_send_fault();
+    assert(send_sync_snapshot(pair[0], 0, false) == 0);
+    g_client_fd = pair[0];
+    ++g_client_gen;
+    while (q_dequeue_nolock(&f)) {
+        assert(send_frame(pair[0], g_client_gen, true, &f) == 0);
+        frame_dispose(&f);
+    }
+    assert_wire_frame(pair[1], EVT_SYNC_BEGIN, NULL, 0);
+    assert_wire_frame(pair[1], EVT_RGD_UPDATE, "dist:n:400\n", 11);
+    assert_wire_frame(pair[1], EVT_SYNC_END, NULL, 0);
+    assert_wire_frame(pair[1], EVT_RGD_UPDATE, "lg0_index:n:-1\n", 15);
+    assert_wire_frame(pair[1], EVT_RGD_UPDATE, "dist:n:400\n", 11);
+    release_connection(pair[0], g_client_gen);
+    close(pair[1]);
+    clear_cache(EVT_RGD_UPDATE);
+}
+
+/* Even if g_tx_seq wraps or resets across an init retry, the 64-bit monotonic
+ * pub_seq must never suppress fresh sticky updates after a prior snapshot. */
+static void pub_seq_survives_tx_seq_reset(void) {
+    int pair[2];
+    frame_t f;
+    clear_cache(EVT_COVERART);
+    g_tx_seq = 100;
+    assert(bus_send(EVT_COVERART, BUS_FLAG_STICKY, (const uint8_t *)"v1", 2) == HOOK_OK);
+    drain_queue();
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    reset_send_fault();
+    assert(send_sync_snapshot(pair[0], 0, false) == 0);
+    g_client_fd = pair[0];
+    ++g_client_gen;
+    g_tx_seq = 1; /* simulate wrap/reset */
+    assert(bus_send(EVT_COVERART, BUS_FLAG_STICKY, (const uint8_t *)"v2", 2) == HOOK_OK);
+    assert(q_dequeue_nolock(&f));
+    assert(send_frame(pair[0], g_client_gen, true, &f) == 0);
+    frame_dispose(&f);
+    assert_wire_frame(pair[1], EVT_SYNC_BEGIN, NULL, 0);
+    assert_wire_frame(pair[1], EVT_COVERART, "v1", 2);
+    assert_wire_frame(pair[1], EVT_SYNC_END, NULL, 0);
+    assert_wire_frame(pair[1], EVT_COVERART, "v2", 2);
+    release_connection(pair[0], g_client_gen);
+    close(pair[1]);
+    clear_cache(EVT_COVERART);
+}
+
+/* No Java server: the timer and the reconnect backoff must not hold up exit,
+ * including when monotonic condvar init failed and wait_or_stop uses slices. */
 static void shutdown_is_prompt(void) {
     uint64_t t0;
     assert(bus_init() == HOOK_OK);
@@ -257,6 +326,19 @@ static void shutdown_is_prompt(void) {
     bus_shutdown();
     assert(alt_timing_now_us() - t0 < 500u * 1000u);
     assert(!g_connector_created && !g_writer_created && !g_timer_created);
+
+    /* Force realtime fallback path: wait_or_stop must still wake promptly. */
+#if !defined(__APPLE__)
+    g_stop_cond.active = &g_stop_cond.fallback;
+    g_stop_cond.ready = 1; /* keep bus_init from replacing fallback */
+    assert(bus_init() == HOOK_OK);
+    usleep(100 * 1000);
+    t0 = alt_timing_now_us();
+    bus_shutdown();
+    assert(alt_timing_now_us() - t0 < 500u * 1000u);
+    assert(!g_connector_created && !g_writer_created && !g_timer_created);
+    g_stop_cond.ready = 0;
+#endif
 }
 
 int main(void) {
@@ -267,6 +349,8 @@ int main(void) {
     reused_descriptor();
     snapshot_never_overtaken();
     queued_before_snapshot();
+    rgd_lane_clear_preserved();
+    pub_seq_survives_tx_seq_reset();
     shutdown_is_prompt();
     frame_dispose(&g_types[EVT_COVERART].last);
     g_types[EVT_COVERART].has_last = false;
