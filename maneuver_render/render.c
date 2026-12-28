@@ -1833,6 +1833,10 @@ void render_set_perspective(int enabled) {
     g_perspective = enabled;
 }
 
+int render_get_perspective(void) {
+    return g_perspective;
+}
+
 int render_is_animating(void) {
     return fabsf(g_persp_t - (float)g_perspective) > 0.001f || g_visible_area.active || g_content_offset.active;
 }

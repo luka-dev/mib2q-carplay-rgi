@@ -370,6 +370,13 @@ public final class NextTurnPreviewTest {
             {"800 feet", Integer.valueOf(NONE), Integer.valueOf(244)},
             {"\u00bd mi", Integer.valueOf(NONE), Integer.valueOf(805)},
             {"1\u00bc mi", Integer.valueOf(NONE), Integer.valueOf(2012)},
+            {"2 \u00bd mi", Integer.valueOf(NONE), Integer.valueOf(4023)},   // space before the fraction
+            {"2 1/2 mi", Integer.valueOf(NONE), Integer.valueOf(4023)},        // ASCII fraction
+            {"1/4 mi", Integer.valueOf(NONE), Integer.valueOf(402)},
+            {"3/4", Integer.valueOf(MI), Integer.valueOf(1207)},
+            {"1/20 mi", Integer.valueOf(NONE), Integer.valueOf(-1)},           // not a quarter
+            {"\u0663\u0660\u0660 m", Integer.valueOf(NONE), Integer.valueOf(300)},   // Arabic-Indic 300
+            {"\u0661\u066b\u0665 km", Integer.valueOf(NONE), Integer.valueOf(1500)}, // 1.5 with the Arabic decimal sign
             {"In 0.2 mi", Integer.valueOf(NONE), Integer.valueOf(322)},
             {"300 \u043c", Integer.valueOf(NONE), Integer.valueOf(300)},              // м
             {"1,5 \u043a\u043c", Integer.valueOf(NONE), Integer.valueOf(1500)},       // км
@@ -441,6 +448,17 @@ public final class NextTurnPreviewTest {
         end.maneuverOrder = new int[] { 0, 1 };
         end.mDistanceStr[1] = "100 m";
         eq("arrival string beats the destination", "400 m", run(end, NextTurnPreview.MODE_ALWAYS).text);
+
+        // Out-of-range lengths from iOS never overflow ahead + gap into a negative distance.
+        RouteGuidance.State huge = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90,
+            300, Integer.MAX_VALUE);
+        eq("a step over 1000 km is not a step", -1, NextTurnPreview.gapM(huge, 1, NextTurnPreview.KIND_ARROW));
+        check(!run(huge, NextTurnPreview.MODE_ALWAYS).visible(), "a step over 1000 km: hidden");
+        huge.mDistance[1] = 500;
+        huge.distManeuverM = Integer.MAX_VALUE;
+        p = run(huge, NextTurnPreview.MODE_ALWAYS);
+        check(!p.visible() || (p.text.length() > 0 && p.text.charAt(0) != '-'),
+            "a huge distance ahead must not wrap negative: " + p.text);
 
         RouteGuidance.State turn = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 300, -1);
         turn.distDestM = 450;

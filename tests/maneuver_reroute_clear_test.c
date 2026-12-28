@@ -131,6 +131,9 @@ void render_set_debug_grid(int on) { (void)on; }
 int render_is_debug_grid(void) { return 0; }
 void render_debug_grid(void) {}
 void render_set_perspective(int on) { (void)on; }
+static int t_perspective = 1;
+int render_get_perspective(void) { return t_perspective; }
+void render_build_view_matrix(float out[16], float aspect, float dolly) { (void)aspect; (void)dolly; memset(out, 0, 16 * sizeof(float)); }
 void render_set_frame_step(float f) { (void)f; }
 float render_frame_step(void) { return 1.0f; }
 void render_get_layout_matrix(float out[16]) {
@@ -197,6 +200,50 @@ void cr_lane_panel_draw(const cr_lane_panel_t *p, cr_rect_t v, double now) { (vo
 void cr_lane_panel_framing(cr_lane_panel_t *p, const cr_scene_t *c, const cr_scene_t *n, float out[3]) {
     (void)p; (void)c; (void)n;
     out[0] = out[1] = out[2] = 0.0f;
+}
+/* Following Turn card (#232): never shown here, so placement stays inert. */
+struct cr_then_chip { int unused; };
+static struct cr_then_chip t_then_chip;
+static int t_overlap_calls;
+cr_then_chip_t *cr_then_chip_create(void) { return &t_then_chip; }
+void cr_then_chip_destroy(cr_then_chip_t *c) { (void)c; }
+void cr_then_chip_clear(cr_then_chip_t *c) { (void)c; }
+int cr_then_chip_update(cr_then_chip_t *c, const cr_then_t *t, double now) { (void)c; (void)t; (void)now; return 0; }
+int cr_then_chip_animating(const cr_then_chip_t *c, double now) { (void)c; (void)now; return 0; }
+void cr_then_chip_draw(const cr_then_chip_t *c, cr_rect_t v, double now) { (void)c; (void)v; (void)now; }
+int cr_then_chip_place(cr_then_chip_t *c, cr_rect_t v, cr_then_blocked_fn f, void *ctx) { (void)c; (void)v; (void)f; (void)ctx; return -1; }
+int cr_scene_route_overlaps(const cr_scene_t *scene, const float m[16], float px, float py, const float rect[4]) {
+    (void)scene; (void)m; (void)px; (void)py;
+    t_overlap_calls++;
+    return rect[0] > 100.0f;             /* right-hand rects are "covered" */
+}
+
+/* Placement cache (#232): the four rects one placement can ask for (full and
+ * icon-only card in each corner) must all stay cached; perspective, framing and
+ * scene builds are part of the key. */
+static int t_then_cache(void) {
+    static const float rects[4][4] = {
+        {200, 4, 320, 30}, {4, 4, 124, 30}, {290, 4, 320, 30}, {4, 4, 34, 30}};
+    int fails = 0, i, loop;
+    memset(g_then_hits, 0, sizeof(g_then_hits));
+    memset(g_then_frame, 0, sizeof(g_then_frame));
+    t_overlap_calls = 0; t_perspective = 1;
+    for (loop = 0; loop < 3; loop++)
+        for (i = 0; i < 4; i++)
+            if (then_route_blocked(&t_scene_a, rects[i]) != (rects[i][0] > 100.0f)) fails++;
+    if (t_overlap_calls != 4) { printf("then cache: %d projections for 3 loops of 4 rects (want 4)\n", t_overlap_calls); fails++; }
+    t_perspective = 0;
+    then_route_blocked(&t_scene_a, rects[0]);
+    if (t_overlap_calls != 5) { printf("then cache: 2D/3D change must re-project\n"); fails++; }
+    g_then_frame[2] = 0.5f;
+    then_route_blocked(&t_scene_a, rects[0]);
+    if (t_overlap_calls != 6) { printf("then cache: framing change must re-project\n"); fails++; }
+    t_scene_info.builds++;
+    then_route_blocked(&t_scene_a, rects[0]);
+    if (t_overlap_calls != 7) { printf("then cache: scene rebuild must re-project\n"); fails++; }
+    t_scene_info.builds--; g_then_frame[2] = 0.0f; t_perspective = 1;
+    memset(g_then_hits, 0, sizeof(g_then_hits));
+    return fails;
 }
 
 /* ------------------------------------------------------------------ */
@@ -472,6 +519,8 @@ int main(void) {
     t_cap_run("captured-omitted-distance-cold/first-ever", "M", 0);
     t_failures += t_cap_failures;
     runs += 6;
+    t_failures += t_then_cache();
+    runs += 1;
 
     fflush(stdout);
     if (t_failures) {

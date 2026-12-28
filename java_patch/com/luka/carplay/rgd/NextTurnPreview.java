@@ -201,13 +201,16 @@ final class NextTurnPreview {
     /** Road from the current maneuver to the following one, in metres; -1 when unknown. */
     static int gapM(RouteGuidance.State s, int next, int kind) {
         int gap = s.mDistance[next];
-        if (gap > 0) return gap;
+        /* Like a parsed string, anything over MAX_PARSED_M is not a step; it also keeps
+         * ahead + gap far from int overflow. */
+        if (gap > 0) return gap <= MAX_PARSED_M ? gap : -1;
         gap = parseDistanceM(s.mDistanceStr[next], s.mDistanceUnits[next]);
         if (gap > 0) return gap;
         /* Only for the route's end: a waypoint arrival is followed by more entries, and its
          * DistanceRemaining may reach past it. */
         if (kind == KIND_ARRIVAL && s.maneuverOrder != null && s.maneuverOrder.length == 2
-                && s.distManeuverM >= 0 && s.distDestM > s.distManeuverM)
+                && s.distManeuverM >= 0 && s.distDestM > s.distManeuverM
+                && s.distDestM - s.distManeuverM <= MAX_PARSED_M)
             return s.distDestM - s.distManeuverM;
         return -1;
     }
@@ -216,12 +219,14 @@ final class NextTurnPreview {
      * Metres in an app's distance string, -1 when it holds none.  units is the iAP2
      * DisplayUnits value; when it is missing the string's own suffix decides (km, mi, m,
      * yd, ft and the Russian forms).  Accepts "0.3", "0,3 km", "1,200 ft", "1 200 m",
-     * "1.500 m" and the fractions 1/4, 1/2, 3/4 ("1\u00bd mi").  A lone separator followed
+     * "1.500 m" and the fractions 1/4, 1/2, 3/4 ("1\u00bd mi", "2 \u00bd mi", "2 1/2 mi").
+     * Digits of other scripts (Arabic-Indic and so on) read as their ASCII values.  A lone separator followed
      * by exactly three digits groups thousands for m, yd and ft and is a decimal point
      * for km and mi.
      */
     static int parseDistanceM(String str, int units) {
         if (str == null) return -1;
+        str = asciiDigits(str);
         int n = str.length(), i = 0;
         while (i < n && !numberStart(str.charAt(i))) i++;
         if (i == n) return -1;
@@ -229,7 +234,16 @@ final class NextTurnPreview {
         int quarters = 0;
         for (; i < n; i++) {
             char c = str.charAt(i);
-            if (c >= '0' && c <= '9' || c == '.' || c == ',') { run.append(c); continue; }
+            if (c >= '0' && c <= '9' || c == '.' || c == ',') {
+                /* "1/2", "1/4", "3/4": a fraction, alone or after a space ("2 1/2 mi") */
+                int q = asciiQuarters(str, i);
+                if (q > 0 && (run.length() == 0 || i > 0 && isSpace(str.charAt(i - 1)))) {
+                    quarters = q; i += 3; break;
+                }
+                run.append(c); continue;
+            }
+            if (isSpace(c) && i + 1 < n && run.length() > 0 && fractionQuarters(str.charAt(i + 1)) > 0)
+                continue;                                    /* "2 \u00bd mi" */
             if (isSpace(c) && i + 1 < n && Character.isDigit(str.charAt(i + 1))
                     && run.length() > 0) continue;            /* "1 200": grouping */
             int q = fractionQuarters(c);
@@ -272,6 +286,32 @@ final class NextTurnPreview {
         long thousandths = whole * 1000L + milli + quarters * 250L;
         long m = (thousandths * UNIT_TENTH_MM[units] + 5000000L) / 10000000L;
         return m > 0 && m <= MAX_PARSED_M ? (int) m : -1;
+    }
+
+    /** Quarters of an ASCII fraction 1/4, 1/2 or 3/4 starting at i (not followed by a digit). */
+    private static int asciiQuarters(String str, int i) {
+        if (i + 2 >= str.length() || str.charAt(i + 1) != '/') return 0;
+        if (i + 3 < str.length() && Character.isDigit(str.charAt(i + 3))) return 0;
+        char a = str.charAt(i), b = str.charAt(i + 2);
+        return a == '1' && b == '4' ? 1 : a == '1' && b == '2' ? 2 : a == '3' && b == '4' ? 3 : 0;
+    }
+
+    /** Other scripts' digits (Arabic-Indic and so on) as ASCII; the Arabic decimal and
+     *  thousands separators as '.' and ','. */
+    private static String asciiDigits(String str) {
+        StringBuffer out = null;
+        for (int k = 0; k < str.length(); k++) {
+            char c = str.charAt(k), r = c;
+            if (c > 0x7f) {
+                int d = Character.isDigit(c) ? Character.digit(c, 10) : -1;
+                if (d >= 0) r = (char) ('0' + d);
+                else if (c == '\u066b') r = '.';
+                else if (c == '\u066c') r = ',';
+            }
+            if (r != c && out == null) out = new StringBuffer(str.substring(0, k));
+            if (out != null) out.append(r);
+        }
+        return out == null ? str : out.toString();
     }
 
     private static boolean numberStart(char c) {
@@ -367,7 +407,7 @@ final class NextTurnPreview {
                 latchedGap = gap;
                 latchedClose = false;
             }
-            int total = ahead + gap;
+            int total = (int) Math.min((long) ahead + gap, 2L * MAX_PARSED_M);
             if (!latchedClose && (gap <= TIGHT_GAP_M
                     || within(total, speedCms(s.distDestM, s.timeRemainingSeconds,
                         vehicleSpeedCms, trafficSpeedCms))))

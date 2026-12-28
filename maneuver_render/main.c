@@ -97,30 +97,41 @@ static cr_lane_panel_t *g_lane_panel;
 static cr_then_chip_t *g_then_chip;
 
 /* Following Turn placement: does the settled main route touch a card rect?
- * One cached answer per corner; the projection reruns only when the scene,
- * its build, the content framing or the card rect changes. */
+ * Placement asks for up to four rects (full and icon-only card, each corner), so
+ * the cache holds four answers keyed by the whole input: scene, its build, the
+ * content framing, 2D/3D and the rect itself. The projection reruns only when one
+ * of those changes, never because two rects take turns in one slot. */
+#define THEN_HIT_SLOTS 4
 typedef struct {
     const cr_scene_t *scene; unsigned builds; float frame[3], rect[4];
-    int blocked, valid;
+    int perspective, blocked, valid;
 } then_hit_t;
-static then_hit_t g_then_hits[2];
+static then_hit_t g_then_hits[THEN_HIT_SLOTS];
+static unsigned g_then_hit_next;
+static unsigned long g_then_hit_misses;     /* projections run; host tests read it */
 static float g_then_frame[3];
 static int g_then_corner = -2;
 static int then_route_blocked(void *ctx, const float rect[4]) {
     const cr_scene_t *scene = (const cr_scene_t *)ctx;
     const cr_scene_info_t *info = cr_scene_info(scene);
     if (!info) return 0;                       /* no scene: keep Java's corner */
-    then_hit_t *h = &g_then_hits[rect[0] + rect[2] < CR_DEFAULT_WIDTH ? 0 : 1];
-    if (h->valid && h->scene == scene && h->builds == info->builds
-            && !memcmp(h->frame, g_then_frame, sizeof(h->frame))
-            && !memcmp(h->rect, rect, sizeof(h->rect)))
-        return h->blocked;
+    const int perspective = render_get_perspective();
+    for (int i = 0; i < THEN_HIT_SLOTS; ++i) {
+        const then_hit_t *h = &g_then_hits[i];
+        if (h->valid && h->scene == scene && h->builds == info->builds
+                && h->perspective == perspective
+                && !memcmp(h->frame, g_then_frame, sizeof(h->frame))
+                && !memcmp(h->rect, rect, sizeof(h->rect)))
+            return h->blocked;
+    }
+    then_hit_t *h = &g_then_hits[g_then_hit_next++ % THEN_HIT_SLOTS];
     float m[16];
     render_build_view_matrix(m, 328.f / 181, g_then_frame[2]);
     h->blocked = cr_scene_route_overlaps(scene, m, g_then_frame[0], g_then_frame[1], rect);
-    h->scene = scene; h->builds = info->builds; h->valid = 1;
+    h->scene = scene; h->builds = info->builds; h->perspective = perspective; h->valid = 1;
     memcpy(h->frame, g_then_frame, sizeof(h->frame));
     memcpy(h->rect, rect, sizeof(h->rect));
+    ++g_then_hit_misses;
     return h->blocked;
 }
 static cr_then_t g_then;

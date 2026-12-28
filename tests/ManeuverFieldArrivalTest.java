@@ -72,7 +72,12 @@ public final class ManeuverFieldArrivalTest {
         public boolean everConnected() { return true; }
         public boolean sendVisibleArea(int x, int y, int w, int h) { return true; }
         boolean sendLaneGuidance(LaneGuidanceSnapshot lanes) { return true; }
-        boolean sendThen(NextTurnPreview then) { thens++; return true; }
+        NextTurnPreview lastThen;
+        boolean thenFails;
+        boolean sendThen(NextTurnPreview then) {
+            if (thenFails) return false;
+            thens++; lastThen = then; return true;
+        }
         public boolean sendProgress(int level, int mode, int state) {
             if (icon == RendererMapper.ICON_APPROACH && mode != 0) progressOnFollow++;
             progressLevel = level; progressMode = mode; progressState = state; return true;
@@ -903,8 +908,49 @@ public final class ManeuverFieldArrivalTest {
         AltScreenModule.setFarHold(false);
         com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
     }
+    /* #232: turning Following Turn off mid-route must hide a shown chip on the next
+     * worker tick, without waiting for an iOS delta; turning it on must wake the worker. */
+    private static void thenTurnSettingChange() throws Exception {
+        Fixture f = new Fixture();
+        Class<?> ui = com.luka.carplay.connectivity.CarPlaySettingsUi.class;
+        Object rgiWas = field(ui, "currentRgiEnabled").get(null);
+        Object thenWas = field(ui, "currentThenTurn").get(null);
+        set(null, ui, "currentRgiEnabled", com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_ENABLED_ON);
+        set(null, ui, "currentThenTurn", com.luka.carplay.connectivity.CarPlaySettingsUi.THEN_TURN_OFF);
+        NextTurnPreview shown = new NextTurnPreview(NextTurnPreview.STATE_HIDDEN + 1,
+            NextTurnPreview.KIND_ARROW, -2, NextTurnPreview.CORNER_RIGHT, "150 m");
+        check(shown.visible(), "fixture chip must be visible");
+        set(f.bridge, BAPBridge.class, "lastThenManeuver", ManeuverPresentation.NONE);
+        set(f.bridge, BAPBridge.class, "lastCrThen", shown);
+        set(f.bridge, BAPBridge.class, "crThenMayShow", Boolean.TRUE);
+        /* A failed hide keeps ticking so it is retried. */
+        f.renderer.thenFails = true;
+        check(f.bridge.tickRendererThen(f.state) == BAPBridge.THEN_TICK_MS, "a failed hide must retry on the next tick");
+        f.renderer.thenFails = false;
+        check(f.bridge.tickRendererThen(f.state) == -1L, "after the hide the tick must stop while Off");
+        check(f.renderer.thens == 1 && f.renderer.lastThen != null && !f.renderer.lastThen.visible(),
+            "Off mid-route must send exactly one hide");
+        check(f.bridge.tickRendererThen(f.state) == -1L && f.renderer.thens == 1, "nothing more to send while Off");
+        /* On again: selecting it wakes the presentation worker. */
+        set(null, RouteGuidance.class, "activeInstance", f.rg);
+        Object lock = field(RouteGuidance.class, "presentationLock").get(f.rg);
+        synchronized (lock) { set(f.rg, RouteGuidance.class, "presentationWake", Boolean.FALSE); }
+        com.luka.carplay.connectivity.CarPlaySettingsUi.selectThenTurn(com.luka.carplay.connectivity.CarPlaySettingsUi.THEN_TURN_ALWAYS);
+        synchronized (lock) {
+            check(Boolean.TRUE.equals(field(RouteGuidance.class, "presentationWake").get(f.rg)),
+                "selecting Following Turn must wake the presentation worker");
+        }
+        check(f.bridge.tickRendererThen(f.state) == BAPBridge.THEN_TICK_MS, "the tick must run again while On");
+        set(null, RouteGuidance.class, "activeInstance", null);
+        set(null, ui, "currentThenTurn", thenWas);
+        set(null, ui, "currentRgiEnabled", rgiWas);
+        f.renderer.thens = 0;
+        f.close();
+    }
+
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
+        thenTurnSettingChange();
         sourceStacks();
         missingJunction();
         farStraightTransition();

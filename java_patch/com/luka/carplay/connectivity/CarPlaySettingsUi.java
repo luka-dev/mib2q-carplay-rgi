@@ -1213,6 +1213,9 @@ public final class CarPlaySettingsUi {
         pendingThenTurn = mode;
         storeKey(KEY_THEN_TURN, mode);
         Log.i(TAG, "selected then_turn " + mode);
+        /* Wake the presentation worker so the chip shows or hides now, not at the next
+         * iOS delta (its tick also stops while the setting is off). */
+        RouteGuidance.onRgiSettingsChanged();
     }
 
     /** The user picked Preview Timing (0=Early, 1=Medium, 2=Late). */

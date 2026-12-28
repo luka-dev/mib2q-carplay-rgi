@@ -82,6 +82,8 @@ void render_circle(float cx, float cy, float radius, float thickness, int segmen
 
 /* Toggle perspective on/off. enabled=0 -> flat (no perspective). */
 void render_set_perspective(int enabled);
+/* The perspective target set above (0 flat, 1 perspective). */
+int render_get_perspective(void);
 
 /* Debug grid: colored checkerboard + red popup crop outline. */
 void render_set_debug_grid(int on);

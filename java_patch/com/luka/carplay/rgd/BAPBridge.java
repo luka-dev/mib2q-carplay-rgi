@@ -2613,14 +2613,18 @@ public class BAPBridge {
      * Re-evaluate the chip without an iOS delta: stopping, moving off and the rolling
      * traffic speed change while the route data stands still. Called by the
      * RouteGuidance presentation worker under the route monitor, like update().
-     * Returns the next wait in ms, or -1 while the setting is off or nothing is shown.
+     * Returns the next wait in ms, or -1 while the setting is off and nothing is left to hide.
+     * Turning the setting off mid-route hides a shown chip here, without waiting for the
+     * next iOS delta; a failed hide is retried on the next tick.
      */
     public long tickRendererThen(RouteGuidance.State s) {
-        if (com.luka.carplay.connectivity.CarPlaySettingsUi.getNextTurnPreview() == NextTurnPreview.MODE_OFF)
+        boolean off = com.luka.carplay.connectivity.CarPlaySettingsUi.getNextTurnPreview() == NextTurnPreview.MODE_OFF;
+        if (off && !crThenMayShow)
             return -1L;
         if (s == null || rendererClient == null || !customRendererStarted || lastThenManeuver == null)
             return -1L;
         updateRendererThen(s, lastThenManeuver);
+        if (off && !crThenMayShow) return -1L;
         return THEN_TICK_MS;
     }
     /** The renderer may be showing a chip: set before any visible send, cleared by an accepted hide. */
