@@ -1,0 +1,248 @@
+name: Compatibility report
+description: Tell us which features work on your car and MMI firmware, including unlisted versions.
+title: "[Compatibility]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reports from more cars help us extend support. Fill this in whether everything worked or not.
+
+        If something is broken and you want it fixed, open a **Bug report** as well.
+
+  - type: dropdown
+    id: firmware
+    attributes:
+      label: MMI firmware
+      description: The firmware ID shown in your MMI's software version. Pick **Other** if yours is not listed.
+      options:
+        - MHI2Q_US_AUG22_P5087
+        - MHI2Q_US_AUG22_P5145
+        - MHI2Q_ER_AUG22_P5092
+        - MHI2Q_ER_AUG22_P5152
+        - MHI2Q_JP_AUG22_P1017
+        - MHI2Q_CN_AUG22_K1004
+        - MHI2Q_CN_AUG22_P1404
+        - Other (unlisted MHI2Q version)
+    validations:
+      required: true
+
+  - type: input
+    id: mmi_version
+    attributes:
+      label: Full MMI software version
+      description: Copy the complete version string exactly as your MMI shows it.
+      placeholder: MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398
+    validations:
+      required: true
+
+  - type: input
+    id: release
+    attributes:
+      label: Mod release
+      description: The release tag or the name of the `install_*.zip` you installed.
+      placeholder: MHI2Q-2026-12-06
+    validations:
+      required: true
+
+  - type: input
+    id: car
+    attributes:
+      label: Car model, year and market
+      placeholder: Audi Q5 FY 2020, Canada
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cluster
+    attributes:
+      label: Instrument cluster
+      options:
+        - Virtual Cockpit
+        - Virtual Cockpit Plus
+        - Analogue cluster with centre display
+        - Not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: hud
+    attributes:
+      label: Head-up display
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: sound_system
+    attributes:
+      label: Sound system
+      options:
+        - Built-in MMI amplifier (stereo)
+        - Bang & Olufsen
+        - Bose
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: iphone
+    attributes:
+      label: iPhone model and iOS version
+      placeholder: iPhone 15 Pro, iOS 26.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: Installation
+      options:
+        - Installed without warnings
+        - Installed after accepting the unlisted-firmware warning
+        - Installed, but some components were skipped
+        - Installation failed
+        - MMI stuck on the Audi logo
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: "### Feature results"
+
+  - type: dropdown
+    id: wired
+    attributes:
+      label: Wired (USB) CarPlay
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: dropdown
+    id: wireless
+    attributes:
+      label: Wireless CarPlay
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: dropdown
+    id: cluster_map
+    attributes:
+      label: CarPlay map in the Virtual Cockpit
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: dropdown
+    id: guidance
+    attributes:
+      label: Turn and lane guidance on the cluster
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: dropdown
+    id: hud_guidance
+    attributes:
+      label: Guidance on the head-up display
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: dropdown
+    id: spatial
+    attributes:
+      label: Spatial Audio / 5.1
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: dropdown
+    id: upmix
+    attributes:
+      label: UpMix
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: dropdown
+    id: calls
+    attributes:
+      label: Calls on the cluster phone tab
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: dropdown
+    id: controls
+    attributes:
+      label: MMI touchpad and console buttons
+      options:
+        - Works
+        - Partly works
+        - Does not work
+        - Not tested
+        - Not applicable to my car
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Anything that only partly works, or other details worth knowing.
+    validations:
+      required: false
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Especially useful for unlisted firmware or skipped components. Follow the [log collection steps](https://github.com/luka-dev/mib2q-carplay-rgi#logging) and attach the newest numbered folder from `carplay_logs`, zipped.
+      placeholder: Drag a .zip of the carplay_logs folder here.
+    validations:
+      required: false
