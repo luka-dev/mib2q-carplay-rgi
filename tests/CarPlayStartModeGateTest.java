@@ -244,6 +244,8 @@ public final class CarPlayStartModeGateTest {
         final List<Integer> forwardedAudioTypes = Collections.synchronizedList(new ArrayList<Integer>());
         final List<Integer> forwardedPhoneOwners = new CopyOnWriteArrayList<>();
         final List<Integer> sentRotary = new CopyOnWriteArrayList<>();
+        final List<String> sentButtons = new CopyOnWriteArrayList<>();
+        boolean failButton;
         final AtomicInteger startCount = new AtomicInteger();
         final AtomicInteger rejectedNoSession = new AtomicInteger();
         final AtomicInteger rejectedNoClient = new AtomicInteger();
@@ -355,6 +357,9 @@ public final class CarPlayStartModeGateTest {
                         logEvents.add("UI2:" + url);
                     } else if ("postRotaryEvent".equals(name)) {
                         sentRotary.add((Integer)a[0]);
+                    } else if ("postButtonEvent".equals(name)) {
+                        if (failButton) throw new IllegalStateException("button rejected");
+                        sentButtons.add(a[0] + ":" + a[1]);
                     }
                     return defaultVal(m.getReturnType());
                 });
@@ -4568,6 +4573,44 @@ public final class CarPlayStartModeGateTest {
         }
     }
 
+    private static void exerciseButtonTrace(Harness h) throws Exception {
+        h.sentButtons.clear();
+        wirelessCall(true);
+        h.ctrl.postDSICarplayButtonEvent(13, 0);
+        h.ctrl.postDSICarplayButtonEvent(13, 1);
+        check(h.sentButtons.isEmpty(), "gated phone key must not reach DSI");
+        h.ctrl.postButtonEvent(1, 2); // mapped release
+        h.ctrl.postButtonEvent(99, 1); // maps to BUTTON_UNKNOWN
+        h.ctrl.postDSICarplayButtonEvent(1, 1);
+        h.ctrl.postDSICarplayButtonEvent(21, 0);
+        h.failButton = true;
+        try {
+            h.ctrl.postButtonEvent(1, 1);
+            throw new AssertionError("button failure swallowed");
+        } catch (IllegalStateException expected) {
+            check("button rejected".equals(expected.getMessage()), "unexpected button failure");
+        } finally {
+            h.failButton = false;
+        }
+        check(h.sentButtons.equals(Arrays.asList("4:1", "0:0", "1:1", "21:0")),
+            "diagnostics must leave stock button dispatch unchanged");
+
+        /* No input marker before this ownership change. Then one each for
+         * the first mapped press and the first ungated steering-wheel press. */
+        MainScreenTrace.report(1);
+        MainScreenTrace.report(2);
+        h.sentButtons.clear();
+        h.ctrl.postButtonEvent(1, 1);
+        h.ctrl.postButtonEvent(1, 1);
+        h.ctrl.postButtonEvent(1, 2);
+        wirelessCall(false);
+        h.ctrl.postDSICarplayButtonEvent(20, 0);
+        h.ctrl.postDSICarplayButtonEvent(20, 0);
+        h.ctrl.postDSICarplayButtonEvent(20, 1);
+        check(h.sentButtons.equals(Arrays.asList("4:0", "4:0", "4:1", "20:0", "20:0", "20:1")),
+            "repeated presses and releases must still reach DSI");
+    }
+
     private static void testMainScreenTrace() throws Exception {
         /* Redirect the ordinary async logger before its first write. The
          * final marker drains the queue without a sleep or a filesystem log. */
@@ -4628,6 +4671,7 @@ public final class CarPlayStartModeGateTest {
             check(h.sentUi2.equals(Arrays.asList("tel:private", "tel:private")), "handover replay");
             h.lc.getKeyEventController().updateRotary(1);
             exerciseUi2Sources(h, phone);
+            exerciseButtonTrace(h);
             h.deinitController();
             Log.i("Test", "drained");
             check(drained.await(2, TimeUnit.SECONDS), "trace writer stalled");
@@ -4636,7 +4680,8 @@ public final class CarPlayStartModeGateTest {
                 "requestUI(0)", "owner=DEVICE", "first input returned",
                 "requestUI2 source=parked", "owner=DEVICE", "requestUI2 source=handover", "first input returned",
                 "requestUI2 source=dial", "requestUI2 source=cluster-dial", "requestUI2 source=console",
-                "owner=MAINUNIT", "owner=DEVICE", "requestUI2 source=handover")),
+                "owner=MAINUNIT", "owner=DEVICE", "requestUI2 source=handover",
+                "owner=MAINUNIT", "owner=DEVICE", "first input returned", "first input returned")),
                 "main screen trace must be bounded and omit dial numbers and URLs: " + trace);
         } finally {
             Log.setLevel(Log.W);

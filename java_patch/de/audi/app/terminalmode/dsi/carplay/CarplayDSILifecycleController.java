@@ -919,7 +919,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
         public void postButtonEvent(int i, int j) {
             this.this$0.logger.log(1000000, "[%1.requestButtonEvent] %2 %3", LOGCLASS, i, j);
-            this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(i), this.mapButtonState(j));
+            this.postLocalButton(this.mapButtonId(i), this.mapButtonState(j));
         }
 
         public void postDSICarplayButtonEvent(int i, int j) {
@@ -927,7 +927,15 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
              * cluster tab shows CarPlay calls the VC may deliver the same Tel press
              * over BAP; keep only the first of the two. */
             if (GatedPhoneService.dropStockPhoneKey(i, j)) return;
-            this.this$0.dsiCarplaySafe.postButtonEvent(i, j);
+            this.postLocalButton(i, j);
+        }
+
+        private void postLocalButton(int id, int state) {
+            this.this$0.dsiCarplaySafe.postButtonEvent(id, state);
+            if (state == DSICarplay.BUTTONSTATE_PRESSED
+                    && id >= DSICarplay.BUTTON_SELECT && id <= DSICarplay.BUTTON_FLASH_CALL) {
+                MainScreenTrace.inputReturned();
+            }
         }
 
         public void responseBTDeactivation() {
