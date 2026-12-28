@@ -317,7 +317,9 @@ static void check_events_diagnostics(void)
     events[0].write_done = 1;
     events[0].seq = 9;
     events[0].req_start_ms = now - 3500u;
-    events[0].write_done_ms = now - 3495u;
+    /* Simulate a final write completing after the poll sampled its clock
+     * but before trylock. Keep it ahead of the clock without sleeping. */
+    events[0].write_done_ms = UINT64_MAX;
     snprintf(events[0].kind, sizeof(events[0].kind), "cmd:hidSendReport");
     /* Calling while event_lock is held must return immediately via trylock! */
     __atomic_store_n(&event_io_op, 1, __ATOMIC_RELAXED);
@@ -326,7 +328,10 @@ static void check_events_diagnostics(void)
     __atomic_store_n(&event_io_enter_ms, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&event_io_op, 0, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&event_lock);
-    /* Now unlocked: first stall check logs once; immediate second call throttles. */
+    cp_media_events_check_stall();
+    assert(!events[0].stall_log_count && !events[0].last_stall_log_ms);
+    /* The next coherent snapshot still logs once, then throttles repeats. */
+    events[0].write_done_ms = now - 3495u;
     cp_media_events_check_stall();
     assert(events[0].stall_log_count == 1u);
     cp_media_events_check_stall();

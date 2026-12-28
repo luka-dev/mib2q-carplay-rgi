@@ -1047,6 +1047,9 @@ void cp_media_events_check_stall(void)
         if(!ev->used || ev->retired || !ev->in_flight || !ev->req_start_ms || now<ev->req_start_ms) continue;
         uint64_t age_ms=now-ev->req_start_ms;
         if(age_ms<CP_EVENTS_STALL_FIRST_MS) continue;
+        /* A write can finish between the clock sample and trylock. Leave
+         * the warning for the next poll so write_ms cannot exceed age_ms. */
+        if(ev->write_done && now<ev->write_done_ms) continue;
         if(ev->stall_log_count>=CP_EVENTS_STALL_MAX_LOGS) continue;
         if(ev->stall_log_count>0 && ev->last_stall_log_ms && now>=ev->last_stall_log_ms &&
            now-ev->last_stall_log_ms<CP_EVENTS_STALL_REPEAT_MS) continue;
