@@ -716,6 +716,7 @@ int main(void) {
         }
 
         /* Left in Fullscreen primes Right->Left; Classic sends Center; back to Fullscreen primes Right->Left. */
+        expect_show_ui_total(shown, NULL); /* the ACK of Center is in: Right is no longer the accepted URL */
         alt_layout_set(ALT_LAYOUT_LEFT);
         assert(!alt_show_ui_for_mode(1, alt_zone_mode_get(), "test"));
         assert(!strcmp(wait_show_ui(++shown), off_right));
