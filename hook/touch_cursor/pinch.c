@@ -364,5 +364,5 @@ static void shutdown_module(void) {
 
 const hook_module_def_t cursor_pinch_module = {
     .name="cursor-pinch", .priority=HOOK_PRIORITY_LOW,
-    .on_init=init, .on_shutdown=shutdown_module, .airplay={.on_setup_response=setup_response, .on_teardown=teardown}
+    .on_init=init, .on_shutdown=shutdown_module, .airplay={.on_setup_response_final=setup_response, .on_teardown=teardown}
 };

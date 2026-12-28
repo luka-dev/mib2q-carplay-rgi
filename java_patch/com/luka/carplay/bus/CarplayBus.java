@@ -272,7 +272,7 @@ public final class CarplayBus {
      * dropping one-shot state commands (cursor HIDE, ALT_ZONE, ALT_RGI).
      * Audio ACKs still take highest precedence. */
     private int evictionIndex(int type, byte[] payload, int len) {
-        int move = -1, replaceable = -1, protectedState = -1, press = -1, edge = -1;
+        int move = -1, replaceable = -1, protectedState = -1, press = -1, pressEdge = -1, edge = -1;
         int previousMove = -1, superseded = -1, stalePinch = -1;
         int incoming = type == CMD_PINCH_INPUT && len == 13 ? payload[4] : -1;
         int incomingToken = incoming >= 0 ? getBE32(payload, 0) : 0;
@@ -302,6 +302,7 @@ public final class CarplayBus {
             } else {
                 previousMove = -1;
                 if (edge < 0) edge = i;
+                if (op == 1 && pressEdge < 0) pressEdge = i;
                 press = op == 1 ? i : -1;
             }
         }
@@ -313,7 +314,8 @@ public final class CarplayBus {
         if (move >= 0 && (incoming == 0 || type == CMD_AUDIO_TYPE_ACK || incomingProtected)) return move;
         // Only gesture boundaries, protected state commands and ACKs remain.
         if (incoming == 0) return press;
-        if (incomingProtected) return edge;
+        // Never let protected state evict an orphan lift for an already-delivered press.
+        if (incomingProtected) return pressEdge;
         if (type == CMD_AUDIO_TYPE_ACK) {
             if (edge >= 0) return edge;
             if (protectedState >= 0) return protectedState;

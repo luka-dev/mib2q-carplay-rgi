@@ -12,7 +12,7 @@ final class PinchTransport implements CarplayBus.Listener {
     private int token, readyGeneration;
     private int gestureToken;
     private byte[] heartbeat;
-    private boolean missingReadyLogged, sentSinceTick, suppressedUntilRelease;
+    private boolean missingReadyLogged, sentSinceTick, contactActive, suppressedUntilRelease;
 
     static synchronized PinchTransport get() {
         if (!installed) {
@@ -31,8 +31,9 @@ final class PinchTransport implements CarplayBus.Listener {
             int next = (p[0] & 255) << 24 | (p[1] & 255) << 16 | (p[2] & 255) << 8 | p[3] & 255;
             if (next != token || generation != readyGeneration) {
                 /* Do not synthesize a fresh press on a replacement phone from a
-                 * physical two-finger gesture that was already in flight. */
-                if (heartbeat != null) suppressedUntilRelease = true;
+                 * physical two-finger gesture that was already in flight (even if
+                 * its initial press failed to enqueue). */
+                if (contactActive || heartbeat != null) suppressedUntilRelease = true;
                 readyGeneration = generation;
                 token = next;
                 gestureToken = 0;
@@ -55,6 +56,7 @@ final class PinchTransport implements CarplayBus.Listener {
 
     synchronized void touch(int count, int x, int y, int bx, int by) {
         if (count == 0) { release(); return; }
+        contactActive = true;
         if (suppressedUntilRelease) return;
         boolean begin = heartbeat == null;
         if (begin) gestureToken = token;
@@ -89,6 +91,6 @@ final class PinchTransport implements CarplayBus.Listener {
             heartbeat[4] = 0;
             send(heartbeat);
         }
-        heartbeat = null; gestureToken = 0; sentSinceTick = false; suppressedUntilRelease = false;
+        heartbeat = null; gestureToken = 0; sentSinceTick = false; contactActive = false; suppressedUntilRelease = false;
     }
 }
