@@ -453,6 +453,45 @@ static float max_height(const route_mesh_t *m) {
     return h;
 }
 
+/* Use the production perspective camera and retained scene geometry.
+ * No GL context is required for the projection or corner decision. */
+static void test_following_turn_layout(void) {
+    cr_rect_t popup = cr_visible_area(0,0,0,0), badge;
+    const int angles[] = {-135,-90,-45,45,90,135};
+    extern float g_3d_offset_adjust;
+    float old_offset = g_3d_offset_adjust;
+    g_3d_offset_adjust = -.16f;
+    memset(&g_engine,0,sizeof(g_engine));
+    g_engine.current_scene = cr_scene_create();
+    assert(g_engine.current_scene);
+    g_cleared = 0;
+    for (unsigned i = 0; i < sizeof(angles)/sizeof(angles[0]); ++i) {
+        cr_scene_input_t in = {0};
+        cr_scene_view_t view;
+        view.compact = 1;
+        render_build_layout_matrix(view.projection, (float)WINDOW_W / WINDOW_H);
+        in.maneuver.icon = ICON_TURN;
+        in.maneuver.exit_angle = angles[i];
+        in.maneuver.bap_geometry = 1;
+        if (abs(angles[i]) == 45) in.maneuver.junction_angle_count = 1; /* ramp */
+        assert(cr_scene_prepare(g_engine.current_scene, &in, &view));
+        g_engine.current = in.maneuver;
+        assert(!following_turn_rect(popup, &badge));
+        g_engine.current.following_turn = angles[i] < 0 ? 1 : -1;
+        assert(following_turn_rect(popup, &badge));
+        float box[4], head[4];
+        assert(cr_scene_project_bounds(g_engine.current_scene, view.projection, box, head));
+        assert(badge.x >= popup.x && badge.x+badge.w <= popup.x+popup.w && badge.y >= popup.y);
+        assert(badge.x > box[2] || badge.x+badge.w < box[0] || badge.y+badge.h < box[1]);
+        assert(!following_turn_rect(cr_visible_area(100,50,80,80), &badge));
+    }
+    g_cleared = 1;
+    g_3d_offset_adjust = old_offset;
+    cr_scene_destroy(g_engine.current_scene);
+    g_engine.current_scene = NULL;
+    puts("Following turn: real popup projection, ramps, sharp turns and cramped crops PASS");
+}
+
 static void test_live_scene_ownership(void) {
     maneuver_scene_provider_t provider={0};
     provider.handles=scene_handles;provider.build_route=scene_route;
@@ -610,6 +649,7 @@ int main(void) {
     assert(!g_persp_deferred);
     s.icon=ICON_TURN;engine_apply_maneuver(&s,30);
     assert(g_engine.phase==ENGINE_IDLE && g_engine.current.icon==ICON_TURN);
+    test_following_turn_layout();
     test_live_scene_ownership();
     puts("maneuver_parity_test: decoder, half-degree paths, icon families, refresh/coalescing and NONE transitions PASS");
     return 0;

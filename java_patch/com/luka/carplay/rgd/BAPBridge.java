@@ -1341,9 +1341,10 @@ public class BAPBridge {
                         noteRendererSendResult(ok);
                     }
                 }
-                /* Check if rendered maneuver actually changed */
+                /* A late second step length can change just the secondary arrow. */
                 boolean iconChanged = false;
-                if ((dirty & crIconMask) != 0) {
+                if ((dirty & crIconMask) != 0 || ((dirty & RouteGuidance.State.DIRTY_DIST_MAN) != 0
+                        && followingTurn(s, maneuver) != lastCrFollowingTurn)) {
                     if (maneuver != ManeuverPresentation.NONE) {
                         iconChanged = updateRendererIfChanged(s, bargraphDenominatorM, maneuver);
                     }
@@ -2431,6 +2432,7 @@ public class BAPBridge {
      * still triggers a push animation (e.g., consecutive left turns). */
     private LaneGuidanceSnapshot lastCrLaneGuidance;
     private int lastCrIcon = -1;
+    private volatile int lastCrFollowingTurn;
     private int lastCrDirection = -99;
     private int lastCrExitAngle = -9999;
     private int lastCrDrivingSide = -1;
@@ -2587,6 +2589,11 @@ public class BAPBridge {
         return rendererClient.sendVisibleArea(area[0], area[1], area[2], area[3]);
     }
 
+    private static int followingTurn(RouteGuidance.State s, ManeuverPresentation maneuver) {
+        return com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiFollowingTurn()
+            ? maneuver.followingTurn(s) : 0;
+    }
+
     /** Send only changed maneuver geometry; viewport changes use their own command. */
     private synchronized boolean updateRendererIfChanged(RouteGuidance.State s, int bargraphDenominatorM,
                                                          ManeuverPresentation maneuver) {
@@ -2604,7 +2611,9 @@ public class BAPBridge {
             int drivingSide = mapped.drivingSide;
             int[] junctionAngles = mapped.junctionAngles;
             int ver = firstIdx >= 0 ? s.mVer[firstIdx] : -1;
-            boolean sameGeometry = followStraight == lastCrFollowStraight
+            int following = followingTurn(s, maneuver);
+            boolean sameGeometry = following == lastCrFollowingTurn
+                && followStraight == lastCrFollowStraight
                 && icon == lastCrIcon && direction == lastCrDirection
                 && exitAngle == lastCrExitAngle && drivingSide == lastCrDrivingSide
                 && mapped.snapToRoad == lastCrSnapToRoad
@@ -2621,7 +2630,7 @@ public class BAPBridge {
 
             int perspective = 1;  /* always 3D — 2D/3D switch disabled for now */
 
-            boolean roadsOnly = !followStraight && !lastCrFollowStraight
+            boolean refresh = !followStraight && !lastCrFollowStraight
                 && icon == lastCrIcon && direction == lastCrDirection
                 && exitAngle == lastCrExitAngle && drivingSide == lastCrDrivingSide
                 && mapped.snapToRoad == lastCrSnapToRoad
@@ -2630,11 +2639,12 @@ public class BAPBridge {
                 && s.sourceRevision == lastCrSourceRevision;
             boolean ok = rendererClient.sendBapProgressManeuver(icon, direction, exitAngle,
                 drivingSide, junctionAngles, progress.level, progress.mode(),
-                perspective, roadsOnly, mapped.snapToRoad,
-                progress.state);
+                perspective, refresh, mapped.snapToRoad,
+                progress.state, following);
             // Failed enqueue must remain eligible for retry with the same input.
             if (ok) {
                 lastCrIcon = icon;
+                lastCrFollowingTurn = following;
                 lastCrDirection = direction;
                 lastCrExitAngle = exitAngle;
                 lastCrDrivingSide = drivingSide;

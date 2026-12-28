@@ -44,6 +44,7 @@ typedef struct {
     float junction_angles[MAX_JUNCTION_ANGLES]; /* signed degrees */
     int junction_angle_count;                 /* number of valid entries */
     int bap_geometry;    /* inhibit snap (BAP roads or missing/typed exit fallback) */
+    int following_turn;  /* overlay only: -1 left, 1 right, 0 absent */
 } maneuver_state_t;
 
 /* Exit point of a maneuver path (for chaining). */

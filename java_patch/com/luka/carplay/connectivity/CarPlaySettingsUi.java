@@ -95,6 +95,7 @@ public final class CarPlaySettingsUi {
     private static final int KEY_ALT_URL     = 1003;
     private static final int KEY_ALT_LAYOUT  = 1004;
     private static final int KEY_RGI_ENABLED = 1005;
+    private static final int KEY_RGI_FOLLOWING_TURN = 1051;
     private static final int KEY_RGI_FAR     = 1006;
     /* 1007 is reserved for rgi_vc (see the header).  Sound -> "Sound processing": the amplifier takes the command and forgets
      * it over a power cycle, and the stock tone app keeps no copy, so the choice lives here. */
@@ -236,6 +237,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_ALT_URL          = 2500503;     // module 25, index 503
     public static final int MODEL_ALT_LAYOUT       = 2500504;     // module 25, index 504
     public static final int MODEL_RGI_ENABLED      = 2500505;     // module 25, index 505
+    public static final int MODEL_RGI_FOLLOWING_TURN = 2500531;
     public static final int MODEL_RGI_FAR          = 2500506;     // module 25, index 506
     /* 2500507 reserved (formerly cursor_magnet). */
     public static final int MODEL_WIRELESS_CARPLAY = 2500508;     // module 25, index 508
@@ -265,6 +267,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_ALT_URL          = MODEL_ALT_URL % 100000;
     private static final int INDEX_ALT_LAYOUT       = MODEL_ALT_LAYOUT % 100000;
     private static final int INDEX_RGI_ENABLED      = MODEL_RGI_ENABLED % 100000;
+    private static final int INDEX_RGI_FOLLOWING_TURN = MODEL_RGI_FOLLOWING_TURN % 100000;
     private static final int INDEX_RGI_FAR          = MODEL_RGI_FAR % 100000;
     private static final int INDEX_WIRELESS_CARPLAY = MODEL_WIRELESS_CARPLAY % 100000;
     private static final int INDEX_USB_CARPLAY      = MODEL_USB_CARPLAY % 100000;
@@ -306,6 +309,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_ALTSCREEN        = 2509912;
     private static final int INTERNAL_ID_ALT_LAYOUT       = 2509913;
     private static final int INTERNAL_ID_RGI_ENABLED      = 2509914;
+    private static final int INTERNAL_ID_RGI_FOLLOWING_TURN = 2509956;
     private static final int INTERNAL_ID_ALT_URL          = 2509915;
     private static final int INTERNAL_ID_RGI_FAR          = 2509916;
     private static final int INTERNAL_ID_WIRELESS_CARPLAY = 2509918;
@@ -351,6 +355,8 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_ALT_LAYOUT_HINT        = 2501514;
     public static final int TEXT_RGI_ENABLED            = 2501515;
     public static final int TEXT_RGI_ENABLED_HINT       = 2501516;
+    public static final int TEXT_RGI_FOLLOWING_TURN    = 2501610;
+    public static final int TEXT_RGI_FOLLOWING_TURN_HINT = 2501611;
     public static final int TEXT_ALT_URL                = 2501517;
     public static final int TEXT_ALT_URL_MAP_WHEN_RGI   = 2501518;
     public static final int TEXT_ALT_URL_CARDS_ALWAYS   = 2501519;
@@ -578,6 +584,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel altMapViewModel;
     private static volatile ChoiceModel altScaleModel;
     private static volatile ChoiceModel rgiEnabledModel;
+    private static volatile ChoiceModel rgiFollowingTurnModel;
     private static volatile ChoiceModel rgiFarModel;
     private static volatile ChoiceModel rgiFarTimingModel;
     private static volatile ChoiceModel rgiCountdownModel;
@@ -601,6 +608,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController altScaleMenuItem;
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
+    private static volatile MenuItemController rgiFollowingTurnMenuItem;
     private static volatile MenuItemController rgiFarTimingMenuItem;
     private static volatile MenuItemController rgiCountdownMenuItem;
     private static volatile MenuItemController rgiBlinkMenuItem;
@@ -640,6 +648,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentAltMapView         = ALT_MAP_VIEW_DEFAULT;
     private static volatile int currentAltScale           = ALT_SCALE_DEFAULT;
     private static volatile int currentRgiEnabled         = RGI_ENABLED_DEFAULT;
+    private static volatile int currentRgiFollowingTurn = 0;
     private static volatile int currentRgiFar             = RGI_FAR_DEFAULT;
     private static volatile int currentRgiFarTiming       = RGI_FAR_TIMING_DEFAULT;
     private static volatile int currentRgiCountdown       = RGI_COUNTDOWN_DEFAULT;
@@ -822,6 +831,10 @@ public final class CarPlaySettingsUi {
         return currentAltScale;
     }
 
+    public static boolean isRgiFollowingTurn() {
+        return currentRgiFollowingTurn == 1;
+    }
+
     public static boolean isRgiEnabled() {
         return currentRgiEnabled == RGI_ENABLED_ON;
     }
@@ -977,6 +990,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_MAP_VIEW);
                 FlushValuesDict.register(NAMESPACE, KEY_ALT_SCALE);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
+                FlushValuesDict.register(NAMESPACE, KEY_RGI_FOLLOWING_TURN);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR_TIMING);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_COUNTDOWN);
@@ -1020,6 +1034,7 @@ public final class CarPlaySettingsUi {
             currentAltMapView = readBounded(KEY_ALT_MAP_VIEW, ALT_MAP_VIEW_DEFAULT, 0, 1);
             currentAltScale = readBounded(KEY_ALT_SCALE, ALT_SCALE_DEFAULT, 0, ALT_SCALE_COMPACT);
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
+            currentRgiFollowingTurn = readBounded(KEY_RGI_FOLLOWING_TURN, 0, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 2);
             currentRgiFarTiming = readBounded(KEY_RGI_FAR_TIMING, RGI_FAR_TIMING_DEFAULT, 0, 2);
             currentRgiCountdown = readBounded(KEY_RGI_COUNTDOWN, RGI_COUNTDOWN_DEFAULT, 0, 1);
@@ -1057,6 +1072,10 @@ public final class CarPlaySettingsUi {
             showAltMapView(currentAltMapView);
             showAltScale(currentAltScale);
             showRgiEnabled(currentRgiEnabled);
+            try {
+                ChoiceModel following = rgiFollowingTurnModel;
+                if (following != null) following.setValue(currentRgiFollowingTurn);
+            } catch (Throwable t) { /* UI mirror only */ }
             showRgiFar(currentRgiFar);
             showRgiFarTiming(currentRgiFarTiming);
             showProgressSetting(rgiCountdownModel, currentRgiCountdown);
@@ -1427,6 +1446,8 @@ public final class CarPlaySettingsUi {
             if (scaleItem != null) scaleItem.setEnabled(clusterOn);
             MenuItemController urlItem = altUrlMenuItem;
             if (urlItem != null) urlItem.setEnabled(clusterOn && rgiOn);
+            MenuItemController following = rgiFollowingTurnMenuItem;
+            if (following != null) following.setEnabled(rgiOn);
             MenuItemController farItem = rgiFarMenuItem;
             if (farItem != null) farItem.setEnabled(rgiOn);
             MenuItemController timingItem = rgiFarTimingMenuItem;
@@ -1785,6 +1806,7 @@ public final class CarPlaySettingsUi {
     static final class Bank extends ConnectivityModelBank {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
+            MODEL_RGI_FOLLOWING_TURN,
             MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_ALT_SCALE, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
             MODEL_RGI_COUNTDOWN, MODEL_RGI_BLINK,
             MODEL_DEST_SHARING,
@@ -1936,6 +1958,25 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingAltScale);
                 this.models[i] = m;
                 altScaleModel = m;
+                return;
+            }
+            if (i == INDEX_RGI_FOLLOWING_TURN) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_RGI_FOLLOWING_TURN);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value == 1 ? 1 : 0;
+                            m.setValue(v);
+                            currentRgiFollowingTurn = v;
+                            storeKey(KEY_RGI_FOLLOWING_TURN, v);
+                            RouteGuidance.onRgiSettingsChanged();
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(currentRgiFollowingTurn);
+                this.models[i] = m;
+                rgiFollowingTurnModel = m;
                 return;
             }
             if (i == INDEX_RGI_ENABLED) {
@@ -2655,6 +2696,11 @@ public final class CarPlaySettingsUi {
                 return dyn;
             }
             String s = super.getText(id);
+            if (s == null || s.length() == 0) {
+                if (id == TEXT_RGI_FOLLOWING_TURN) return "Following Turn";
+                if (id == TEXT_RGI_FOLLOWING_TURN_HINT)
+                    return "Show a second arrow for turns up to 200 m apart";
+            }
             if ((s == null || s.length() == 0) && id >= TEXT_TITLE && id <= TEXT_LAST) {
                 return FALLBACK_TEXTS[id - TEXT_TITLE];
             }
@@ -2665,6 +2711,7 @@ public final class CarPlaySettingsUi {
             if (AppLinksSettingsMenu.hasDynamicText(id)) {
                 return 8;
             }
+            if (id == TEXT_RGI_FOLLOWING_TURN || id == TEXT_RGI_FOLLOWING_TURN_HINT) return 8;
             int st = super.getTextStatus(id);
             if (st == 0 && id >= TEXT_TITLE && id <= TEXT_LAST) {
                 return 8;
@@ -2978,6 +3025,12 @@ public final class CarPlaySettingsUi {
                 TEXT_RGI_ENABLED, TEXT_RGI_ENABLED_HINT, INTERNAL_ID_RGI_ENABLED);
             registerScreenView(screen, MODEL_RGI_ENABLED, rgiEnabledItem);
             menu.addWithPosition(rgiEnabledItem, pos++);
+
+            MenuItemController following = createCheckboxItem(terminal, MODEL_RGI_FOLLOWING_TURN,
+                TEXT_RGI_FOLLOWING_TURN, TEXT_RGI_FOLLOWING_TURN_HINT, INTERNAL_ID_RGI_FOLLOWING_TURN);
+            registerScreenView(screen, MODEL_RGI_FOLLOWING_TURN, following);
+            menu.addWithPosition(following, pos++);
+            rgiFollowingTurnMenuItem = following;
 
             MenuItemController altUrlItem = createComboItem(terminal, MODEL_ALT_URL,
                 TEXT_ALT_URL, new int[]{TEXT_ALT_URL_MAP_WHEN_RGI, TEXT_ALT_URL_CARDS_ALWAYS},

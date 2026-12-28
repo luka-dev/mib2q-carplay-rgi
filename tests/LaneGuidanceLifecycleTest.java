@@ -28,7 +28,7 @@ public final class LaneGuidanceLifecycleTest {
         public boolean sendVisibleArea(int x,int y,int w,int h) { return true; }
         public boolean sendProgress(int level,int mode,int state) { return true; }
         public boolean sendBapProgressManeuver(int icon,int direction,int angle,int side,int[] roads,
-                int level,int mode,int perspective,boolean refresh,boolean snap,int progress) { return true; }
+                int level,int mode,int perspective,boolean refresh,boolean snap,int progress, int followingTurn) { return true; }
         boolean sendLaneGuidance(LaneGuidanceSnapshot value) { lanes=value; writes++; return true; }
     }
     static void check(boolean b,String message) { if(!b)throw new AssertionError(message); }

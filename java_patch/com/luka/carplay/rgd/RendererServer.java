@@ -72,6 +72,8 @@ public class RendererServer {
     private static final byte MAN_FLAG_BAP_GEOMETRY = 0x04;
     private static final byte MAN_FLAG_REFRESH = 0x08;
     private static final byte MAN_FLAG_SNAP_TO_ROAD = 0x10;
+    private static final byte MAN_FLAG_THEN_LEFT = 0x40;
+    private static final byte MAN_FLAG_THEN_RIGHT = (byte) 0x80;
 
     private final Object lock = new Object();
     private final Object writeLock = new Object();
@@ -554,7 +556,7 @@ public class RendererServer {
                                 int remainingLevel, int progressMode,
                                 int perspective) {
         return sendManeuverPacket(icon, direction, exitAngle, drivingSide, junctionAngles,
-            remainingLevel, progressMode, perspective, false, false, false, -1);
+            remainingLevel, progressMode, perspective, false, false, false, -1, 0);
     }
 
     public static final int PROGRESS_OFF=0, PROGRESS_FILL=1,
@@ -565,8 +567,15 @@ public class RendererServer {
     public boolean sendBapProgressManeuver(int icon, int direction, int exitAngle,
             int drivingSide, int[] junctionAngles, int level, int mode, int perspective,
             boolean refresh, boolean snapToRoad, int progressState) {
-        return sendManeuverPacket(icon,direction,exitAngle,drivingSide,junctionAngles,
-            level,mode,perspective,true,refresh,snapToRoad,progressState);
+        return sendBapProgressManeuver(icon, direction, exitAngle, drivingSide, junctionAngles,
+            level, mode, perspective, refresh, snapToRoad, progressState, 0);
+    }
+
+    public boolean sendBapProgressManeuver(int icon, int direction, int exitAngle,
+            int drivingSide, int[] junctionAngles, int level, int mode, int perspective,
+            boolean refresh, boolean snapToRoad, int progressState, int followingTurn) {
+        return sendManeuverPacket(icon, direction, exitAngle, drivingSide, junctionAngles,
+            level, mode, perspective, true, refresh, snapToRoad, progressState, followingTurn);
     }
 
     /** Raw lane guidance is an independent snapshot, never maneuver geometry. */
@@ -602,13 +611,16 @@ public class RendererServer {
     private boolean sendManeuverPacket(int icon, int direction, int exitAngle,
                                       int drivingSide, int[] junctionAngles,
                                       int remainingLevel, int progressMode,
-                                      int perspective, boolean bapGeometry, boolean refresh, boolean snapToRoad, int progressState) {
+                                      int perspective, boolean bapGeometry, boolean refresh, boolean snapToRoad,
+                                      int progressState, int followingTurn) {
         byte[] pkt = new byte[PKT_SIZE];
         pkt[0] = CMD_MANEUVER;
         byte flags = 0;
         if (bapGeometry) flags |= MAN_FLAG_BAP_GEOMETRY;
         if (refresh) flags |= MAN_FLAG_REFRESH;
         if (snapToRoad) flags |= MAN_FLAG_SNAP_TO_ROAD;
+        if (followingTurn == -1) flags |= MAN_FLAG_THEN_LEFT;
+        if (followingTurn == 1) flags |= MAN_FLAG_THEN_RIGHT;
         if (progressMode > 0 || progressState >= 0) flags |= MAN_FLAG_PROGRESS;
         if (progressState >= 0) {
             flags |= PROGRESS_FLAG;

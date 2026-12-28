@@ -8,6 +8,16 @@
 
 `BAPBridge` resolves the current maneuver (`maneuverOrder[0]`, never the next filled slot) once. `NavigationStack` applies the selected source's compensation modules to a fresh `ManeuverSemantics` value; the received `RouteGuidance.State` is unchanged. `ManeuverMapper` turns that value into BAP `mainElement` + `direction`. `RendererMapper` uses the same result and geometry, including whether an angle was received or is only a coarse direction hint.
 
+## Following Turn in the Virtual Cockpit
+
+Enable **CarPlay settings → Cluster & Navigation → Following Turn** to see a small **2** and a left or right arrow for a close pair of maneuvers. The option defaults to off and requires **Route Guidance**. It affects the custom renderer only. BAP FctID 23 still carries one instruction and the HUD retains its existing behavior.
+
+The current turn, ramp or fork must be visible and the route must be set. Only `maneuverOrder[1]` is eligible. Its own step length (`mDistance`, iAP2 distance between maneuvers) must be 1–200 m, independent of how far the vehicle is from the first turn. The second instruction must explicitly specify a left or right turn, including slight, sharp, end-of-road and sided highway exits. A missing slot, unknown spacing, roundabout, U-turn or arrival leaves the primary arrow alone.
+
+The 48-byte `CMD_MANEUVER` reserves flags `0x40` for left and `0x80` for right. Both clear or both set mean no second arrow. A change to this arrow alone uses `MAN_FLAG_REFRESH` so it cannot start a second push animation. The renderer waits for the current transition to settle, checks the projected route bounds and reserves room for the lane panel. It tries the upper right, then the upper left, and skips the badge when neither corner fits.
+
+Host checks cover the real route listener and packet encoding (`scripts/test_route_info.sh`), command ordering and clearing (`scripts/test_maneuver_reroute.sh`), and projected bounds (`scripts/test_maneuver_native.sh` on macOS). For in-car validation, compare a short pair and a single turn with the option off and on. Check the small popup with lane guidance, the switch to the next maneuver and a reroute. Visibility and legibility on the physical cluster still need confirmation.
+
 ## Source compensation stacks
 
 | Stack | Ordered modules before the existing mapper |

@@ -18,6 +18,11 @@ static inline void cr_decode_maneuver(const cr_cmd_t *cmd, maneuver_state_t *out
     memset(out, 0, sizeof(*out));
     out->icon = CR_MAN_ICON(p);
     if (out->icon >= ICON_COUNT) out->icon = ICON_NONE;
+    if (out->icon == ICON_TURN && (cmd->flags & MAN_FLAG_BAP_GEOMETRY)) {
+        int turn = cmd->flags & (MAN_FLAG_THEN_LEFT | MAN_FLAG_THEN_RIGHT);
+        if (turn == MAN_FLAG_THEN_LEFT) out->following_turn = -1;
+        if (turn == MAN_FLAG_THEN_RIGHT) out->following_turn = 1;
+    }
     out->direction = CR_MAN_DIRECTION(p);
     out->exit_angle = CR_MAN_EXIT_ANGLE(p) * scale;
     out->driving_side = CR_MAN_DRIVING_SIDE(p) == 1 ? 1 : 0;

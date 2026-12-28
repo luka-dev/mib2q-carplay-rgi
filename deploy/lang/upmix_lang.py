@@ -1302,6 +1302,37 @@ SOUND_PROC_TEXTS = {
     ],
 }
 
+# Keep 1610..1611 independent of the retired Touchpad Type slots.
+CM_FOLLOWING_TURN = {
+    "en": ["Following Turn", "Show a second arrow for turns up to 200 m apart"],
+    "ar": ["\u0627\u0644\u0627\u0646\u0639\u0637\u0627\u0641 \u0627\u0644\u062b\u0627\u0646\u064a", "\u0625\u0638\u0647\u0627\u0631 \u0633\u0647\u0645 \u062b\u0627\u0646\u064d \u0625\u0630\u0627 \u0643\u0627\u0646\u062a \u0627\u0644\u0645\u0633\u0627\u0641\u0629 \u0628\u064a\u0646 \u0627\u0644\u0627\u0646\u0639\u0637\u0627\u0641\u064a\u0646 \u0644\u0627 \u062a\u062a\u062c\u0627\u0648\u0632 200 \u0645"],
+    "cs": ["Druh\u00e1 odbo\u010dka", "Zobrazit druhou \u0161ipku, pokud jsou odbo\u010dky od sebe nejv\u00fd\u0161e 200 m"],
+    "da": ["Andet sving", "Vis en ekstra pil ved h\u00f8jst 200 m mellem svingene"],
+    "de": ["Zweite Abbiegung", "Zweiten Pfeil bei bis zu 200 m zwischen Abbiegungen anzeigen"],
+    "el": ["\u0394\u03b5\u03cd\u03c4\u03b5\u03c1\u03b7 \u03c3\u03c4\u03c1\u03bf\u03c6\u03ae", "\u0395\u03bc\u03c6\u03ac\u03bd\u03b9\u03c3\u03b7 \u03b4\u03b5\u03cd\u03c4\u03b5\u03c1\u03bf\u03c5 \u03b2\u03ad\u03bb\u03bf\u03c5\u03c2 \u03b3\u03b9\u03b1 \u03c3\u03c4\u03c1\u03bf\u03c6\u03ad\u03c2 \u03c0\u03bf\u03c5 \u03b1\u03c0\u03ad\u03c7\u03bf\u03c5\u03bd \u03ad\u03c9\u03c2 200 \u03bc."],
+    "es": ["Segundo giro", "Mostrar otra flecha cuando haya hasta 200 m entre giros"],
+    "fi": ["Toinen k\u00e4\u00e4nn\u00f6s", "N\u00e4yt\u00e4 toinen nuoli, jos k\u00e4\u00e4nn\u00f6sten v\u00e4li on enint\u00e4\u00e4n 200 m"],
+    "fr": ["Second virage", "Afficher une seconde fl\u00e8che si les virages sont espac\u00e9s de 200 m au plus"],
+    "hu": ["M\u00e1sodik kanyar", "M\u00e1sodik ny\u00edl, ha a k\u00e9t kanyar k\u00f6z\u00f6tt legfeljebb 200 m van"],
+    "it": ["Seconda svolta", "Mostra una seconda freccia se le svolte distano al massimo 200 m"],
+    "ja": ["\u6b21\u306e\u6b21\u306e\u66f2\u304c\u308a\u89d2", "\u66f2\u304c\u308a\u89d2\u304c200 m\u4ee5\u5185\u306b\u7d9a\u304f\u5834\u5408\u306b2\u3064\u76ee\u306e\u77e2\u5370\u3092\u8868\u793a"],
+    "ms": ["Belokan kedua", "Tunjukkan anak panah kedua jika jarak antara belokan tidak melebihi 200 m"],
+    "nb": ["Andre sving", "Vis en ekstra pil ved h\u00f8yst 200 m mellom svingene"],
+    "nl": ["Tweede afslag", "Toon een tweede pijl bij maximaal 200 m tussen afslagen"],
+    "pl": ["Drugi skr\u0119t", "Poka\u017c drug\u0105 strza\u0142k\u0119, gdy odleg\u0142o\u015b\u0107 mi\u0119dzy skr\u0119tami wynosi do 200 m"],
+    "pt": ["Segunda viragem", "Mostrar outra seta quando houver at\u00e9 200 m entre viragens"],
+    "ro": ["Al doilea viraj", "Afi\u0219eaz\u0103 a doua s\u0103geat\u0103 dac\u0103 \u00eentre viraje sunt cel mult 200 m"],
+    "ru": ["\u0412\u0442\u043e\u0440\u043e\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442", "\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0442\u044c \u0432\u0442\u043e\u0440\u0443\u044e \u0441\u0442\u0440\u0435\u043b\u043a\u0443, \u0435\u0441\u043b\u0438 \u043c\u0435\u0436\u0434\u0443 \u043f\u043e\u0432\u043e\u0440\u043e\u0442\u0430\u043c\u0438 \u043d\u0435 \u0431\u043e\u043b\u0435\u0435 200 \u043c"],
+    "sl": ["Drugi zavoj", "Poka\u017ei drugo pu\u0161\u010dico, \u010de je med zavojema najve\u010d 200 m"],
+    "sv": ["Andra sv\u00e4ngen", "Visa en extra pil vid h\u00f6gst 200 m mellan sv\u00e4ngarna"],
+    "tr": ["\u0130kinci d\u00f6n\u00fc\u015f", "D\u00f6n\u00fc\u015fler aras\u0131 mesafe en fazla 200 m ise ikinci oku g\u00f6ster"],
+    "uk": ["\u0414\u0440\u0443\u0433\u0438\u0439 \u043f\u043e\u0432\u043e\u0440\u043e\u0442", "\u041f\u043e\u043a\u0430\u0437\u0443\u0432\u0430\u0442\u0438 \u0434\u0440\u0443\u0433\u0443 \u0441\u0442\u0440\u0456\u043b\u043a\u0443, \u044f\u043a\u0449\u043e \u043c\u0456\u0436 \u043f\u043e\u0432\u043e\u0440\u043e\u0442\u0430\u043c\u0438 \u043d\u0435 \u0431\u0456\u043b\u044c\u0448\u0435 200 \u043c"],
+    "zh": ["\u7b2c\u4e8c\u4e2a\u8f6c\u5f2f", "\u4e24\u6b21\u8f6c\u5f2f\u76f8\u8ddd\u4e0d\u8d85\u8fc7 200 \u7c73\u65f6\u663e\u793a\u7b2c\u4e8c\u4e2a\u7bad\u5934"],
+    "zh_HK": ["\u7b2c\u4e8c\u500b\u8f49\u5f4e", "\u5169\u6b21\u8f49\u5f4e\u76f8\u8ddd\u4e0d\u8d85\u904e 200 \u7c73\u6642\u986f\u793a\u7b2c\u4e8c\u500b\u7bad\u5634"],
+}
+CM_FOLLOWING_LABELS = tuple(v[0] for v in CM_FOLLOWING_TURN.values())
+CM_FOLLOWING_HINTS = tuple(v[1] for v in CM_FOLLOWING_TURN.values())
+
 # Slots 1500..1524 in HMIConnectivityEvoHigh (text ids 2501500..2501524):
 #  0: TEXT_TITLE                (2501500)
 #  1: TEXT_SPATIAL              (2501501)
@@ -4272,6 +4303,9 @@ def _cm_added_foreign(have):
             bad.append(t)
     return bad
 
+def _following_foreign(have):
+    return len(have) == 2 and have[1] and have[1] not in CM_FOLLOWING_HINTS
+
 def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None):
     m = meta[n][0]
     strs, flags = ldzip.d_unpack(ldzip.inflate(raw[n]) if m == 8 else raw[n])
@@ -4319,6 +4353,10 @@ def patch(zp):
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
             a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, _cm_added_foreign)
+            if not t:
+                a2, p2, t = patch_table(n, loc, 1610, _lang(CM_FOLLOWING_TURN, loc),
+                                        CM_FOLLOWING_LABELS, meta, raw, _following_foreign)
+                a, p = a or a2, p and p2
             added += a; present += p; taken += t
             if gc: gc.collect()
     if added + present + taken == 0:

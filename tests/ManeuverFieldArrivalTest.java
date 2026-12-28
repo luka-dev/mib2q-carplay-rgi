@@ -35,6 +35,7 @@ public final class ManeuverFieldArrivalTest {
     private static final class HUD implements InvocationHandler {
         int main, direction, descriptors, distance, bar, distanceFailures, maneuverStateFailures;
         boolean barOn;
+        int descriptorCount;
         byte[] streets;
         final List<String> positionTexts = new ArrayList<String>();
         final List<String> turnToTexts = new ArrayList<String>();
@@ -47,6 +48,7 @@ public final class ManeuverFieldArrivalTest {
             }
             if (method.getName().equals("updateManeuverDescriptor")) {
                 CombiBAPNaviManeuverDescriptor[] data = (CombiBAPNaviManeuverDescriptor[]) args[0];
+                descriptorCount = data.length;
                 main = data[0].mainElement; direction = data[0].direction; descriptors++;
                 streets = data[0].sideStreets;
             }
@@ -66,7 +68,8 @@ public final class ManeuverFieldArrivalTest {
         int icon = -1, direction, angle, writes, failures, progressLevel, progressMode, progressState;
         int progressOnFollow;
         int[] junctionAngles;
-        boolean snapToRoad;
+        boolean snapToRoad, refreshed;
+        int following;
         public boolean isReady() { return true; }
         public boolean isFrameReady() { return true; }
         public boolean isConnected() { return true; }
@@ -79,10 +82,11 @@ public final class ManeuverFieldArrivalTest {
         }
         public boolean sendBapProgressManeuver(int nextIcon, int nextDirection, int nextAngle,
                 int side, int[] roads, int level, int mode, int perspective,
-                boolean refresh, boolean snap, int progress) {
+                boolean refresh, boolean snap, int progress, int followingTurn) {
             if (failures > 0) { failures--; return false; }
             progressLevel = level; progressMode = mode; progressState = progress;
             junctionAngles = roads; snapToRoad = snap;
+            following = followingTurn; refreshed = refresh;
             icon = nextIcon; direction = nextDirection; angle = nextAngle; writes++; return true;
         }
     }
@@ -354,6 +358,7 @@ public final class ManeuverFieldArrivalTest {
         tick.setAccessible(true);
         Field generation = field(BAPBridge.class, "actionBlinkGeneration");
         Field worker = field(BAPBridge.class, "actionBlinkThread");
+        Field following = field(CarPlaySettingsUi.class, "currentRgiFollowingTurn");
         Fixture f = new Fixture();
         try {
             CarPlaySettingsUi.selectRgiCountdown(1);
@@ -362,11 +367,17 @@ public final class ManeuverFieldArrivalTest {
                 + "maneuver_list:s:0\nm0_type:n:2\nm0_junction_type:n:0\nm0_distance:n:100\ndist_maneuver_m:n:100\n");
             check(f.hud.barOn && f.hud.bar == 100 && f.renderer.progressLevel == 16
                 && f.renderer.progressState == RendererServer.PROGRESS_COUNTDOWN, "countdown initial geometry");
+            following.setInt(null, 1);
+            f.feed("maneuver_count:n:2\nmaneuver_list:s:0,5\nm0_ver:n:1\nm0_type:n:2\n"
+                + "m0_junction_type:n:0\nm0_distance:n:100\nm5_ver:n:3\nm5_type:n:1\nm5_distance:n:80\n");
+            check(f.renderer.following == -1 && f.renderer.progressState == RendererServer.PROGRESS_COUNTDOWN,
+                "following turn and countdown must share initial geometry");
             for (int distance : new int[]{75, 20, 19, 10, 1}) {
                 f.feed("dist_maneuver_m:n:" + distance + "\n");
                 check(f.hud.barOn && f.hud.bar == distance && f.renderer.progressLevel == distance * 16 / 100
                     && f.renderer.progressState == RendererServer.PROGRESS_COUNTDOWN, "steady countdown " + distance);
                 check(worker.get(f.bridge) == null, "steady mode started a blink worker");
+                check(f.renderer.following == -1, "countdown lost the following turn");
             }
             CarPlaySettingsUi.selectRgiCountdown(0);
             f.replay();
@@ -384,6 +395,9 @@ public final class ManeuverFieldArrivalTest {
                 tick.invoke(f.bridge, oldGeneration);
                 check(f.hud.bar == 0 && f.renderer.progressState == RendererServer.PROGRESS_BLINK_LOW,
                     "countdown needs the same live blink phase as the HUD");
+                f.feed("m5_type:n:2\n");
+                check(f.renderer.following == 1 && f.renderer.refreshed && f.renderer.progressState == RendererServer.PROGRESS_BLINK_LOW,
+                    "changing the following turn must preserve the blink phase");
                 f.feed("dist_maneuver_m:n:0\n");
                 CarPlaySettingsUi.selectRgiBlink(0);
             }
@@ -392,11 +406,15 @@ public final class ManeuverFieldArrivalTest {
                 && f.renderer.progressState == RendererServer.PROGRESS_COUNTDOWN && f.renderer.progressLevel == 1,
                 "disabling blink during a distance gap must recover true remaining progress");
             check(!((Boolean) tick.invoke(f.bridge, oldGeneration)).booleanValue(), "old blink worker survived");
+            f.feed("m5_distance:n:201\n");
+            check(f.renderer.following == 0 && f.renderer.progressState == RendererServer.PROGRESS_COUNTDOWN,
+                "removing the following turn must preserve countdown");
             f.feed("dist_maneuver_m:n:101\n");
             check(!f.hud.barOn && f.renderer.progressState == RendererServer.PROGRESS_OFF,
                 "countdown escaped action zone");
         } finally {
             f.close();
+            following.setInt(null, 0);
             CarPlaySettingsUi.selectRgiCountdown(0);
             CarPlaySettingsUi.selectRgiBlink(1);
         }
@@ -950,12 +968,88 @@ public final class ManeuverFieldArrivalTest {
             resetStatusState();
         }
     }
+    private static void followingTurns() throws Exception {
+        Class<?> settings = com.luka.carplay.connectivity.CarPlaySettingsUi.class;
+        Field enabled = field(settings, "currentRgiFollowingTurn");
+        Field preview = field(settings, "currentRgiFar");
+        int saved = preview.getInt(null);
+        Fixture f = new Fixture();
+        try {
+            f.feed("route_generation:n:801\nroute_state:n:1\nmaneuver_count:n:3\nmaneuver_list:s:0,7,1\n"
+                + "m0_ver:n:1\nm0_type:n:23\nm0_distance:n:5000\ndist_maneuver_m:n:500\n"
+                + "m7_ver:n:3\nm7_type:n:47\nm7_distance:n:100\nm1_ver:n:1\nm1_type:n:2\nm1_distance:n:80\n");
+            Renderer r = f.renderer;
+            check(enabled.getInt(null) == 0 && r.icon == RendererMapper.ICON_TURN && r.following == 0,
+                "following turn default must leave the exit ramp alone");
+            int primary = r.angle, hud = f.hud.direction;
+            enabled.setInt(null, 1);
+            f.replay();
+            check(r.following == -1 && r.refreshed && r.angle == primary && f.hud.direction == hud
+                && f.hud.descriptorCount == 1, "the HUD keeps just the primary maneuver");
+            f.feed("m7_distance:n:201\n");
+            check(r.following == 0 && r.refreshed, "201 m between turns must suppress the second");
+            int writes = r.writes;
+            f.feed("dist_maneuver_m:n:150\n");
+            check(r.writes == writes, "vehicle distance is not the distance between turns");
+            f.feed("m7_distance:n:200\n");
+            check(r.following == -1 && r.writes == writes+1 && r.refreshed, "late distance at 200 m");
+            f.feed("m7_distance:n:1\n");
+            check(r.writes == writes+1, "unchanged arrow must not resend geometry");
+            f.feed("m7_distance:n:0\n");
+            check(r.following == 0, "zero spacing must not invent a second turn");
+            f.feed("m7_distance:n:100\nm7_type:n:4\n");
+            check(r.following == 0, "unsupported type must not skip to a later slot");
+            f.feed("m7_type:n:1\nm7_junction_type:n:1\n");
+            check(r.following == 0, "roundabout junction must not use a simple turn");
+            f.feed("m7_junction_type:n:0\n");
+            check(r.following == -1, "known left restored");
+            f.feed("m7_ver:n:4\nm7_type:n:2\n");
+            check(r.following == 0, "new slot version cannot inherit spacing");
+            r.failures = 1;
+            f.feed("m7_distance:n:80\n");
+            check(r.following == 0, "failed enqueue was published");
+            f.replay();
+            check(r.following == 1 && r.refreshed, "right turn replay after failure");
+            f.feed("maneuver_list:s:0\n");
+            check(r.following == 0, "count cannot supply a missing list entry");
+            f.feed("maneuver_list:s:0,1\n");
+            check(r.following == 1 && r.angle == primary && f.hud.direction == hud, "restored ordered list");
+            f.feed("m0_type:n:6\n");
+            check(r.following == 0, "roundabout entry is not a primary turn");
+            f.feed("m0_type:n:1\n");
+            check(r.following == 1 && !r.refreshed, "ordinary left then right");
+            f.feed("maneuver_list:s:0,0\n");
+            check(r.following == 0, "duplicate slot cannot be its own second turn");
+            f.feed("maneuver_list:s:0,1\n");
+            check(r.following == 1, "list correction restores second turn");
+            preview.setInt(null, com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_FAR_STRAIGHT);
+            f.feed("dist_maneuver_m:n:8000\n");
+            check(r.icon == RendererMapper.ICON_APPROACH && r.following == 0,
+                "far preview cannot expose the following turn ahead of the primary");
+            f.feed("dist_maneuver_m:n:100\n");
+            check(r.icon == RendererMapper.ICON_TURN && r.following == 1, "both turns return near the junction");
+            enabled.setInt(null, 0);
+            f.replay();
+            check(r.following == 0 && r.refreshed, "disabling clears cached arrow");
+            enabled.setInt(null, 1);
+            f.replay();
+            f.feed("route_generation:n:802\nroute_state:n:1\nmaneuver_count:n:2\nmaneuver_list:s:0,1\n"
+                + "m0_ver:n:1\nm0_type:n:2\n");
+            check(r.following == 0, "new route must not inherit second turn");
+        } finally {
+            preview.setInt(null, saved);
+            enabled.setInt(null, 0);
+            f.close();
+        }
+    }
+
     private static void resetStatusState() {
         AltScreenModule.setFarHold(false);
         com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
     }
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
+        followingTurns();
         sourceStacks();
         missingJunction();
         farStraightTransition();

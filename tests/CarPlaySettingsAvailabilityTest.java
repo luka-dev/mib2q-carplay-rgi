@@ -24,7 +24,7 @@ import java.util.List;
 /** Real shipping screen builder/models and stock CN/US/EU widgets, without native graphics.
  * The framework event queue and fonts are substituted; no installed settings are written. */
 public final class CarPlaySettingsAvailabilityTest {
-    static final int CLUSTER_EXTRAS = 2;
+    static final int CLUSTER_EXTRAS = 3;
     static final Class<?> UI = CarPlaySettingsUi.class;
     static final LogChannel LOG = new LogChannel() {
         public void log(int a,String b,Object c,Object d,Object e,Object f,long g,long h,long i,int j,Throwable k) {}
@@ -99,6 +99,21 @@ public final class CarPlaySettingsAvailabilityTest {
         check(CarPlaySettingsUi.isRgiCountdownEnabled() && !CarPlaySettingsUi.isRgiBlinkEnabled(),"blink changed countdown");
         countdown.itemSelected(0,0);
         blink.itemSelected(1,0);
+        invoke(bank,"createModel",new Class[]{int.class},CarPlaySettingsUi.MODEL_RGI_FOLLOWING_TURN % 100000);
+        ChoiceModel following=(ChoiceModel)field(UI,"rgiFollowingTurnModel").get(null);
+        check(following!=null && following.getValue()==0 && !CarPlaySettingsUi.isRgiFollowingTurn(),"Following Turn defaults off");
+        following.itemSelected(1,0);
+        check(following.getValue()==1 && CarPlaySettingsUi.isRgiFollowingTurn(),"Following Turn can be enabled");
+        countdown.itemSelected(1,0);
+        blink.itemSelected(0,0);
+        check(CarPlaySettingsUi.isRgiFollowingTurn() && CarPlaySettingsUi.isRgiCountdownEnabled()
+            && !CarPlaySettingsUi.isRgiBlinkEnabled(), "three guidance options must remain independent");
+        following.itemSelected(0,0);
+        check(CarPlaySettingsUi.isRgiCountdownEnabled() && !CarPlaySettingsUi.isRgiBlinkEnabled(),
+            "following turn changed progress settings");
+        countdown.itemSelected(0,0);
+        blink.itemSelected(1,0);
+        check(following.getValue()==0 && !CarPlaySettingsUi.isRgiFollowingTurn(),"Following Turn can be disabled");
         ChoiceModel wiredRem=(ChoiceModel)field(UI,"wiredReminderOnlyModel").get(null);
         check(wiredRem!=null && wiredRem.getValue()==1,"wiredReminderOnlyModel must default ON");
         wiredRem.itemSelected(0,0);
@@ -175,10 +190,13 @@ public final class CarPlaySettingsAvailabilityTest {
             check(screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING).length==1,"missing rgi_far_timing row");
             MenuItemController countdown=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_COUNTDOWN)[0];
             MenuItemController blink=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_BLINK)[0];
-            check(menu.getChild(17)==countdown && countdown.getType()==MenuItemController.TYPE_CHECKBOX,
+            check(menu.getChild(18)==countdown && countdown.getType()==MenuItemController.TYPE_CHECKBOX,
                 "missing countdown checkbox after preview timing");
-            check(menu.getChild(18)==blink && blink.getType()==MenuItemController.TYPE_CHECKBOX,
+            check(menu.getChild(19)==blink && blink.getType()==MenuItemController.TYPE_CHECKBOX,
                 "missing blink checkbox after countdown");
+            MenuItemController following=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_FOLLOWING_TURN)[0];
+            check(following.getType()==MenuItemController.TYPE_CHECKBOX && menu.getChild(14)==following,
+                "Following Turn must sit after Route Guidance");
             HMIView[] mapViewViews=screen.findViews(CarPlaySettingsUi.MODEL_ALT_MAP_VIEW);
             check(mapViewViews!=null && mapViewViews.length==1,"missing alt_map_view row");
             MenuItemController mapViewRow=(MenuItemController)mapViewViews[0];
@@ -248,6 +266,7 @@ public final class CarPlaySettingsAvailabilityTest {
             MenuItemController farTiming=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING)[0];
             check(farTiming.getType()==MenuItemController.TYPE_COMBO_BOX,"rgi_far_timing must be a combo");
             invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(following.isEnabled(),"Following Turn must be available with Route Guidance");
             check(mapViewRow.isEnabled(),"alt_map_view must be enabled when CarPlay on Cluster is On");
             check(scaleRow.isEnabled(),"alt_scale must be enabled when CarPlay on Cluster is On");
             put(UI,null,"currentAltScreen",Integer.valueOf(CarPlaySettingsUi.ALTSCREEN_OFF));
@@ -265,6 +284,7 @@ public final class CarPlaySettingsAvailabilityTest {
             check(farTiming.isEnabled(),"rgi_far_timing must enable when Hidden");
             put(UI,null,"currentRgiEnabled",CarPlaySettingsUi.RGI_ENABLED_OFF);
             invoke(null,"syncMenuEnabledStates",new Class[0]);
+            check(!following.isEnabled(),"Following Turn must grey out with Route Guidance off");
             check(!farTiming.isEnabled(),"rgi_far_timing must grey out when Route Guidance is Off");
             check(!countdown.isEnabled() && !blink.isEnabled(),"progress must grey out with Route Guidance off");
             put(UI,null,"currentRgiEnabled",CarPlaySettingsUi.RGI_ENABLED_ON);

@@ -154,7 +154,35 @@ void render_set_global_alpha(float a) {
 }
 void render_set_route_progress(float f, float p, float g, int c) { (void)f; (void)p; (void)g; (void)c; }
 void render_set_viewport(int w, int h) { (void)w; (void)h; }
-void render_begin_frame(void) {}
+/* Record the last frame's secondary geometry independently of the decoder. */
+static float t_bounds[] = {108, 40, 204, 125};
+static cr_rect_t t_clip;
+static int t_overlay, t_tip, t_invalid_mesh;
+void render_get_content_framing(float *x, float *y, float *d) { *x = *y = *d = 0; }
+void render_build_framing_matrix(float m[16], float aspect, float dolly) {
+    (void)aspect; (void)dolly;
+    render_get_layout_matrix(m);
+}
+int cr_scene_project_bounds(const cr_scene_t *s, const float m[16], float b[4], float head[4]) {
+    (void)s; (void)m; (void)head;
+    memcpy(b, t_bounds, sizeof(t_bounds));
+    return 1;
+}
+void render_begin_frame(void) { t_tip = 0; }
+void render_begin_overlay(cr_rect_t clip) { t_clip = clip; t_overlay++; }
+void render_end_overlay(void) { t_overlay--; }
+void render_overlay_mesh(const float *xy, int n, float x, float y, float r, float g, float b, float a) {
+    (void)r; (void)g; (void)b;
+    if (t_overlay != 1 || n % 3 || a <= 0 || a > 1 || g_engine.phase != ENGINE_IDLE) t_invalid_mesh++;
+    for (int i = 0; i < n; i++) {
+        float px = x + xy[2*i], py = y + xy[2*i+1];
+        if (px < t_clip.x || px > t_clip.x + t_clip.w || py < t_clip.y
+                || py > t_clip.y + t_clip.h - CR_LANE_PANEL_HEIGHT - CR_LANE_PANEL_FADE_Y
+                || (px >= t_bounds[0] && px <= t_bounds[2] && py >= t_bounds[1]))
+            t_invalid_mesh++;
+    }
+    if (n == 15) t_tip = xy[2*(n-2)] < 0 ? -1 : 1;
+}
 void render_end_frame(void) {}
 void render_shutdown(void) {}
 
@@ -236,6 +264,12 @@ static void t_op(cr_cmd_t *c, char op) {
     case 'D': t_man(c, 0, CR_PROGRESS_COUNTDOWN, 9, 0); break;
     case 'd': t_prog(c, CR_PROGRESS_COUNTDOWN, 3); break;
     case 'r': t_man(c, 0, CR_PROGRESS_FILL, 3, 1); break;    /* roads-only REFRESH */
+    case 'L': case 'R': case 'X':
+        t_man(c, 0, CR_PROGRESS_FILL, 3, op != 'L');
+        c->flags |= MAN_FLAG_BAP_GEOMETRY;
+        if (op != 'R') c->flags |= MAN_FLAG_THEN_LEFT;
+        if (op != 'L') c->flags |= MAN_FLAG_THEN_RIGHT;
+        break;
     case 'f': t_prog(c, CR_PROGRESS_FILL, 1); break;
     case 'l': t_prog(c, CR_PROGRESS_BLINK_LOW, 0); break;
     case 'h': t_prog(c, CR_PROGRESS_BLINK_HIGH, 0); break;
@@ -299,6 +333,9 @@ static void t_run(const char *seq, int packing, const char *packing_name) {
     renderer_application_main(1, argv);
 
     if (t_iter < t_nb) { t_fail(seq, packing_name, "renderer loop exited early"); return; }
+    int side = seq[last_man] == 'L' ? -1 : seq[last_man] == 'R' ? 1 : 0;
+    if (t_overlay || t_invalid_mesh || t_tip != side || g_engine.current.following_turn != side)
+        t_fail(seq, packing_name, "wrong or unsafe secondary arrow");
     if (g_cleared)
         t_fail(seq, packing_name, "renderer still in cleared/blank state after final MANEUVER");
     else if (!g_engine.has_current || g_engine.current.icon != expect.icon
@@ -442,6 +479,9 @@ static void t_cap_run(const char *name, const char *seq, int spread) {
 
 int main(void) {
     static const char *seqs[] = {
+        /* Paired turn, late refresh, invalid flags, clear and replacement. */
+        "CL", "CLR", "CR", "CLX", "CLr", "LCA", "ACL", "ACLR", "ACLA",
+        "CLd", "CRd", "CLaRd", "CDLd", "CLRlhd", "CLdCRd",
         /* identical maneuver after CLEAR, progress/blink phases around it */
         "AfCAlhl", "AfCAhlh", "AlhCAlhl",
         /* double / triple / rapid CLEAR-MANEUVER cycles */
@@ -465,6 +505,19 @@ int main(void) {
     }
     for (s = 0; s < sizeof(seqs) / sizeof(seqs[0]); s++)
         for (p = 0; p < 3; p++) { t_run(seqs[s], (int)p, names[p]); runs++; }
+
+    /* Force corner fallback, then occupy both corners. */
+    t_bounds[2] = 260;
+    t_bounds[0] = 123;
+    t_run("CL", 0, "upper-left"); runs++;
+    t_bounds[0] = 60;
+    t_tip = 0;
+    cr_rect_t visible;
+    render_get_visible_area(&visible, NULL);
+    draw_following_turn(visible);
+    if (t_tip || t_overlay || t_invalid_mesh)
+        t_fail("CL", "no-room", "badge overlapped primary geometry");
+    t_bounds[0] = 108; t_bounds[2] = 204;
 
     /* Captured field sequences: one drain, and spread over frames ~200 ms apart. */
     t_cap_run("captured-omitted-distance/burst",  "EPCPPPM", 0);

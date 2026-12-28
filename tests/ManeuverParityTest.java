@@ -178,6 +178,15 @@ public final class ManeuverParityTest {
             b=a.pendingPacket(); check((b[1]&32)!=0 && (b[1]&2)!=0 && b[7]==18 && b[44]==state && b[46]==level && b[47]==mode,
                 "inline progress overwrote geometry or omitted off");
         }
+        for(int state=0;state<=4;state++) for(int side:new int[]{-1,0,1}) {
+            a.reset();
+            check(a.renderer.sendBapProgressManeuver(2,1,90,0,new int[18],11,1,1,true,false,
+                state,side),"following turn packet");
+            b=a.pendingPacket();
+            int flags=47 | (side<0 ? 64 : side>0 ? 128 : 0);
+            check(b.length==48 && (b[1]&255)==flags && b[7]==18 && b[44]==state && b[46]==11,
+                "following turn changed progress, junctions or refresh");
+        }
         a.reset();check(a.renderer.sendProgress(0,1,-1),"legacy empty"); b=latest(a);
         check(b[1]==0 && b[4]==0,"legacy sender must stay unmarked");
         a.reset();RouteGuidance.State blinking=a.state(2,90,0,0,0,new int[]{-90,0,90});

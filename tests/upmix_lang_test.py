@@ -1,6 +1,6 @@
 # upmix_lang_test.py - deploy/lang/upmix_lang.py on a synthetic lang_data.zip:
 # slots 1000..1054 in every Sound locale (incl. SoundProcessingMenu 1010..1054),
-# slots 1500..1607 in every Connectivity locale (incl. 5.1.2 hints, Assign App, Dest Sharing, Map View, Touchpad/Buttons, Cluster Scale, Wired Reminder, Cursor Click Options, Hidden SSID Warning, turn progress),
+# slots 1500..1607 and 1610..1611 in every Connectivity locale (incl. 5.1.2 hints, Assign App, Dest Sharing, Map View, Touchpad/Buttons, Cluster Scale, Wired Reminder, Cursor Click Options, Hidden SSID Warning, turn progress),
 # Off from slot 303, uk/ua alias, English for an unknown locale, other entries
 # byte-identical, idempotent, someone else's text in the slots never overwritten.
 # python3 tests/upmix_lang_test.py
@@ -62,7 +62,12 @@ assert xx[1010:1055] == upmix_lang.SOUND_PROC_TEXTS["en"]
 
 cm_ru = strings(z, "resources/HMIConnectivityEvoHigh/strings_ru_RU.data")[0]
 assert cm_ru[1500:1608] == upmix_lang.cm_texts("ru_RU"), cm_ru[1500:1608]
-assert len(cm_ru) == 1608
+assert len(cm_ru) == 1612
+assert cm_ru[1610:] == upmix_lang.CM_FOLLOWING_TURN["ru"]
+assert ua_cm[1610:] == uk_cm[1610:] == upmix_lang.CM_FOLLOWING_TURN["uk"]
+assert set(upmix_lang.CM_TEXTS) == set(upmix_lang.CM_FOLLOWING_TURN)
+for label, hint in upmix_lang.CM_FOLLOWING_TURN.values():
+    assert label and hint and "200" in hint
 assert len(upmix_lang.cm_texts("en_US")) == 108
 
 for loc, vals in upmix_lang.CM_TEXTS.items():
@@ -131,8 +136,8 @@ assert raw["resources/HMICarEvoHigh/strings_ru_RU.data"] == car_before
 once = open(z, "rb").read()
 assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once            # idempotent
 
-# upgrade from older 25-slot..104-slot Connectivity installs extends cleanly to 108 slots
-for old_end in (1525, 1567, 1579, 1583, 1585, 1589, 1591, 1596, 1598, 1602, 1604):
+# Upgrades from previous Connectivity versions include the independent Following Turn pair.
+for old_end in (1525, 1567, 1579, 1583, 1585, 1589, 1591, 1596, 1598, 1602, 1604, 1608):
     names, meta, raw = ldzip.zip_read(once)
     ck = "resources/HMIConnectivityEvoHigh/strings_ru_RU.data"
     cs, cfl = ldzip.d_unpack(raw[ck]); body = ldzip.d_pack(cs[:old_end], cfl[:old_end])
@@ -156,7 +161,15 @@ cs, cfl = ldzip.d_unpack(raw[ck])
 body = ldzip.d_pack(cs[:1604] + ["", "", "", "", "Other mod"], bytearray(cfl[:1604]) + bytearray([0, 0, 0, 0, 8]))
 raw[ck] = body; meta[ck] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
-assert upmix_lang.patch(z) == 0 and strings(z, ck)[0] == cs + ["Other mod"]
+assert upmix_lang.patch(z) == 0 and strings(z, ck)[0] == cs[:1608] + ["Other mod", ""] + cs[1610:]
+
+# A standalone Following Turn installation left 1604..1609 empty.
+names, meta, raw = ldzip.zip_read(once)
+body = ldzip.d_pack(cs[:1604] + [""] * 6 + cs[1610:],
+                    bytearray(cfl[:1604]) + bytearray(6) + bytearray(cfl[1610:]))
+raw[ck] = body; meta[ck] = (0, ldzip.crc32(body), len(body))
+open(z, "wb").write(ldzip.zip_write(names, meta, raw))
+assert upmix_lang.patch(z) == 0 and open(z, "rb").read() == once
 
 # MicroPython compatibility guard: pure ASCII and no bytearray subscript deletion (del x[...])
 for _script in ("upmix_lang.py", "ldzip.py"):
@@ -222,7 +235,7 @@ raw[k] = body; meta[k] = (0, ldzip.crc32(body), len(body))
 open(z, "wb").write(ldzip.zip_write(names, meta, raw))
 assert upmix_lang.patch(z) == 1 and strings(z, k)[0][1011] == "Other mod"
 
-# someone else's text in Connectivity slots 1596..1607 after a recognized block: never overwritten
+# Preserve foreign text in newly allocated Connectivity slots even after a recognized block.
 for base_slot, bad_tail in (
     (1596, ["Other mod"]),
     (1596, ["", "Other mod"]),
@@ -235,6 +248,8 @@ for base_slot, bad_tail in (
     (1604, ["Other mod"]),
     (1604, ["", "", "", "Other mod"]),
     (1604, ["Other mod", "", "Round (A4/A5)", "Other shape", "Extra"]),
+    (1610, ["Other mod"]),
+    (1611, ["Other mod"]),
 ):
     names, meta, raw = ldzip.zip_read(once)
     ck = "resources/HMIConnectivityEvoHigh/strings_ru_RU.data"
@@ -293,4 +308,4 @@ if os.path.exists(_audi_font_path):
                 _w = _af.getlength(_sp[_i])
                 assert _w <= 545.0, f"SP[{_i}] {_loc} exceeds 1-line safe width ({_w:.1f}px > 545px): {_sp[_i]}"
 
-print("upmix_lang_test: Tone 1000..1054, Connectivity 1500..1607, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")
+print("upmix_lang_test: Tone 1000..1054, Connectivity 1500..1607 + 1610..1611, uk/ua alias, 25 langs, upgrades, foreign-slot protection PASS")

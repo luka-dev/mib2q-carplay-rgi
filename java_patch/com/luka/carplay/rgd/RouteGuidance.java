@@ -28,7 +28,7 @@ public class RouteGuidance implements CarplayBus.Listener {
      * 0=NO_ROUTE_SET, 1=ROUTE_SET, 2=ARRIVED, 3=LOADING, 4=LOCATING, 5=REROUTING, 6=PROCEED_TO_ROUTE
      */
     private static final int ROUTE_STATE_NO_ROUTE_SET = 0;
-    private static final int ROUTE_STATE_ROUTE_SET = 1;
+    static final int ROUTE_STATE_ROUTE_SET = 1;
     private static final int ROUTE_STATE_REROUTING = 5;
     /* MHI3 accepts every maneuver update while routeGuidanceState == 5; that rule
      * lives in the hook (rgd_hook.c, RGD_STATE_REROUTING), not here. */
