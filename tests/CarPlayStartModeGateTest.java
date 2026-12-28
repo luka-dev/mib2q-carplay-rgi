@@ -7,6 +7,13 @@ import com.luka.carplay.core.CarPlayStartModeGate.Sink;
 import com.luka.carplay.core.CarPlayStartModeGate.StartToken;
 import com.luka.carplay.core.CarPlayStartModeGate.WriterPermit;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
+import com.luka.carplay.input.MainScreenTrace;
+import com.luka.carplay.framework.Log;
+import com.luka.carplay.bus.CarplayBus;
+import com.luka.carplay.telephony.GatedPhoneService;
+import de.audi.atip.interapp.combi.bap.phone.CombiBAPServicePhone;
+import de.audi.atip.interapp.combi.bap.phone.data.FsgSetup;
+import de.audi.app.terminalmode.dsi.IAppState;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.INightDayModeHandler;
 import de.audi.app.terminalmode.ITerminalLogger;
@@ -234,6 +241,8 @@ public final class CarPlayStartModeGateTest {
         final List<Integer> sentUi = Collections.synchronizedList(new ArrayList<Integer>());
         final List<String> sentUi2 = Collections.synchronizedList(new ArrayList<String>());
         final List<Integer> forwardedAudioTypes = Collections.synchronizedList(new ArrayList<Integer>());
+        final List<Integer> forwardedPhoneOwners = new CopyOnWriteArrayList<>();
+        final List<Integer> sentRotary = new CopyOnWriteArrayList<>();
         final AtomicInteger startCount = new AtomicInteger();
         final AtomicInteger rejectedNoSession = new AtomicInteger();
         final AtomicInteger rejectedNoClient = new AtomicInteger();
@@ -343,6 +352,8 @@ public final class CarPlayStartModeGateTest {
                         String url = (String)a[0];
                         sentUi2.add(url);
                         logEvents.add("UI2:" + url);
+                    } else if ("postRotaryEvent".equals(name)) {
+                        sentRotary.add((Integer)a[0]);
                     }
                     return defaultVal(m.getReturnType());
                 });
@@ -420,6 +431,11 @@ public final class CarPlayStartModeGateTest {
                 new Class<?>[]{ICarplayDSIControllerListener.class}, (p, m, a) -> {
                     if ("updateMainAudioType".equals(m.getName())) {
                         forwardedAudioTypes.add((Integer)a[0]);
+                    } else if ("updateMode".equals(m.getName())) {
+                        for (IAppState app : (IAppState[])a[0]) {
+                            if (app != null && app.getAppStateId() == IAppState.APPLICATIONID_PHONE)
+                                forwardedPhoneOwners.add(app.getOwner());
+                        }
                     }
                     return null;
                 });
@@ -4469,7 +4485,131 @@ public final class CarPlayStartModeGateTest {
         passed++;
     }
 
+    /* Feed the registered wireless telephony callback without a socket or a phone. */
+    private static void wirelessCall(boolean active) throws Exception {
+        Field f = CarplayBus.class.getDeclaredField("listeners");
+        f.setAccessible(true);
+        CarplayBus.Listener[] listeners = (CarplayBus.Listener[])f.get(CarplayBus.getInstance());
+        byte[] frame = (active ? "c.n:i:1\nc.0.id:s:fixture\nc.0.st:i:1\nc.0.dir:i:1\n" : "c.n:i:0\n")
+            .getBytes("UTF-8");
+        listeners[CarplayBus.EVT_TEL_CALLS].onFrame(CarplayBus.EVT_TEL_CALLS, 0, frame, frame.length);
+        check(GatedPhoneService.hasActiveCalls() == active, "wireless call transition");
+    }
+
+    private static void exerciseCallAndReentry(Harness h, org.dsi.ifc.carplay.Resource[] phone) throws Exception {
+        h.sentRotary.clear();
+        h.sentUi.clear();
+        h.sentModes.clear();
+        /* #197: the phone keeps the screen while PHONE takes ownership.
+         * Exercise local input independently of any app or video decoder. */
+        wirelessCall(true);
+        h.listener.updateMode(phone, new AppState[]{
+            new AppState(DSICarplay.APPLICATIONID_PHONE, DSICarplay.APPLICATIONOWNER_DEVICE, 0)}, 1);
+        h.drainTm();
+        check(h.isScreenOwnedByDevice() && h.forwardedPhoneOwners.equals(Arrays.asList(2)),
+            "PHONE reached TM while DEVICE retained the screen");
+        h.lc.getKeyEventController().updateRotary(-1);
+        check(h.sentRotary.equals(Arrays.asList(-1)) && h.sentUi.isEmpty() && h.sentModes.isEmpty(),
+            "input during the call reaches DSI without requesting screen changes");
+
+        /* #236: call ends, MMI takes the screen, then the driver reopens CarPlay. */
+        wirelessCall(false);
+        h.listener.updateMode(phone, new AppState[]{
+            new AppState(DSICarplay.APPLICATIONID_PHONE, DSICarplay.APPLICATIONOWNER_UNKNOWN, 0)}, 1);
+        h.tmState.setOwnerForResource(Resource.SCREEN, ResourceOwner.MAINUNIT);
+        h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{new org.dsi.ifc.carplay.Resource(2, 1)},
+            new AppState[0], 1);
+        h.drainTm();
+        check(!h.isScreenOwnedByDevice() && h.forwardedPhoneOwners.equals(Arrays.asList(2, 0)),
+            "PHONE released and MMI took the screen, owners=" + h.forwardedPhoneOwners
+                + ", screenOwnedByDevice=" + h.isScreenOwnedByDevice());
+        h.ctrl.requestUI(0);
+        h.drainTm();
+        check(h.sentUi.equals(Arrays.asList(0)) && h.sentUi2.isEmpty() && !h.isScreenOwnedByDevice(),
+            "one generic UI request, awaiting ownership report");
+        h.tmState.setOwnerForResource(Resource.SCREEN, ResourceOwner.DEVICE);
+        h.listener.updateMode(phone, new AppState[0], 1);
+        h.drainTm();
+        h.lc.getKeyEventController().updateRotary(1);
+        check(h.isScreenOwnedByDevice() && h.sentRotary.equals(Arrays.asList(-1, 1)),
+            "DEVICE regained the screen and input reached DSI");
+    }
+
+    private static void testMainScreenTrace() throws Exception {
+        /* Redirect the ordinary async logger before its first write. The
+         * final marker drains the queue without a sleep or a filesystem log. */
+        List<String> trace = new CopyOnWriteArrayList<>();
+        CountDownLatch drained = new CountDownLatch(1);
+        Field file = Log.class.getDeclaredField("file");
+        Field tried = Log.class.getDeclaredField("fileTried");
+        file.setAccessible(true);
+        tried.setAccessible(true);
+        file.set(null, new java.io.PrintStream(new java.io.ByteArrayOutputStream()) {
+            public void println(String line) {
+                String tag = "[MainScreen] ";
+                int idx = line.indexOf(tag);
+                if (idx >= 0) trace.add(line.substring(idx + tag.length()));
+                if (line.endsWith("[Test] drained")) drained.countDown();
+            }
+        });
+        tried.setBoolean(null, true);
+        try {
+            Log.setLevel(Log.W);
+            GatedPhoneService service = new GatedPhoneService(noop(CombiBAPServicePhone.class));
+            service.updateFsgSetup(new FsgSetup.Builder().setMobileConnectionType(5).build());
+            Log.setLevel(Log.I);
+            MainScreenTrace.inputReturned(); // a non-verbose call must not arm a future trace
+            Harness h = new Harness();
+            h.initController();
+            TMDevice dev = makeDevice("AA:78", SmartphoneManager.SmartphoneType.CARPLAY, true,
+                TMDevice.ConnectionState.ACTIVATING);
+            h.tmState.setOwnerForResource(Resource.SCREEN, ResourceOwner.DEVICE);
+            h.startRvcSession(dev);
+            h.tmState.allowAccessTo(Resource.SCREEN);
+            h.ctrl.requestModeChange(new IDSIAppState[0],
+                new IDSIResource[]{dsiRes(2, 1, 4, 1, 0, 1, 1)}, "requestConstraintsChange");
+            h.ctrl.requestUI(0);
+            h.activate(dev);
+            org.dsi.ifc.carplay.Resource[] phone = {new org.dsi.ifc.carplay.Resource(2, 2)};
+            h.listener.responseModeChange(new org.dsi.ifc.carplay.Resource[]{new org.dsi.ifc.carplay.Resource(2, 1)},
+                new AppState[0], 0); // invalid owner report must be ignored
+            h.listener.responseModeChange(phone, new AppState[0], 1);
+            for (int k = 0; k < 100; ++k) {
+                h.listener.responseModeChange(phone, new AppState[0], 1);
+                h.lc.getKeyEventController().updateRotary(1);
+            }
+            AtomicReference<Throwable> error = new AtomicReference<>();
+            Thread worker = new Thread(() -> {
+                try { exerciseCallAndReentry(h, phone); }
+                catch (Throwable t) { error.set(t); }
+            });
+            worker.setDaemon(true);
+            worker.start();
+            joinChecked(worker, error, "call input and menu re-entry");
+            /* A separate targeted request must never expose its parked URL. */
+            h.setPendingTelUrl("tel:private", System.currentTimeMillis());
+            h.ctrl.requestUI(0);
+            h.listener.responseModeChange(phone, new AppState[0], 1);
+            h.lc.getKeyEventController().updateRotary(1);
+            h.deinitController();
+            Log.i("Test", "drained");
+            check(drained.await(2, TimeUnit.SECONDS), "trace writer stalled");
+            check(trace.equals(Arrays.asList("requestModeChange transfer=4 deferred=true", "requestUI(0)",
+                "owner=DEVICE", "first input returned", "first input returned", "owner=MAINUNIT",
+                "requestUI(0)", "owner=DEVICE", "first input returned",
+                "requestUI2", "owner=DEVICE", "first input returned")),
+                "main screen trace must be bounded and omit the parked URL: " + trace);
+        } finally {
+            Log.setLevel(Log.W);
+            file.set(null, null);
+            tried.setBoolean(null, false);
+            MainScreenTrace.reset();
+        }
+        passed++;
+    }
+
     public static void main(String[] args) throws Exception {
+        testMainScreenTrace();
         testDump002AndT4Lifecycle();
         testAppOnlyAndCallerMutation();
         testCoalescingMatrix();

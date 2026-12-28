@@ -1,5 +1,6 @@
 package de.audi.app.terminalmode.dsi.carplay;
 
+import com.luka.carplay.input.MainScreenTrace;
 import com.luka.carplay.telephony.CarPlayDisclaimerSkip;
 import com.luka.carplay.telephony.GatedPhoneService;
 import de.audi.app.terminalmode.IContext;
@@ -762,9 +763,11 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
              * never replace requestUI(0) with it while off-screen, otherwise an iOS drop of
              * app:<bundle> (e.g. Enhanced Integration disabled) leaves the CarPlay widget black. */
             if (pendingUrl != null && !DSICarplayListenerImpl.isDeferredScreenHandoverUrl(pendingUrl)) {
+                MainScreenTrace.uiRequest(true);
                 this.this$0.dsiCarplaySafe.requestUI2(pendingUrl);
                 return;
             }
+            MainScreenTrace.uiRequest(false);
             this.this$0.dsiCarplaySafe.requestUI(0);
         }
 
@@ -1362,6 +1365,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 CarPlayStartModeGate.ResourceSnap r = snaps[i];
                 if (r == null) continue;
                 if (r.resourceId == CarPlayStartModeGate.RES_MAIN_SCREEN) {
+                    MainScreenTrace.modeRequest(r.transferType, deferred);
                     boolean owned = (r.origOwner != 1);
                     synchronized (this.screenOwnerLock) {
                         if (!deferred) {
@@ -1388,11 +1392,13 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             for (int i = 0; i < aresource.length; i++) {
                 Resource r = aresource[i];
                 if (r != null && r.getResourceID() == 2) {
-                    boolean owned = (r.getOwner() == 2);
+                    int owner = r.getOwner();
+                    boolean owned = (owner == 2);
                     synchronized (this.screenOwnerLock) {
                         this.screenOwnedByDevice = owned;
                         this.screenOwnerRevision++;
                     }
+                    MainScreenTrace.report(owner);
                     if (owned && this.dsiCarplaySafe != null) {
                         String url = consumePendingTelUrl(System.currentTimeMillis());
                         if (ConsoleKeyCarPlay.URL_HOME.equals(url)) {
@@ -1491,6 +1497,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         void resetScreenOwnership() {
+            MainScreenTrace.reset();
             synchronized (this.screenOwnerLock) {
                 this.screenOwnedByDevice = false;
                 this.screenOwnerRevision++;
@@ -1894,8 +1901,9 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                                 outer.dsiCarplaySafe.postButtonEvent(8, 1);
                                 break;
                             default:
-                                break;
+                                return;
                         }
+                        MainScreenTrace.inputReturned();
                     } catch (Throwable t) { /* never break the DSI flow */ }
                 }
             });
@@ -2026,6 +2034,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     }
 
                     this.this$0.dsiCarplaySafe.postButtonEvent(i, j);
+                    if (j == 0) MainScreenTrace.inputReturned();
                 }
             }
         }
@@ -2097,6 +2106,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             }
 
             this.this$0.dsiCarplaySafe.postTouchEvent(this.getDSITouchInputId(i), j, atouchevent1);
+            if (j > 0) MainScreenTrace.inputReturned();
         }
 
         public void updateTouchEvents(de.audi.app.terminalmode.keyevents.TouchEvent[] atouchevent) {
@@ -2130,6 +2140,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 Collections.sort(screen, new TouchXComparator());
                 this.this$0.dsiCarplaySafe.postTouchEvent(
                     1, screenActive, (TouchEvent[])screen.toArray(new TouchEvent[screen.size()]));
+                if (screenActive > 0) MainScreenTrace.inputReturned();
             }
             if (padCount > 0 && padActive == 1) {
                 boolean isPressed = atouchevent[padFirstActive].getTouchState()
@@ -2166,6 +2177,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
              * callback and is sent as changeMapZoomLevel; it must never use this seam. */
             if (i != 0) CursorPad.stockInput(this.this$0.dsiCarplaySafe);
             this.this$0.dsiCarplaySafe.postRotaryEvent(i);
+            if (i != 0) MainScreenTrace.inputReturned();
         }
 
         private int getKeyState(KeyState keystate) {
