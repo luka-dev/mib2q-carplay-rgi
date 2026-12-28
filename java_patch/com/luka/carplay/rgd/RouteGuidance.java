@@ -140,6 +140,8 @@ public class RouteGuidance implements CarplayBus.Listener {
         public int visibleInApp = -1;
         public int sourceSupportsRg = -1;
         public String sourceName = null;
+        String appleLocalizedKey = null;
+        boolean loadingSourceExplicit = false;
         public long sourceRevision = 0L;
         public int laneGuidanceShowing = -1;
         public int laneGuidanceIndex = -1;
@@ -220,6 +222,8 @@ public class RouteGuidance implements CarplayBus.Listener {
             visibleInApp = -1;
             sourceSupportsRg = -1;
             sourceName = null;
+            appleLocalizedKey = null;
+            loadingSourceExplicit = false;
             sourceRevision = 0L;
             laneGuidanceShowing = -1;
             laneGuidanceIndex = -1;
@@ -975,6 +979,8 @@ public class RouteGuidance implements CarplayBus.Listener {
                 state.routeGeneration = generation;
                 state.clearRouteContent();
                 state.sourceName = null;
+                state.appleLocalizedKey = null;
+                state.loadingSourceExplicit = false;
             }
         }
         boolean isRouteUpdateDelta =
@@ -996,14 +1002,28 @@ public class RouteGuidance implements CarplayBus.Listener {
             hasRouteUpdate = true;
         }
 
+        int prevRouteStateForSource = state.routeState;
+        int nextRouteStateForSource = d.has("route_state")
+            ? d.num("route_state", prevRouteStateForSource) : prevRouteStateForSource;
+        String prevSourceNameForLoading = state.sourceName;
         if (d.has("source_name")) {
             String name = d.has("source_supports_rg") && d.num("source_supports_rg", -1) == 0
                 ? null : d.str("source_name", "");
             if (!strEq(state.sourceName, name)) {
-                String oldKey = NavigationStack.sourceKey(state.sourceName);
-                boolean boundary = oldKey.length() > 0 && !oldKey.equals(NavigationStack.sourceKey(name));
+                boolean boundary = NavigationStack.isSourceBoundary(
+                    state.sourceName, name, prevRouteStateForSource, nextRouteStateForSource,
+                    state.loadingSourceExplicit, state.appleLocalizedKey);
                 boolean stackChanged = NavigationStack.forSource(state.sourceName) != NavigationStack.forSource(name);
-                if (boundary) state.clearRouteContent();
+                if (boundary) {
+                    state.clearRouteContent();
+                    state.appleLocalizedKey = null;
+                    state.loadingSourceExplicit = false;
+                } else {
+                    String alias = NavigationStack.confirmedAppleAlias(
+                        state.sourceName, name, prevRouteStateForSource, nextRouteStateForSource,
+                        state.loadingSourceExplicit);
+                    if (alias != null) state.appleLocalizedKey = alias;
+                }
                 state.sourceName = name;
                 if (boundary || stackChanged) {
                     state.sourceRevision++;
@@ -1012,6 +1032,20 @@ public class RouteGuidance implements CarplayBus.Listener {
                 Log.i(TAG, "Navigation source=\"" + name + "\" stack="
                     + NavigationStack.forSource(name).name + " (display-name match)");
             }
+        }
+        if (nextRouteStateForSource == ROUTE_STATE_NO_ROUTE_SET) {
+            state.appleLocalizedKey = null;
+            state.loadingSourceExplicit = false;
+        } else if (d.has("source_loading_explicit")) {
+            state.loadingSourceExplicit = d.num("source_loading_explicit", 0) != 0;
+        } else if (nextRouteStateForSource == 3) {
+            if (d.has("source_name")
+                    && (!strEq(prevSourceNameForLoading, state.sourceName)
+                        || prevRouteStateForSource == 3)) {
+                state.loadingSourceExplicit = NavigationStack.sourceKey(state.sourceName).length() > 0;
+            }
+        } else {
+            state.loadingSourceExplicit = false;
         }
 
         if (d.has("disconnect_reason")) {
@@ -1027,6 +1061,10 @@ public class RouteGuidance implements CarplayBus.Listener {
         }
         if (d.has("source_supports_rg")) {
             int v = d.num("source_supports_rg", -1);
+            if (v == 0) {
+                state.appleLocalizedKey = null;
+                state.loadingSourceExplicit = false;
+            }
             if (v == 0 && state.sourceName != null) {
                 state.sourceName = null;
                 state.sourceRevision++;

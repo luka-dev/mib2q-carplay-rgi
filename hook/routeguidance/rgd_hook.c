@@ -797,6 +797,14 @@ static void write_bus_lane_guidance_partial(const rgd_lane_guidance_t* lane) {
     pthread_mutex_unlock(&g_rgd_debounce_lock);
 }
 
+/* Session/route Apple Maps localization state (protected by g_rgd_debounce_lock).
+ * g_rgd_loading_source_explicit is true only when a non-empty source_name was
+ * explicitly received during the current LOADING phase (never inherited from a
+ * prior route's cached name on an unnamed LOADING frame). Cleared on disconnect,
+ * route resets (state=0/timeout), hard clear, and provider boundaries. */
+static char g_rgd_apple_alias[sizeof(g_rgd.update_cache.source_name)];
+static bool g_rgd_loading_source_explicit = false;
+
 static void write_bus_snapshot_from_cache(int extra_slot, const rgd_maneuver_t* extra_man,
                                           const rgd_update_t* current_upd) {
     const rgd_update_t* upd = &g_rgd.update_cache;
@@ -861,6 +869,7 @@ static void write_bus_snapshot_from_cache(int extra_slot, const rgd_maneuver_t* 
     /* This is a full cached snapshot: unknown source must also replace Java's
      * prior name after hook restart/reset. Wire absence is logged at receipt. */
     bus_text_str(b, "source_name", (present & RGD_UPD_SOURCE_NAME) ? upd->source_name : "");
+    bus_text_int(b, "source_loading_explicit", g_rgd_loading_source_explicit ? 1 : 0);
     if (present & RGD_UPD_SOURCE_SUPPORTS_RG)
         bus_text_int(b, "source_supports_rg", upd->source_supports_route_guidance);
     if (present & RGD_UPD_VISIBLE_IN_APP)
@@ -1025,6 +1034,8 @@ void rgd_clear_state(const char* reason) {
     rgd_maneuver_map_reset();
     memset(g_rgd.lane_slot_published, 0, sizeof(g_rgd.lane_slot_published));
     rgd_update_cache_reset();
+    g_rgd_apple_alias[0] = '\0';
+    g_rgd_loading_source_explicit = false;
     uint64_t gen = g_rgd.route_generation;
 
     {
@@ -1223,6 +1234,226 @@ static void rgd_mark_first_response(uint16_t msgid) {
     }
 }
 
+typedef enum {
+    RGD_PROV_OTHER = 0,
+    RGD_PROV_BAIDU,
+    RGD_PROV_AMAP,
+    RGD_PROV_YANDEX,
+    RGD_PROV_GOOGLE,
+    RGD_PROV_WAZE,
+    RGD_PROV_TWOGIS,
+    RGD_PROV_TOMTOM,
+    RGD_PROV_SYGIC,
+    RGD_PROV_HERE,
+    RGD_PROV_OSMAND,
+    RGD_PROV_MAPY_COM,
+    RGD_PROV_PETAL,
+    RGD_PROV_MAGIC_EARTH,
+    RGD_PROV_ORGANIC_MAPS,
+    RGD_PROV_COMAPS,
+    RGD_PROV_COYOTE,
+    RGD_PROV_FLITSMEISTER,
+    RGD_PROV_BLITZER,
+    RGD_PROV_GARMIN,
+    RGD_PROV_NAVIGON,
+    RGD_PROV_KAKAO,
+    RGD_PROV_NAVER,
+    RGD_PROV_TMAP,
+    RGD_PROV_YAHOO,
+    RGD_PROV_TENCENT
+} rgd_nav_provider_t;
+
+static bool rgd_has_prefix(const char* s, const char* prefix) {
+    size_t n = strlen(prefix);
+    return strncmp(s, prefix, n) == 0;
+}
+
+/* Match NavigationStack.sourceKey() + bus_text_str() sanitization: trim
+ * leading/trailing ASCII <= 0x20 and UTF-8 NBSP (0xC2 0xA0), replace interior
+ * NBSP and control bytes (< 0x20) with ' ', and lowercase ASCII plus Cyrillic
+ * uppercase (А..Я, І). Returns false only if trimmed output exceeds out_cap. */
+static bool rgd_normalize_source_name(const char* src, char* out, size_t out_cap) {
+    if (!out || out_cap == 0) return false;
+    if (!src) {
+        out[0] = '\0';
+        return true;
+    }
+    const unsigned char* s = (const unsigned char*)src;
+    const unsigned char* e = s + strlen(src);
+    while (s < e) {
+        if (s[0] <= ' ') { s++; continue; }
+        if (s + 1 < e && s[0] == 0xC2 && s[1] == 0xA0) { s += 2; continue; }
+        break;
+    }
+    while (e > s) {
+        if (e[-1] <= ' ') { e--; continue; }
+        if (e - s >= 2 && e[-2] == 0xC2 && e[-1] == 0xA0) { e -= 2; continue; }
+        break;
+    }
+    size_t len = 0;
+    while (s < e) {
+        unsigned char b0 = s[0];
+        if (b0 == 0xC2 && s + 1 < e && s[1] == 0xA0) {
+            s += 2;
+            if (len + 1 >= out_cap) { out[0] = '\0'; return false; }
+            out[len++] = ' ';
+        } else if (b0 == 0xD0 && s + 1 < e
+                && ((s[1] >= 0x90 && s[1] <= 0xAF) || s[1] == 0x86)) {
+            unsigned char b1 = s[1];
+            unsigned char o0, o1;
+            if (b1 == 0x86) {
+                o0 = 0xD1; o1 = 0x96;
+            } else if (b1 <= 0x9F) {
+                o0 = 0xD0; o1 = (unsigned char)(b1 + 0x20);
+            } else {
+                o0 = 0xD1; o1 = (unsigned char)(b1 - 0x20);
+            }
+            s += 2;
+            if (len + 2 >= out_cap) { out[0] = '\0'; return false; }
+            out[len++] = (char)o0;
+            out[len++] = (char)o1;
+        } else {
+            unsigned char c = b0;
+            if (c < ' ') c = ' ';
+            else if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+            s++;
+            if (len + 1 >= out_cap) { out[0] = '\0'; return false; }
+            out[len++] = (char)c;
+        }
+    }
+    out[len] = '\0';
+    return true;
+}
+
+/* Provider identity for source-boundary checks (mirrors NavigationStack in
+ * Java). Compensation-stack apps (Baidu/AMap/Yandex) and known third-party
+ * DEFAULT apps are distinct providers. Apple Maps (which alternates its
+ * localized CRAccNavProvider display name on any iOS language with hardcoded
+ * GeoServices "Apple Maps") stays in RGD_PROV_OTHER so "<localized> <-> Apple Maps"
+ * never clears cached maneuvers or bypasses reroute state=0 debounce. */
+static rgd_nav_provider_t rgd_provider_for_normalized(const char* norm) {
+    if (!norm || norm[0] == '\0') return RGD_PROV_OTHER;
+    if (strcmp(norm, "\xe7\x99\xbe\xe5\xba\xa6\xe5\x9c\xb0\xe5\x9b\xbe") == 0)
+        return RGD_PROV_BAIDU;
+    if (strcmp(norm, "amap") == 0
+            || strcmp(norm, "\xe9\xab\x98\xe5\xbe\xb7\xe5\x9c\xb0\xe5\x9b\xbe") == 0
+            || strcmp(norm, "\xe9\xab\x98\xe5\xbe\xb7\xe5\x9c\xb0\xe5\x9c\x96") == 0
+            || strcmp(norm, "amapiphone") == 0)
+        return RGD_PROV_AMAP;
+    if (strcmp(norm, "yandex navi") == 0
+            || strcmp(norm, "yandex navigator") == 0
+            || strcmp(norm, "yandexnavimaps") == 0
+            || strcmp(norm, "\xd0\xbd\xd0\xb0\xd0\xb2\xd0\xb8\xd0\xb3\xd0\xb0\xd1\x82\xd0\xbe\xd1\x80") == 0
+            || strcmp(norm, "\xd0\xbd\xd0\xb0\xd0\xb2\xd1\x96\xd0\xb3\xd0\xb0\xd1\x82\xd0\xbe\xd1\x80") == 0
+            || strcmp(norm, "yandex maps") == 0
+            || strcmp(norm, "yandexmaps") == 0
+            || strcmp(norm, "\xd1\x8f\xd0\xbd\xd0\xb4\xd0\xb5\xd0\xba\xd1\x81 \xd0\xba\xd0\xb0\xd1\x80\xd1\x82\xd1\x8b") == 0
+            || strcmp(norm, "\xd1\x8f\xd0\xbd\xd0\xb4\xd0\xb5\xd0\xba\xd1\x81 \xd0\xba\xd0\xb0\xd1\x80\xd1\x82\xd0\xb8") == 0)
+        return RGD_PROV_YANDEX;
+    if (rgd_has_prefix(norm, "google"))
+        return RGD_PROV_GOOGLE;
+    if (strcmp(norm, "waze") == 0 || rgd_has_prefix(norm, "waze "))
+        return RGD_PROV_WAZE;
+    if (strcmp(norm, "2gis") == 0 || rgd_has_prefix(norm, "2gis ")
+            || strcmp(norm, "2\xd0\xb3\xd0\xb8\xd1\x81") == 0
+            || rgd_has_prefix(norm, "2\xd0\xb3\xd0\xb8\xd1\x81 "))
+        return RGD_PROV_TWOGIS;
+    if (strcmp(norm, "tomtom") == 0 || rgd_has_prefix(norm, "tomtom ")
+            || strcmp(norm, "amigo") == 0 || rgd_has_prefix(norm, "amigo "))
+        return RGD_PROV_TOMTOM;
+    if (strcmp(norm, "sygic") == 0 || rgd_has_prefix(norm, "sygic "))
+        return RGD_PROV_SYGIC;
+    if (strcmp(norm, "here") == 0 || rgd_has_prefix(norm, "here "))
+        return RGD_PROV_HERE;
+    if (strcmp(norm, "osmand") == 0 || rgd_has_prefix(norm, "osmand "))
+        return RGD_PROV_OSMAND;
+    if (strcmp(norm, "mapy.cz") == 0 || strcmp(norm, "mapy.com") == 0)
+        return RGD_PROV_MAPY_COM;
+    if (strcmp(norm, "petal") == 0 || rgd_has_prefix(norm, "petal "))
+        return RGD_PROV_PETAL;
+    if (strcmp(norm, "magic earth") == 0)
+        return RGD_PROV_MAGIC_EARTH;
+    if (strcmp(norm, "organic maps") == 0)
+        return RGD_PROV_ORGANIC_MAPS;
+    if (strcmp(norm, "comaps") == 0)
+        return RGD_PROV_COMAPS;
+    if (strcmp(norm, "coyote") == 0 || rgd_has_prefix(norm, "coyote "))
+        return RGD_PROV_COYOTE;
+    if (strcmp(norm, "flitsmeister") == 0)
+        return RGD_PROV_FLITSMEISTER;
+    if (rgd_has_prefix(norm, "blitzer"))
+        return RGD_PROV_BLITZER;
+    if (strcmp(norm, "garmin") == 0 || rgd_has_prefix(norm, "garmin "))
+        return RGD_PROV_GARMIN;
+    if (strcmp(norm, "navigon") == 0 || rgd_has_prefix(norm, "navigon "))
+        return RGD_PROV_NAVIGON;
+    if (rgd_has_prefix(norm, "kakao") || rgd_has_prefix(norm, "\xec\xb9\xb4\xec\xb9\xb4\xec\x98\xa4"))
+        return RGD_PROV_KAKAO;
+    if (rgd_has_prefix(norm, "naver") || rgd_has_prefix(norm, "\xeb\x84\xa4\xec\x9d\xb4\xeb\xb2\x84"))
+        return RGD_PROV_NAVER;
+    if (strcmp(norm, "tmap") == 0 || strcmp(norm, "t map") == 0)
+        return RGD_PROV_TMAP;
+    if (strcmp(norm, "yahoo") == 0 || rgd_has_prefix(norm, "yahoo ")
+            || rgd_has_prefix(norm, "yahoo!"))
+        return RGD_PROV_YAHOO;
+    if (strcmp(norm, "\xe8\x85\xbe\xe8\xae\xaf\xe5\x9c\xb0\xe5\x9b\xbe") == 0
+            || strcmp(norm, "\xe9\xa8\xb0\xe8\xa8\x8a\xe5\x9c\xb0\xe5\x9c\x96") == 0)
+        return RGD_PROV_TENCENT;
+    return RGD_PROV_OTHER;
+}
+
+/* Decide whether prev -> next crosses a provider boundary.
+ * Unlisted OTHER names may flip to/from literal "apple maps" ONLY on Apple's
+ * observed CRAccNavProvider <-> GeoServices lifecycle edges (LOADING -> active
+ * "apple maps", active "apple maps" -> NO_ROUTE_SET, or a localized alias
+ * already confirmed on LOADING -> "apple maps" in this session). Active 1 -> 1
+ * switches to any novel unlisted app (e.g. MapQuest) remain boundaries.
+ * Case folding covers ASCII + Cyrillic; native route_generation stays
+ * authoritative for any rarer Unicode case difference. */
+static bool rgd_is_source_boundary(const char* prev, const char* next,
+                                   uint8_t prev_state, uint8_t next_state,
+                                   bool loading_source_explicit,
+                                   char* apple_alias, size_t apple_alias_cap,
+                                   bool* out_next_empty) {
+    char prev_norm[sizeof(g_rgd.update_cache.source_name)];
+    char next_norm[sizeof(g_rgd.update_cache.source_name)];
+    bool prev_ok = rgd_normalize_source_name(prev, prev_norm, sizeof(prev_norm));
+    bool next_ok = rgd_normalize_source_name(next, next_norm, sizeof(next_norm));
+    bool prev_empty = prev_ok && prev_norm[0] == '\0';
+    bool next_empty = next_ok && next_norm[0] == '\0';
+    if (out_next_empty) *out_next_empty = next_empty;
+    if (prev_empty) return false;
+    if (next_empty) return true;
+    rgd_nav_provider_t pp = prev_ok ? rgd_provider_for_normalized(prev_norm) : RGD_PROV_OTHER;
+    rgd_nav_provider_t np = next_ok ? rgd_provider_for_normalized(next_norm) : RGD_PROV_OTHER;
+    if (pp != np) return true;
+    if (pp != RGD_PROV_OTHER) return false;
+    if (prev_ok && next_ok && strcmp(prev_norm, next_norm) == 0) return false;
+    if (!prev_ok && !next_ok && prev && next && strcmp(prev, next) == 0) return false;
+    bool prev_is_apple = prev_ok && strcmp(prev_norm, "apple maps") == 0;
+    bool next_is_apple = next_ok && strcmp(next_norm, "apple maps") == 0;
+    if (prev_is_apple || next_is_apple) {
+        const char* other_norm = prev_is_apple
+            ? (next_ok ? next_norm : next)
+            : (prev_ok ? prev_norm : prev);
+        bool known_alias = (apple_alias && apple_alias[0] != '\0' && other_norm
+                            && strcmp(other_norm, apple_alias) == 0);
+        bool loading_to_apple = (loading_source_explicit
+                                 && next_is_apple && prev_state == RGD_STATE_LOADING
+                                 && (next_state == RGD_STATE_PROCEED_TO_ROUTE
+                                     || next_state == RGD_STATE_ROUTE_SET
+                                     || next_state == RGD_STATE_REROUTING));
+        bool apple_to_zero = (prev_is_apple && next_state == RGD_STATE_NO_ROUTE_SET);
+        if (known_alias || loading_to_apple || apple_to_zero) {
+            if (loading_to_apple && apple_alias && apple_alias_cap > 0 && other_norm) {
+                snprintf(apple_alias, apple_alias_cap, "%s", other_norm);
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Message handler - incoming 0x5201/0x5202/0x5204 */
 static bool rgd_message_handler(hook_context_t* ctx, const iap2_frame_t* frame) {
     if (!ctx || !frame || ctx->direction != MSG_DIR_INCOMING || !ctx->raw_buf ||
@@ -1255,19 +1486,28 @@ static bool rgd_message_handler(hook_context_t* ctx, const iap2_frame_t* frame) 
          * Hold g_rgd_debounce_lock across update_cache reads/writes so
          * rgd_periodic_tick() on the heartbeat thread cannot race with us. */
         pthread_mutex_lock(&g_rgd_debounce_lock);
+        uint8_t boundary_prev_state = g_rgd.last_route_state;
+        uint8_t boundary_next_state = (upd.present & RGD_UPD_ROUTE_STATE)
+            ? upd.route_state : boundary_prev_state;
+        bool next_source_empty = false;
         bool source_changed = (upd.present & RGD_UPD_SOURCE_NAME)
             && (g_rgd.update_cache.present & RGD_UPD_SOURCE_NAME)
-            && g_rgd.update_cache.source_name[0] != '\0'
-            && strcmp(upd.source_name, g_rgd.update_cache.source_name) != 0;
+            && rgd_is_source_boundary(g_rgd.update_cache.source_name, upd.source_name,
+                                      boundary_prev_state, boundary_next_state,
+                                      g_rgd_loading_source_explicit,
+                                      g_rgd_apple_alias, sizeof(g_rgd_apple_alias),
+                                      &next_source_empty);
         if (source_changed) {
             bool explicit_zero = ((upd.present & RGD_UPD_ROUTE_STATE) && upd.route_state == RGD_STATE_NOT_ACTIVE)
                 || ((upd.present & RGD_UPD_SOURCE_SUPPORTS_RG) && upd.source_supports_route_guidance == 0)
-                || upd.source_name[0] == '\0';
+                || next_source_empty;
             bool keep_staged = !explicit_zero
                 && (g_rgd.last_route_state == RGD_STATE_NOT_ACTIVE || rgd_update_has_active_evidence(&upd));
             LOG_INFO(LOG_MODULE, "Navigation source changed: \"%s\" -> \"%s\"; clearing route cache (keep_staged=%d)",
                      g_rgd.update_cache.source_name, upd.source_name, keep_staged ? 1 : 0);
             rgd_update_cache_reset();
+            g_rgd_apple_alias[0] = '\0';
+            g_rgd_loading_source_explicit = false;
             rgd_reset_for_source_change(keep_staged);
             rgd_cancel_pending_zero_locked("source changed", g_rgd.last_route_state);
         }
@@ -1301,6 +1541,8 @@ static bool rgd_message_handler(hook_context_t* ctx, const iap2_frame_t* frame) 
             g_rgd.last_route_state = upd.route_state;
 
             if (upd.route_state == 0) {
+                g_rgd_apple_alias[0] = '\0';
+                g_rgd_loading_source_explicit = false;
                 if (hard_clear) {
                     LOG_INFO(LOG_MODULE, "Route hard clear: source_supports_rg=0");
                     rgd_update_cache_reset();
@@ -1350,6 +1592,15 @@ static bool rgd_message_handler(hook_context_t* ctx, const iap2_frame_t* frame) 
                 suppress_update = true;
                 LOG_DEBUG(LOG_MODULE, "Route reset pending: suppressing reset-only 0x5201");
             }
+        }
+        if (g_rgd.last_route_state == RGD_STATE_LOADING) {
+            if (upd.present & RGD_UPD_SOURCE_NAME) {
+                char norm_tmp[sizeof(upd.source_name)];
+                bool ok = rgd_normalize_source_name(upd.source_name, norm_tmp, sizeof(norm_tmp));
+                g_rgd_loading_source_explicit = (!ok || norm_tmp[0] != '\0');
+            }
+        } else {
+            g_rgd_loading_source_explicit = false;
         }
         if (!suppress_update || source_changed)
             write_bus_update_partial(&upd);
@@ -1645,6 +1896,8 @@ void rgd_periodic_tick(void) {
     g_rgd.state_zero_deadline_ms = 0;
     g_rgd.state_zero_from_reroute = false;
     rgd_route_cache_reset();
+    g_rgd_apple_alias[0] = '\0';
+    g_rgd_loading_source_explicit = false;
     rgd_maneuver_map_reset();
     g_rgd.update_cache.route_state = RGD_STATE_NOT_ACTIVE;
     g_rgd.update_cache.maneuver_count = 0;

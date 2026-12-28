@@ -248,6 +248,103 @@ public final class NavigationStackTest {
             "late Maps name must enable numbered roundabout even when TLV 0x08 is omitted");
         check((s.dirtyMask & RouteGuidance.State.DIRTY_MANEUVER_ICON) != 0,
             "late Maps name did not request repaint");
+
+        /* Localized Apple Maps flips on observed lifecycle edges (LOADING -> active
+         * "Apple Maps", active "Apple Maps" -> NO_ROUTE_SET, or confirmed session
+         * alias) and same-brand flips ("Yandex Navi" <-> "Яндекс Карты") must not
+         * clear route content or bump sourceRevision; active 1->1 switches to any
+         * novel unlisted app (e.g. MapQuest) or distinct providers and blank/empty
+         * source_name must clear cleanly. */
+        s.reset();
+        feed(parse, rg, "route_generation:n:200\nroute_state:n:3\nsource_name:s:Apple Karten\n"
+            + "maneuver_count:n:1\nmaneuver_list:s:0\nm0_ver:n:1\nm0_type:n:2\n"
+            + "dist_maneuver_m:n:500\nlg0_index:n:0\nlg0_lane_count:n:2\n");
+        revision = s.sourceRevision;
+        s.clearDirty();
+        feed(parse, rg, "route_state:n:6\nsource_name:s:Apple Maps\n");
+        check("Apple Maps".equals(s.sourceName) && s.mType[0] == 2
+            && s.distManeuverM == 500 && s.lgIndex[0] == 0
+            && s.sourceRevision == revision && (s.dirtyMask & RouteGuidance.State.DIRTY_MANEUVER_ICON) == 0,
+            "LOADING Apple Karten -> PROCEED_TO_ROUTE Apple Maps cleared route or bumped revision");
+        s.clearDirty();
+        feed(parse, rg, "route_state:n:1\nsource_name:s:Apple Maps\n");
+        /* Confirmed session alias survives even on active flip back, while novel MapQuest clears */
+        s.clearDirty();
+        feed(parse, rg, "route_state:n:1\nsource_name:s:Apple Karten\n");
+        check("Apple Karten".equals(s.sourceName) && s.mType[0] == 2
+            && s.sourceRevision == revision && s.dirtyMask == 0,
+            "confirmed session alias Apple Karten cleared route");
+        feed(parse, rg, "route_state:n:1\nsource_name:s:Apple Maps\n");
+        check("Apple Maps".equals(s.sourceName) && s.mType[0] == 2 && s.sourceRevision == revision,
+            "confirmed alias -> Apple Maps cleared route");
+        /* Active 1->1 Apple Maps -> MapQuest and MapQuest -> Apple Maps MUST clear! */
+        feed(parse, rg, "route_state:n:1\nsource_name:s:MapQuest\n");
+        check("MapQuest".equals(s.sourceName) && s.mType[0] == -1
+            && s.distManeuverM == -1 && s.lgIndex[0] == -1
+            && s.sourceRevision == revision + 1,
+            "active 1->1 Apple Maps -> MapQuest must clear route content");
+        feed(parse, rg, man.replace("m0_type:n:31", "m0_type:n:2") + "dist_maneuver_m:n:350\n");
+        revision = s.sourceRevision;
+        feed(parse, rg, "route_state:n:1\nsource_name:s:Apple Maps\n");
+        check("Apple Maps".equals(s.sourceName) && s.mType[0] == -1
+            && s.distManeuverM == -1 && s.sourceRevision == revision + 1,
+            "active 1->1 MapQuest -> Apple Maps must clear route content");
+        /* Unnamed LOADING (source_loading_explicit=0) must NOT confirm cached MapQuest */
+        s.reset();
+        feed(parse, rg, "route_generation:n:202\nroute_state:n:1\nsource_name:s:MapQuest\n"
+            + "maneuver_count:n:1\nmaneuver_list:s:0\nm0_ver:n:1\nm0_type:n:2\ndist_maneuver_m:n:500\n");
+        feed(parse, rg, "route_state:n:3\nsource_name:s:MapQuest\nsource_loading_explicit:n:0\n");
+        revision = s.sourceRevision;
+        feed(parse, rg, "route_state:n:1\nsource_name:s:Apple Maps\nsource_loading_explicit:n:0\n");
+        check("Apple Maps".equals(s.sourceName) && s.mType[0] == -1
+            && s.distManeuverM == -1 && s.sourceRevision == revision + 1,
+            "unnamed LOADING must not confirm cached MapQuest as Apple alias");
+        /* Arbitrary unlisted locale (Slovenian Zemljevidi) works on LOADING -> ROUTE_SET */
+        s.reset();
+        feed(parse, rg, "route_generation:n:201\nroute_state:n:3\nsource_name:s:Zemljevidi\n"
+            + "maneuver_count:n:1\nmaneuver_list:s:0\nm0_ver:n:1\nm0_type:n:2\n"
+            + "dist_maneuver_m:n:500\nlg0_index:n:0\nlg0_lane_count:n:2\n");
+        revision = s.sourceRevision;
+        feed(parse, rg, "route_state:n:1\nsource_name:s:Apple Maps\n");
+        check("Apple Maps".equals(s.sourceName) && s.mType[0] == 2
+            && s.distManeuverM == 500 && s.lgIndex[0] == 0
+            && s.sourceRevision == revision,
+            "LOADING Zemljevidi -> ROUTE_SET Apple Maps cleared route");
+        feed(parse, rg, "source_name:s:Google Maps\n");
+        check("Google Maps".equals(s.sourceName) && s.mType[0] == -1
+            && s.distManeuverM == -1 && s.lgIndex[0] == -1
+            && s.sourceRevision == revision + 1,
+            "Apple Maps -> Google Maps must clear route content");
+        feed(parse, rg, man.replace("m0_type:n:31", "m0_type:n:2") + "dist_maneuver_m:n:400\n");
+        revision = s.sourceRevision;
+        feed(parse, rg, "source_name:s:Waze\n");
+        check("Waze".equals(s.sourceName) && s.mType[0] == -1
+            && s.distManeuverM == -1 && s.sourceRevision == revision + 1,
+            "Google Maps -> Waze must clear route content");
+        feed(parse, rg, "source_name:s:Yandex\tMaps\n" + man + "m0_junction_type:n:1\ndist_maneuver_m:n:300\n");
+        check(NavigationStack.forSource(s.sourceName) == NavigationStack.YANDEX,
+            "embedded control byte in Yandex Maps must match YANDEX");
+        revision = s.sourceRevision;
+        s.clearDirty();
+        feed(parse, rg, "source_name:s:\u042f\u043d\u0434\u0435\u043a\u0441\u00a0\u041a\u0430\u0440\u0442\u044b\n");
+        check(s.mType[0] == 31 && s.distManeuverM == 300
+            && s.sourceRevision == revision && s.dirtyMask == 0,
+            "Yandex Maps -> Yandex localized same-provider flip cleared route");
+        feed(parse, rg, "source_name:s:Apple Maps\n");
+        check("Apple Maps".equals(s.sourceName) && s.mType[0] == -1
+            && s.distManeuverM == -1 && s.sourceRevision == revision + 1,
+            "YANDEX -> Apple Maps must clear route content");
+        feed(parse, rg, "source_name:s:UnknownNavA\n" + man.replace("m0_type:n:31", "m0_type:n:2"));
+        revision = s.sourceRevision;
+        feed(parse, rg, "source_name:s:UnknownNavB\n");
+        check("UnknownNavB".equals(s.sourceName) && s.mType[0] == -1
+            && s.sourceRevision == revision + 1,
+            "distinct unknown providers must clear route content");
+        feed(parse, rg, man.replace("m0_type:n:31", "m0_type:n:2"));
+        revision = s.sourceRevision;
+        feed(parse, rg, "source_name:s: \u00a0 \n");
+        check(s.mType[0] == -1 && s.sourceRevision == revision + 1,
+            "blank/NBSP source_name must clear route content");
     }
     private static void vehicleDrivingSideFallback() throws Exception {
         final int[] rhd = {0};

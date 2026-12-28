@@ -271,6 +271,7 @@ int main(int argc, char** argv) {
     /* Route E (Google Maps -> resetActiveComponents state=0 without source_name ->
      * Apple Maps 0x5202 + 0x5204 -> 0x5201 LOADING -> 0x5201 ROUTE_SET). */
     update_sourced("Google Maps", 1, 0, 2, 300, -1, 0);
+    assert(strstr(g_last_frame, "AppleColdRd") == NULL); /* hot switch Maps->Google clears prior maneuvers */
     maneuver_named(0, MAN_TYPE_RIGHT_TURN, 90, "GoogleRd");
     maneuver_named(1, MAN_TYPE_LEFT_TURN, -90, "GoogleRd2");
     expect_maneuver(1, "GoogleRd");
@@ -374,6 +375,270 @@ int main(int argc, char** argv) {
     expect_text("KeepLeft", "Reading");
     update_sourced(NULL, 1, 2, 4, 400, -1, 0);
     expect_text("I-81S", "Reading");
+
+    /* Route N (Localized iOS Apple Maps: CRAccNavProvider sends localized
+     * display name e.g. "Apple Karten" on state=3 LOADING / state=0 while
+     * GeoServices sends "Apple Maps" on state=6 PROCEED_TO_ROUTE / state=1 /
+     * state=5). Both map to RGD_PROV_OTHER with one side "apple maps", so
+     * duplicate state=3 frames never wipe pre-sent 0x5202/0x5204 slots and
+     * reroute state=0 stays debounced — while distinct third-party providers
+     * (Google Maps, Waze, Yandex, Baidu, AMap, UnknownA->UnknownB) and blank
+     * source_name values still clear cleanly. */
+    {
+        bool empty = false;
+        char norm[64];
+        char padded_amap[80];
+        char long_name[80];
+        memset(padded_amap, ' ', sizeof(padded_amap) - 1);
+        memcpy(padded_amap, "  AMap", 6);
+        padded_amap[sizeof(padded_amap) - 1] = '\0';
+        memset(long_name, 'a', sizeof(long_name) - 1);
+        long_name[sizeof(long_name) - 1] = '\0';
+        assert(rgd_normalize_source_name(NULL, norm, sizeof(norm)) && norm[0] == '\0');
+        assert(rgd_normalize_source_name(padded_amap, norm, sizeof(norm))
+               && strcmp(norm, "amap") == 0);
+        assert(rgd_normalize_source_name("Yandex\tMaps", norm, sizeof(norm))
+               && strcmp(norm, "yandex maps") == 0);
+        assert(rgd_normalize_source_name("   \xc2\xa0  ", norm, sizeof(norm)) && norm[0] == '\0');
+        assert(!rgd_normalize_source_name(long_name, norm, sizeof(norm)));
+        assert(rgd_provider_for_normalized("apple maps") == RGD_PROV_OTHER);
+        assert(rgd_provider_for_normalized("google maps") == RGD_PROV_GOOGLE);
+        assert(rgd_provider_for_normalized("waze") == RGD_PROV_WAZE);
+        assert(rgd_provider_for_normalized("\xe7\x99\xbe\xe5\xba\xa6\xe5\x9c\xb0\xe5\x9b\xbe") == RGD_PROV_BAIDU);
+        assert(rgd_provider_for_normalized("\xe9\xab\x98\xe5\xbe\xb7\xe5\x9c\xb0\xe5\x9b\xbe") == RGD_PROV_AMAP);
+        assert(rgd_provider_for_normalized("\xe9\xab\x98\xe5\xbe\xb7\xe5\x9c\xb0\xe5\x9c\x96") == RGD_PROV_AMAP);
+        assert(rgd_provider_for_normalized("yandex maps") == RGD_PROV_YANDEX);
+        char alias[64] = "";
+        assert(!rgd_is_source_boundary(NULL, "Apple Karten", 0, 3, false, alias, sizeof(alias), &empty) && !empty);
+        assert(!rgd_is_source_boundary("", "Apple Karten", 0, 3, false, alias, sizeof(alias), &empty) && !empty);
+        /* Unnamed LOADING (loading_source_explicit=false) must NOT confirm cached MapQuest as Apple alias */
+        assert(rgd_is_source_boundary("MapQuest", "Apple Maps",
+                                      RGD_STATE_LOADING, RGD_STATE_ROUTE_SET, false,
+                                      alias, sizeof(alias), &empty) && !empty);
+        assert(alias[0] == '\0');
+        assert(!rgd_is_source_boundary("Apple Karten", "Apple Maps",
+                                       RGD_STATE_LOADING, RGD_STATE_PROCEED_TO_ROUTE, true,
+                                       alias, sizeof(alias), &empty) && !empty);
+        assert(strcmp(alias, "apple karten") == 0);
+        assert(!rgd_is_source_boundary("Apple Maps", "Apple Karten",
+                                       RGD_STATE_REROUTING, RGD_STATE_NO_ROUTE_SET, false,
+                                       alias, sizeof(alias), &empty) && !empty);
+        /* Active 1->1 to a novel unlisted app must be a boundary in both directions */
+        assert(rgd_is_source_boundary("Apple Maps", "MapQuest",
+                                      RGD_STATE_ROUTE_SET, RGD_STATE_ROUTE_SET, false,
+                                      alias, sizeof(alias), &empty) && !empty);
+        assert(rgd_is_source_boundary("MapQuest", "Apple Maps",
+                                      RGD_STATE_ROUTE_SET, RGD_STATE_ROUTE_SET, false,
+                                      alias, sizeof(alias), &empty) && !empty);
+        assert(rgd_is_source_boundary("Apple Maps", "MapQuest",
+                                      RGD_STATE_ROUTE_SET, RGD_STATE_LOADING, false,
+                                      alias, sizeof(alias), &empty) && !empty);
+        alias[0] = '\0';
+        assert(!rgd_is_source_boundary("Zemljevidi", "Apple Maps",
+                                       RGD_STATE_LOADING, RGD_STATE_ROUTE_SET, true,
+                                       alias, sizeof(alias), &empty) && !empty);
+        assert(strcmp(alias, "zemljevidi") == 0);
+        assert(!rgd_is_source_boundary("Google Maps", "Google Karten", 1, 1, false, NULL, 0, &empty) && !empty);
+        assert(!rgd_is_source_boundary("Yandex Navi",
+               "\xd0\xaf\xd0\x9d\xd0\x94\xd0\x95\xd0\x9a\xd0\xa1\xc2\xa0\xd0\x9a\xd0\x90\xd0\xa0\xd0\xa2\xd0\xab",
+               1, 1, false, NULL, 0, &empty) && !empty);
+        assert(!rgd_is_source_boundary("Yandex Navi",
+               "\xd0\x9d\xd0\x90\xd0\x92\xd0\x86\xd0\x93\xd0\x90\xd0\xa2\xd0\x9e\xd0\xa0",
+               1, 1, false, NULL, 0, &empty) && !empty);
+        assert(rgd_is_source_boundary("Apple Karten", "", 1, 1, false, NULL, 0, &empty) && empty);
+        assert(rgd_is_source_boundary("Apple Maps", " \xc2\xa0 ", 1, 1, false, NULL, 0, &empty) && empty);
+        assert(rgd_is_source_boundary("Apple Maps", "Google Maps", 1, 1, false, NULL, 0, &empty) && !empty);
+        assert(rgd_is_source_boundary("Apple Maps", "Google\xe5\x9c\xb0\xe5\x9b\xbe", 1, 1, false, NULL, 0, &empty) && !empty);
+        assert(rgd_is_source_boundary("Maps", "Google Maps", 1, 1, false, NULL, 0, &empty) && !empty);
+        assert(rgd_is_source_boundary("Apple Maps", "Waze", 1, 1, false, NULL, 0, &empty) && !empty);
+        assert(rgd_is_source_boundary("Google Maps", "Waze", 1, 1, false, NULL, 0, &empty) && !empty);
+        assert(rgd_is_source_boundary("Apple Maps", "Yandex\tMaps", 1, 1, false, NULL, 0, &empty) && !empty);
+        assert(rgd_is_source_boundary("UnknownNavA", "UnknownNavB", 1, 1, false, NULL, 0, &empty) && !empty);
+        assert(rgd_is_source_boundary("\xe7\x99\xbe\xe5\xba\xa6\xe5\x9c\xb0\xe5\x9b\xbe", padded_amap, 1, 1, false, NULL, 0, &empty) && !empty);
+    }
+
+    rgd_clear_state("apple_localized_de");
+    {
+        uint64_t gen_before;
+        int frames_before;
+        update_sourced("Apple Karten", RGD_STATE_LOADING, -1, -1, -1, -1, -1);
+        maneuver_named(0, MAN_TYPE_START_ROUTE, 0, "Pferdekamp");
+        maneuver_named(1, MAN_TYPE_RIGHT_TURN, 90, "Ulrichertor");
+        for (int m = 2; m < 6; m++)
+            maneuver_named(m, MAN_TYPE_LEFT_TURN, -90, "Arnsberger");
+        for (e = 0; e < 3; e++) lane_event(e, 950 + e);
+        /* Second state=3 LOADING without maneuver_list, exactly as captured */
+        update_sourced("Apple Karten", RGD_STATE_LOADING, -1, -1, -1, -1, 0);
+        gen_before = g_rgd.route_generation;
+        /* GeoServices switches to "Apple Maps" on PROCEED_TO_ROUTE then ROUTE_SET */
+        update_sourced("Apple Maps", RGD_STATE_PROCEED_TO_ROUTE, -1, -1, -1, 0, 0);
+        assert(g_rgd.route_generation == gen_before);
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 1, 6, 500, 0, 1);
+        assert(g_rgd.route_generation == gen_before);
+        expect(0, 950);
+        expect_maneuver(1, "Ulrichertor");
+
+        /* Reroute: state=5 "Apple Maps" -> state=0 "Apple Karten" must NOT
+         * bypass reroute debounce as a provider switch. */
+        update_sourced("Apple Maps", RGD_STATE_REROUTING, 1, 6, 480, 0, 0);
+        frames_before = g_frames;
+        update_sourced("Apple Karten", RGD_STATE_NO_ROUTE_SET, -1, -1, -1, -1, 0);
+        assert(g_frames == frames_before);
+        assert(g_rgd.state_zero_started_ms != 0 && g_rgd.state_zero_from_reroute);
+        assert(!rgd_has_cached_maneuver_or_lane());
+        update_sourced("Apple Karten", RGD_STATE_LOADING, -1, -1, -1, -1, 0);
+        maneuver_named(0, MAN_TYPE_START_ROUTE, 0, "RerouteStart");
+        maneuver_named(1, MAN_TYPE_LEFT_TURN, -90, "K32");
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 1, 2, 1900, -1, 0);
+        expect_maneuver(1, "K32");
+
+        /* Cross-stack switch (DEFAULT -> YANDEX) must still wipe old slots. */
+        maneuver_named(5, MAN_TYPE_LEFT_TURN, -90, "AppleOld5");
+        update_sourced("Apple Karten", RGD_STATE_ROUTE_SET, 1, 6, 1800, -1, 0);
+        maneuver_named(0, MAN_TYPE_RIGHT_TURN, 90, "YandexFresh");
+        update_sourced("Yandex Maps", RGD_STATE_ROUTE_SET, 0, 1, 250, -1, 0);
+        assert(rgd_find_slot_for_iap_index_no_touch(5) < 0);
+        {
+            int s1 = rgd_find_slot_for_iap_index_no_touch(1);
+            assert(s1 < 0 || g_rgd.slot_cache[s1].present == 0);
+        }
+        expect_maneuver(1, "YandexFresh");
+    }
+
+    /* Route O (Arbitrary unlisted iOS locale e.g. Slovenian "Zemljevidi" in
+     * duplicate state=3 LOADING frames -> "Apple Maps" state=6/1: no reset). */
+    rgd_clear_state("apple_any_locale");
+    update_sourced("Zemljevidi", RGD_STATE_LOADING, -1, -1, -1, -1, -1);
+    maneuver_named(0, MAN_TYPE_START_ROUTE, 0, "AnyLocale0");
+    maneuver_named(1, MAN_TYPE_RIGHT_TURN, 90, "AnyLocale1");
+    lane_event(0, 970);
+    update_sourced("Zemljevidi", RGD_STATE_LOADING, -1, -1, -1, -1, 0);
+    update_sourced("Apple Maps", RGD_STATE_PROCEED_TO_ROUTE, -1, -1, -1, 0, 0);
+    update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 1, 2, 420, 0, 1);
+    expect(0, 970);
+    expect_maneuver(1, "AnyLocale1");
+
+    /* Route P (Hot switch regressions from cross-model review):
+     * 1) Apple Maps -> Google Maps without state=0 must clear old road/lanes/dist;
+     * 2) Apple Maps -> Waze LOADING without list must clear old road/lanes;
+     * 3) Apple Maps -> " \xc2\xa0 " (blank/NBSP) must act as explicit_zero (no keep_staged);
+     * 4) Apple Maps -> "Yandex\tMaps" (embedded control) must clear in C matching bus/Java. */
+    rgd_clear_state("hot_default_and_blank");
+    {
+        uint64_t gen;
+        maneuver_named(0, MAN_TYPE_LEFT_TURN, -90, "AppleHot0");
+        lane_event(0, 980);
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 0, 2, 500, 0, 1);
+        expect(0, 980);
+        expect_maneuver(1, "AppleHot0");
+        gen = g_rgd.route_generation;
+        /* Hot switch to Google Maps omitting distance and lane controls */
+        update_sourced("Google Maps", RGD_STATE_ROUTE_SET, 0, 2, -1, -1, -1);
+        assert(g_rgd.route_generation > gen);
+        assert(strstr(g_last_frame, "AppleHot0") == NULL);
+        assert(strstr(g_last_frame, "dist_maneuver_m:n:500") == NULL);
+        expect_distance(-1, 0);
+        expect(-1, 0);
+
+        /* Hot switch to Waze LOADING with neither list nor count */
+        maneuver_named(0, MAN_TYPE_RIGHT_TURN, 90, "GoogHot0");
+        lane_event(0, 981);
+        update_sourced("Google Maps", RGD_STATE_ROUTE_SET, 0, 2, 300, 0, 1);
+        expect(0, 981);
+        expect_maneuver(1, "GoogHot0");
+        gen = g_rgd.route_generation;
+        update_sourced("Waze", RGD_STATE_LOADING, -1, -1, -1, -1, -1);
+        assert(g_rgd.route_generation > gen);
+        assert(strstr(g_last_frame, "GoogHot0") == NULL);
+        expect(-1, 0);
+
+        /* Blank/NBSP and CR/LF-only source_name must wipe freshly staged slots (explicit_zero=true) */
+        maneuver_named(0, MAN_TYPE_LEFT_TURN, -90, "WazeStaged");
+        lane_event(0, 982);
+        update_sourced(" \xc2\xa0 ", RGD_STATE_ROUTE_SET, 0, 1, 200, 0, 1);
+        assert(strstr(g_last_frame, "WazeStaged") == NULL);
+        expect(-1, 0);
+
+        maneuver_named(0, MAN_TYPE_LEFT_TURN, -90, "AppleBeforeCrlf");
+        lane_event(0, 983);
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 0, 1, 200, 0, 1);
+        expect(0, 983);
+        expect_maneuver(1, "AppleBeforeCrlf");
+        maneuver_named(0, MAN_TYPE_RIGHT_TURN, 90, "AppleStagedCrlf");
+        lane_event(0, 984);
+        gen = g_rgd.route_generation;
+        update_sourced("\r\n", RGD_STATE_ROUTE_SET, 0, 1, 200, 0, 1);
+        assert(g_rgd.route_generation > gen);
+        assert(strstr(g_last_frame, "AppleStagedCrlf") == NULL);
+        expect(-1, 0);
+
+        /* Active 1->1 switch between Apple Maps and unlisted MapQuest must clear both ways */
+        maneuver_named(0, MAN_TYPE_RIGHT_TURN, 90, "AppleActiveRd");
+        lane_event(0, 985);
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 0, 1, 500, 0, 1);
+        expect(0, 985);
+        expect_maneuver(1, "AppleActiveRd");
+        gen = g_rgd.route_generation;
+        update_sourced("MapQuest", RGD_STATE_ROUTE_SET, 0, 1, 300, -1, -1);
+        assert(g_rgd.route_generation > gen);
+        assert(strstr(g_last_frame, "AppleActiveRd") == NULL);
+        expect(-1, 0);
+
+        maneuver_named(0, MAN_TYPE_LEFT_TURN, -90, "MapQuestRd");
+        lane_event(0, 986);
+        update_sourced("MapQuest", RGD_STATE_ROUTE_SET, 0, 1, 400, 0, 1);
+        expect(0, 986);
+        expect_maneuver(1, "MapQuestRd");
+        gen = g_rgd.route_generation;
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 0, 1, 250, -1, -1);
+        assert(g_rgd.route_generation > gen);
+        assert(strstr(g_last_frame, "MapQuestRd") == NULL);
+        expect(-1, 0);
+
+        /* Embedded control byte in Yandex\tMaps must trigger boundary in C */
+        maneuver_named(0, MAN_TYPE_LEFT_TURN, -90, "AppleBeforeTab");
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 0, 1, 250, -1, 0);
+        expect_maneuver(1, "AppleBeforeTab");
+        gen = g_rgd.route_generation;
+        update_sourced("Yandex\tMaps", RGD_STATE_ROUTE_SET, 0, 1, 250, -1, 0);
+        assert(g_rgd.route_generation > gen);
+        assert(strstr(g_last_frame, "AppleBeforeTab") == NULL);
+
+        /* Unnamed LOADING must never confirm cached MapQuest as Apple alias */
+        rgd_clear_state("unnamed_loading_no_false_alias");
+        maneuver_named(0, MAN_TYPE_RIGHT_TURN, 90, "MapQuestCached");
+        lane_event(0, 987);
+        update_sourced("MapQuest", RGD_STATE_ROUTE_SET, 0, 1, 500, 0, 1);
+        expect(0, 987);
+        expect_maneuver(1, "MapQuestCached");
+        update_sourced(NULL, RGD_STATE_LOADING, -1, -1, -1, -1, -1);
+        gen = g_rgd.route_generation;
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 0, 1, 300, -1, -1);
+        assert(g_rgd.route_generation > gen);
+        assert(g_rgd_apple_alias[0] == '\0');
+        assert(strstr(g_last_frame, "MapQuestCached") == NULL);
+        expect(-1, 0);
+
+        /* Soft reset + unnamed LOADING + pre-sent AppleNew -> Apple Maps keeps
+         * AppleNew without learning cached MapQuest as an Apple alias. */
+        rgd_clear_state("soft_reset_unnamed_loading_no_alias");
+        maneuver_named(0, MAN_TYPE_RIGHT_TURN, 90, "MapQuestOld");
+        update_sourced("MapQuest", RGD_STATE_ROUTE_SET, 0, 1, 500, -1, 0);
+        expect_maneuver(1, "MapQuestOld");
+        update(0, 0, -1, 0); /* unnamed soft reset retains cached source_name */
+        update_sourced(NULL, RGD_STATE_LOADING, -1, -1, -1, -1, -1);
+        maneuver_named(0, MAN_TYPE_LEFT_TURN, -90, "AppleNewAfterReset");
+        lane_event(0, 988);
+        update_sourced("Apple Maps", RGD_STATE_ROUTE_SET, 0, 1, 500, 0, 1);
+        assert(g_rgd_apple_alias[0] == '\0');
+        expect(0, 988);
+        expect_maneuver(1, "AppleNewAfterReset");
+        gen = g_rgd.route_generation;
+        update_sourced("MapQuest", RGD_STATE_ROUTE_SET, 0, 1, 300, -1, -1);
+        assert(g_rgd.route_generation > gen);
+        assert(strstr(g_last_frame, "AppleNewAfterReset") == NULL);
+        expect(-1, 0);
+    }
 
     fclose(g_steps);
     printf("native: %d bus frames\n", g_frames);

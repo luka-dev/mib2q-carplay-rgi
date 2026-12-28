@@ -203,6 +203,38 @@ static void source_lifecycle(void) {
     assert(strstr(last_frame, "m0_type:n:1\n"));
     assert(strstr(last_frame, "m0_after_road:s:Apple St\n"));
 
+    // Localized Apple Maps display-name flips on real lifecycle edges
+    // (LOADING -> active "Apple Maps", active "Apple Maps" -> NO_ROUTE_SET)
+    // must NOT clear cached maneuvers or bump route_generation; active 1->1
+    // switches to any novel unlisted app (e.g. MapQuest) or Google/Yandex must clear.
+    rgd_clear_state("apple_de_lifecycle");
+    source_with_route("Apple Karten", 3, 0);
+    maneuver_type(0, MAN_TYPE_LEFT_TURN, "Ulrichertor");
+    generation = g_rgd.route_generation;
+    source_with_route("Apple Maps", 6, 0);
+    assert(g_rgd.route_generation == generation);
+    source_with_route("Apple Maps", 1, 0);
+    assert(g_rgd.route_generation == generation);
+    assert(strstr(last_frame, "m0_after_road:s:Ulrichertor\n"));
+    // Novel unlisted app on active 1->1 must clear!
+    source_with_route("MapQuest", 1, 0);
+    assert(g_rgd.route_generation > generation);
+    assert(strstr(last_frame, "Ulrichertor") == NULL);
+    // Reverse active 1->1 (MapQuest -> Apple Maps) must also clear!
+    maneuver_type(0, MAN_TYPE_RIGHT_TURN, "MapQuestRd");
+    source_with_route("MapQuest", 1, 0);
+    generation = g_rgd.route_generation;
+    source_with_route("Apple Maps", 1, 0);
+    assert(g_rgd.route_generation > generation);
+    assert(strstr(last_frame, "MapQuestRd") == NULL);
+    // Google Maps and Yandex Navi clear as distinct providers.
+    generation = g_rgd.route_generation;
+    source_name("Google Maps");
+    assert(g_rgd.route_generation > generation);
+    generation = g_rgd.route_generation;
+    source_name("Yandex Navi");
+    assert(g_rgd.route_generation > generation);
+
     // Orphaned pre-activation 0x5202 followed by explicit state=0 must be wiped.
     rgd_clear_state("orphan_pre_5201");
     int before_frames = frames;

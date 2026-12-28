@@ -472,7 +472,13 @@ bool rgd_parse_update(const uint8_t* buf, size_t len, rgd_update_t* out) {
             case RGD_TLV_SOURCE_NAME:
                 if (val_len >= 0) {
                     copy_utf8_bounded(out->source_name, sizeof(out->source_name), val, val_len);
-                    replace_newlines(out->source_name, sizeof(out->source_name));
+                    /* Provider names are identifiers, not multi-line HUD labels:
+                     * map control bytes (< 0x20, including CR/LF) to spaces so
+                     * CR/LF-only names stay blank instead of becoming " / ". */
+                    for (size_t si = 0; out->source_name[si] != '\0'; si++) {
+                        if ((unsigned char)out->source_name[si] < 0x20)
+                            out->source_name[si] = ' ';
+                    }
                     out->present |= RGD_UPD_SOURCE_NAME;
                 }
                 break;
