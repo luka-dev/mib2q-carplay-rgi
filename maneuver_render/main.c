@@ -39,6 +39,7 @@
 #include "scene/scene.h"
 #include "lane_guidance.h"
 #include "lane_panel.h"
+#include "then_chip.h"
 
 #define WINDOW_W CR_DEFAULT_WIDTH
 #define WINDOW_H CR_DEFAULT_HEIGHT
@@ -93,6 +94,8 @@ static cr_engine_t g_engine;
 static cr_lane_guidance_t g_lane_guidance;
 static cr_lane_decoder_t g_lane_decoder;
 static cr_lane_panel_t *g_lane_panel;
+static cr_then_chip_t *g_then_chip;
+static cr_then_t g_then;
 
 static cr_scene_t *engine_scene(const maneuver_state_t *m) {
     if(m==&g_engine.current)return g_engine.current_scene;
@@ -144,7 +147,7 @@ static void prepare_engine_scenes(void) {
 typedef enum {
     WATCH_STARTUP, WATCH_POLL, WATCH_COMMANDS, WATCH_ENGINE, WATCH_LANE_UPDATE,
     WATCH_LANE_FRAMING, WATCH_PREPARE, WATCH_BEGIN_FRAME,
-    WATCH_SCENE_DRAW, WATCH_LANE_DRAW, WATCH_END_FRAME,
+    WATCH_SCENE_DRAW, WATCH_LANE_DRAW, WATCH_THEN_DRAW, WATCH_END_FRAME,
     WATCH_SCREENSHOT, WATCH_SWAP, WATCH_WINDOW_PROBE,
     WATCH_HEARTBEAT, WATCH_WARMUP, WATCH_SLEEP, WATCH_IDLE
 } renderer_watch_stage_t;
@@ -169,6 +172,7 @@ static const char *watch_stage_name(int stage) {
     case WATCH_BEGIN_FRAME: return "begin-frame";
     case WATCH_SCENE_DRAW: return "scene-draw";
     case WATCH_LANE_DRAW: return "lane-draw";
+    case WATCH_THEN_DRAW: return "then-draw";
     case WATCH_END_FRAME: return "end-frame";
     case WATCH_SCREENSHOT: return "screenshot";
     case WATCH_SWAP: return "egl-swap";
@@ -327,6 +331,8 @@ static void engine_apply_presentation(void) {
 static void clear_maneuver(void) {
     cr_lane_clear(&g_lane_decoder, &g_lane_guidance);
     cr_lane_panel_clear(g_lane_panel);
+    memset(&g_then, 0, sizeof(g_then));
+    cr_then_chip_clear(g_then_chip);
     render_reset_content_offset();
     memset(&g_engine.current, 0, sizeof(g_engine.current));
     g_engine.current.icon = ICON_APPROACH;
@@ -486,6 +492,8 @@ int main(int argc, char **argv) {
     g_engine.current_scene=cr_scene_create();g_engine.next_scene=cr_scene_create();
     g_lane_panel=cr_lane_panel_create();
     if(!g_lane_panel)fprintf(stderr,"lanes: panel allocation failed\n");
+    g_then_chip=cr_then_chip_create();
+    if(!g_then_chip)fprintf(stderr,"then: chip allocation failed\n");
     if(!g_engine.current_scene || !g_engine.next_scene) {
         fprintf(stderr,"scene: allocation failed; retaining ordinary renderer\n");
         cr_scene_destroy(g_engine.current_scene);cr_scene_destroy(g_engine.next_scene);
@@ -658,6 +666,19 @@ int main(int argc, char **argv) {
                 }
                 g_engine.dirty = 1;
                 break;
+            case CMD_THEN: {
+                cr_then_t then;
+                cr_then_decode(cmd.payload, &then);
+                if (memcmp(&then, &g_then, sizeof(then))) {
+                    if (then.state != g_then.state || then.kind != g_then.kind
+                        || then.direction != g_then.direction || then.corner != g_then.corner)
+                        fprintf(stderr, "then: state=%d kind=%d dir=%d corner=%d\n",
+                            then.state, then.kind, then.direction, then.corner);
+                    g_then = then;
+                    g_engine.dirty = 1;
+                }
+                break;
+            }
             case CMD_PROGRESS:
                 got_progress=1;
                 progress_level=cmd.payload[0]; progress_mode=cmd.payload[1];
@@ -766,6 +787,8 @@ int main(int argc, char **argv) {
         watch_stage(WATCH_LANE_UPDATE);
         if(cr_lane_panel_update(g_lane_panel,&g_lane_guidance,panel_target.w,progress_now))
             g_engine.dirty=1;
+        if(cr_then_chip_update(g_then_chip,&g_then,progress_now))
+            g_engine.dirty=1;
         float content_frame[3];
         watch_stage(WATCH_LANE_FRAMING);
         cr_lane_panel_framing(g_lane_panel,g_engine.current_scene,
@@ -774,6 +797,7 @@ int main(int argc, char **argv) {
         watch_stage(WATCH_IDLE);
         if (g_engine.dirty || render_is_animating() || maneuver_needs_redraw() || got_screenshot
             || cr_lane_panel_animating(g_lane_panel,progress_now)
+            || cr_then_chip_animating(g_then_chip,progress_now)
 #ifdef CR_DEBUG_GRID
             || 1  /* always render when grid is compiled in */
 #endif
@@ -816,6 +840,8 @@ int main(int argc, char **argv) {
                 render_get_visible_area(&panel_visible,NULL);
                 watch_stage(WATCH_LANE_DRAW);
                 cr_lane_panel_draw(g_lane_panel,panel_visible,progress_now);
+                watch_stage(WATCH_THEN_DRAW);
+                cr_then_chip_draw(g_then_chip,panel_visible,progress_now);
                 watch_stage(WATCH_IDLE);
                 render_debug_grid();
                 watch_stage(WATCH_END_FRAME);
@@ -902,6 +928,7 @@ int main(int argc, char **argv) {
 
             dirty = render_is_animating() || maneuver_needs_redraw() || g_fade_active
                  || cr_lane_panel_animating(g_lane_panel,progress_now)
+                 || cr_then_chip_animating(g_then_chip,progress_now)
                  || g_arrow.active || g_arrow.tint_active;
         }
 
@@ -1048,6 +1075,7 @@ int main(int argc, char **argv) {
     maneuver_set_scene_provider(NULL);
     cr_scene_destroy(g_engine.current_scene);cr_scene_destroy(g_engine.next_scene);
     cr_lane_panel_destroy(g_lane_panel);
+    cr_then_chip_destroy(g_then_chip);
     render_shutdown();
     platform_shutdown();
     g_renderer_running = 0;

@@ -52,6 +52,7 @@
  *   [3]  u8 corner: 0 top-left, 1 top-right
  *   [4]  u8 text length 0..16
  *   [5..20] ASCII distance text, e.g. "0.8 mi"; a glyph outside "0-9 .kmi" drops the text
+ *   [21] roundabout circulation: 1 = left-hand traffic (clockwise), else right-hand
  * Old renderers ignore the command; CLEAR and disconnect hide the chip. */
 #define CMD_THEN         0x0f
 #define CR_THEN_TEXT_MAX 16

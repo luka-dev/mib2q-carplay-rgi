@@ -61,6 +61,7 @@ Fixed 48-byte packets `{cmd, flags, payload[46]}`, integers big-endian. Java is 
 | `CMD_VISIBLE_AREA` | 0x08 | `[0..7]` x, y, w, h as BE u16 source pixels, top-left origin |
 | retired scene-road | 0x09…0x0b | lane-road experiment only |
 | `LANES_BEGIN/LANE/COMMIT` | 0x0c…0x0e | independent lane batch, see [Lane Guidance](LANE_GUIDANCE.md) |
+| `CMD_THEN` | 0x0f | `[0]` state 0 hidden / 1 far / 2 close, `[1]` i8 direction bucket −4…4, `[2]` kind 0 arrow / 1 roundabout / 2 arrival, `[3]` corner 0 left / 1 right, `[4]` text length ≤ 16, `[5..20]` ASCII from `0-9 .kmi`, `[21]` 1 = left-hand-traffic roundabout; see [Following Turn chip](#following-turn-chip) |
 
 | MANEUVER flag | Meaning |
 |---|---|
@@ -79,7 +80,7 @@ Renderer → Java events: `EVT_HEARTBEAT` 0x80 every 1 s (Java treats 5 s of sil
 
 After `9720844` "dirty" means "still needs publishing", not "changed in the last frame". `[code]`
 
-- `RendererServer` queue: 32 entries (`RendererServer.java:49`). Accepted MANEUVER and CLEAR are never evicted by progress; progress coalesces only after the last MANEUVER/CLEAR (never across an identity boundary), and a new maneuver carries its initial progress. Old viewport and lane snapshots are replaced by the newest. A fully critical queue returns failure and the worker retries after 500 ms (`RouteGuidance.java:63`); backpressure never drops a live socket.
+- `RendererServer` queue: 32 entries (`RendererServer.java:49`). Accepted MANEUVER and CLEAR are never evicted by progress; progress coalesces only after the last MANEUVER/CLEAR (never across an identity boundary), and a new maneuver carries its initial progress. Old viewport, lane and Following Turn snapshots are replaced by the newest. A fully critical queue returns failure and the worker retries after 500 ms (`RouteGuidance.java:63`); backpressure never drops a live socket.
 - The geometry cache updates only on a successful enqueue, so an accepted geometry is not replayed as a second camera travel. A HUD or enqueue failure keeps its flags until a retry succeeds; a following distance-only frame does not erase a pending maneuver; the worker can replay the cached snapshot without new iOS activity.
 - Losing the peer resets readiness; a new session gets a primer plus the cached snapshot. First entry to ctx 80 needs a successful publish **and** a ready frame; on peer loss ctx 81 returns. A temporary BAP error does not hide an already confirmed view while the renderer lives.
 - Enqueue success is not hardware confirmation. There is no distributed HUD+VC atomic frame.
@@ -133,6 +134,20 @@ stateDiagram-v2
 
 Sources: `ARROW_PROGRESS_EXPERIMENT`, `SCENE_ENGINE`, `LANE_ROAD_EXPERIMENT`
 
+<a id="following-turn-chip"></a>
+
+## 🧭 Following Turn chip
+
+Issue #232. With **Following Turn** set to *Close turns* or *Always* (default *Off*), the turn box shows the turn after the current one as a small card: an icon plus the distance from the car to that turn, e.g. `↰ 0.3 mi`. `[code]`
+
+- **Source.** `maneuverOrder[1]` (iAP2 `0x5201` list) resolved through the same `ManeuverPresentation` and `RendererMapper` as the main arrow. The distance is `distManeuverM + mDistance[next]` (iAP2 *DistanceBetweenManeuver*). It is hidden when the gap is missing: Google Maps sends −1/0, so its users see no chip. "Then continue" (follow road, approach) adds nothing and is not shown. No hook change is needed. (`java_patch/com/luka/carplay/rgd/NextTurnPreview.java`)
+- **Close.** The card turns cyan when the car is about to reach the following turn: `(distManeuverM + gap) / v ≤ 60 s`. `v` is the larger of the route average (`distDestM / timeRemainingSeconds`) and the fresh wheel speed, clamped to 4…31 m/s (50 km/h if neither is known). Close is latched for one current/next pair (slot, version, route generation, source), so ETA wobble cannot make it flicker. A change in the gap of more than 20 % (a reroute) re-arms it. *Close turns* shows only close chips; *Always* also shows grey far chips.
+- **Placement.** It goes in the top corner away from the current turn (right turn → left corner). A straight current maneuver puts it on the side of the following turn. It clips to the live `CMD_VISIBLE_AREA` (full 328 × 180 and the 210 × 153 popup crop), and is skipped if the box is too narrow. The 22 px card uses the lane glyphs (scaled 0.62), a roundabout pictogram that circulates by driving side, or a chequered flag, plus Audi Type digits baked into rectangles (`maneuver_render/then_font.h`, `tools/bake_then_font.py`). It fades in and out over 0.25 s, and content changes swap instantly. CLEAR and disconnect hide it at once. (`maneuver_render/scene/then_chip.cpp`)
+- **Units.** Metric: 10 m steps below 95 m, 50 m below 975 m, then `x.y km` and whole km from 10 km. Imperial: `x.y mi` with a 0.1 mi floor, whole miles from 10 mi; no feet or yards. The decimal separator is always `.`.
+- **Traffic.** Off sends no `CMD_THEN` at all. A failed send retries on the next update and never holds back maneuver delivery. The HUD and BAP outputs are unchanged.
+
+Not yet seen in a car: legibility at cluster scale, day/night contrast, and the 60 s threshold in real traffic. `[open]`
+
 ## ⚙️ Viewport and camera
 
 - Source size stays **328×181**: 180 content rows plus one ECC annotation row (`protocol.h:111-112`). Never fix placement by raising resolution, changing aspect/FOV or pulling the camera far back. `[code]`
@@ -155,7 +170,7 @@ Sources: `ARROW_PROGRESS_EXPERIMENT`, `SCENE_ENGINE`
 
 ## ⚡ Watchdog and lifecycle
 
-- `eglSwapBuffers` on the old Adreno/WFD stack has no timeout, and a wedged process still has a live PID. A watchdog thread only observes loop progress; after **5 s** without progress (15 s before the render loop starts) it writes `progress watchdog TIMEOUT phase=<stage>` to stderr and exits so the supervisor restarts it. Stages: startup, poll, commands, engine, lane-update, lane-framing, prepare, begin-frame, scene-draw, lane-draw, end-frame, screenshot, egl-swap, window-probe, heartbeat, sleep, idle. It never calls EGL or logs per frame (a blocked EGL client may hold libc locks). `[code]` (`maneuver_render/main.c:136-200`)
+- `eglSwapBuffers` on the old Adreno/WFD stack has no timeout, and a wedged process still has a live PID. A watchdog thread only observes loop progress; after **5 s** without progress (15 s before the render loop starts) it writes `progress watchdog TIMEOUT phase=<stage>` to stderr and exits so the supervisor restarts it. Stages: startup, poll, commands, engine, lane-update, lane-framing, prepare, begin-frame, scene-draw, lane-draw, then-draw, end-frame, screenshot, egl-swap, window-probe, heartbeat, sleep, idle. It never calls EGL or logs per frame (a blocked EGL client may hold libc locks). `[code]` (`maneuver_render/main.c:136-200`)
 - The `lane-update` timeout on 2026-09-16 was the QNX `std::fmin` self-recursion, see [Lane Guidance](LANE_GUIDANCE.md). `[car]`
 - An earlier reconnect capture exposed a native bug: RST and event-write failures dropped TCP without clearing content or invalidating FRAME_READY. They now share the FIN cleanup path, and EINTR no longer tears down a healthy socket. `[code]`
 
@@ -170,7 +185,7 @@ All offline; none of these runs is an on-car proof of the current binaries (the 
 | `bash scripts/test_route_info.sh` | Java 1.4 build, presentation (1,363 checks), maneuver parity (957–977), stock BAP serializer, blink phases, viewport, parser |
 | `bash scripts/test_java_transports.sh` | loopback transport, backpressure, CLEAR ordering, 30 restarts |
 | `python3 scripts/check_local_protocols.py` | 38 Java/C protocol constant matches |
-| `bash scripts/test_maneuver_native.sh` | ASan/UBSan: all families, partial meshes, retraced paths, 40 Hz retargets, 200 Hz duplicates, 30/60 Hz equivalence, TCP FIN/RST, half-degrees, refresh, coalescing, NONE, ±160° lift |
+| `bash scripts/test_maneuver_native.sh` | ASan/UBSan: Following Turn decoder, font and chip geometry/fades (`tests/then_chip_test.cpp`); all families, partial meshes, retraced paths, 40 Hz retargets, 200 Hz duplicates, 30/60 Hz equivalence, TCP FIN/RST, half-degrees, refresh, coalescing, NONE, ±160° lift |
 | `make -C tools/maneuver-preview all test`, `capture.py`, `capture_lanes.py`, `test_lane_transport.py` | 32 scenes × 2 stages, 64 GPU stills, 10 camera/progress handoffs with exact settled endpoints and no recompilation during travel |
 | `python3 tests/test_rgd_native_contract.py` | real TLV parser + reset/slot writer + Java + stock BAP sender |
 | `bash scripts/build_renderers.sh`, `bash scripts/build_hook.sh`, `bash scripts/build_java.sh` | production ARM artefacts (ARM ELF, no emutls); 107 shipping classes at bytecode 48.0 |
