@@ -75,6 +75,7 @@ public final class CarplayBus {
     public static final int CMD_AUDIO_CFG      = 0x011E;   /* binary: [u8 h20 0/1][u8 h51 0/1][u8 hbm512 0/1][s8 c20 r20 c51 r51 c512 r512 dB][u8 cm51][u8 cm512] */
     public static final int CMD_APPLINKS_REFRESH = 0x011F; /* [u8 1] or ASCII bundleID */
     public static final int CMD_AUDIO_TYPE_ACK   = 0x0120; /* [u8 audioType] responseUpdateMainAudioType ACK */
+    public static final int CMD_NAV_DUCK         = 0x0124; /* [u8 ver=1][u16 LE target Q15][u16 LE ramp ms], #233 */
 
     public interface Listener {
         void onFrame(int type, int flags, byte[] payload, int len);
@@ -262,20 +263,40 @@ public final class CarplayBus {
                     return true;
                 }
             }
+            /* CMD_NAV_DUCK is a level, not an event: latest-wins.  A queued one of the
+             * same connection takes the new target in place, so a duck/unduck burst
+             * leaves exactly one frame, and that frame is never evicted below (a lost
+             * unity release would leave CarPlay music lowered until the hook's
+             * watchdog). */
+            if (type == CMD_NAV_DUCK) {
+                for (int i = 0; i < writeCount; i++) {
+                    PendingWrite cand = writeQueue[(writeHead + i) % WRITE_QUEUE_CAPACITY];
+                    if (cand != null && cand.type == CMD_NAV_DUCK && cand.generation == generation) {
+                        putBE32(packet, 4, txSeq++);
+                        cand.packet = packet;
+                        writeLock.notifyAll();
+                        return true;
+                    }
+                }
+            }
             PendingWrite pending = new PendingWrite();
             putBE32(packet, 4, txSeq++);
             if (writeCount == WRITE_QUEUE_CAPACITY) {
-                /* Prefer evicting the oldest non-ACK frame so CMD_AUDIO_TYPE_ACK cannot
-                 * be starved behind cursor/telemetry bursts and stall AudioStreamPrepare. */
-                int evictPos = 0;
-                for (int i = 0; i < writeCount; i++) {
-                    int idx = (writeHead + i) % WRITE_QUEUE_CAPACITY;
-                    PendingWrite cand = writeQueue[idx];
-                    if (cand == null || cand.type != CMD_AUDIO_TYPE_ACK) {
+                /* Prefer evicting the oldest frame that is neither CMD_AUDIO_TYPE_ACK
+                 * (AudioStreamPrepare waits on it) nor CMD_NAV_DUCK (see above); fall back
+                 * to the oldest non-NAV_DUCK frame, then to the oldest. */
+                int evictPos = -1;
+                for (int i = 0; i < writeCount && evictPos < 0; i++) {
+                    PendingWrite cand = writeQueue[(writeHead + i) % WRITE_QUEUE_CAPACITY];
+                    if (cand == null || (cand.type != CMD_AUDIO_TYPE_ACK && cand.type != CMD_NAV_DUCK))
                         evictPos = i;
-                        break;
-                    }
                 }
+                for (int i = 0; i < writeCount && evictPos < 0; i++) {
+                    PendingWrite cand = writeQueue[(writeHead + i) % WRITE_QUEUE_CAPACITY];
+                    if (cand == null || cand.type != CMD_NAV_DUCK)
+                        evictPos = i;
+                }
+                if (evictPos < 0) evictPos = 0;
                 int evictIdx = (writeHead + evictPos) % WRITE_QUEUE_CAPACITY;
                 PendingWrite dropped = writeQueue[evictIdx];
                 for (int i = evictPos; i > 0; i--) {

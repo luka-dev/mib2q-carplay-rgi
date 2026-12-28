@@ -155,6 +155,14 @@
 #define CMD_APPLINKS_REFRESH    0x011F  /* [u8 mode=1] or ASCII bundleID icon  */
 #define CMD_AUDIO_TYPE_ACK      0x0120  /* binary [u8 dsiAudioType]: Java      */
                                         /* responseUpdateMainAudioType ACK     */
+/* 0x0121..0x0123 left free: open PRs use 0x0121 (CMD_ALT_MAP_VISIBLE).       */
+#define CMD_NAV_DUCK            0x0124  /* non-sticky binary, 5 B: [u8 ver=1]  */
+                                        /* [u16 LE target Q15, 32768 = unity = */
+                                        /* release][u16 LE ramp ms 50..500].   */
+                                        /* Lowers CarPlay media on mpl5 under  */
+                                        /* a nav prompt instead of the car's   */
+                                        /* LOWERING connection (#233). Hook    */
+                                        /* returns to unity on bus loss.       */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x..0x12x block).                                              */
 

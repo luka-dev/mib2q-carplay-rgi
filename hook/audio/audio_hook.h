@@ -224,6 +224,12 @@ int spa_upmix_level_reload(void);
 int spa_spatial_reload(void);
 /* Installer hardware policy (AUDIO_EXTERNAL_AMP): 0 = all sample processing bypassed. */
 int spa_audio_external_amp(void);
+/* Navigation prompt mixing (#233, CMD_NAV_DUCK): lower CarPlay media on
+ * mpl5_dio_ent to targetQ15 (32768 = unity, i.e. release) over rampMs
+ * (clamped to 50..500 ms).  Any thread; the media writer applies it.
+ * nav_duck.h holds the ramp. */
+void spa_audio_nav_duck_set(uint32_t targetQ15, uint32_t rampMs);
+int spa_audio_nav_duck_lowered(void);
 extern const hook_module_def_t upmix_level_module_def;
 
 /* ---- the decoded type-103 PCM6 rail ----------------------------------------------------------

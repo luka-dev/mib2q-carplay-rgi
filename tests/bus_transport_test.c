@@ -161,15 +161,43 @@ static void reused_descriptor(void) {
     close(pair[1]);
 }
 
+static int disconnect_calls;
+static void count_disconnect(void) { ++disconnect_calls; }
+
+/* Every ended connection notifies (nav duck release, #233), once, after close. */
+static void disconnect_callback(void) {
+    int pair[2];
+    disconnect_calls = 0;
+    bus_add_disconnect_cb(count_disconnect);
+    bus_add_disconnect_cb(count_disconnect);              /* registered once */
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    g_client_fd = pair[0];
+    ++g_client_gen;
+    release_connection(pair[0], g_client_gen);
+    assert(disconnect_calls == 1 && g_client_fd == -1);
+    close(pair[1]);
+    /* already retired by the writer (g_client_fd == -1): the connection still ended */
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    release_connection(pair[0], g_client_gen);
+    assert(disconnect_calls == 2);
+    close(pair[1]);
+    bus_remove_disconnect_cb(count_disconnect);
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    release_connection(pair[0], g_client_gen);
+    assert(disconnect_calls == 2);
+    close(pair[1]);
+}
+
 int main(void) {
     alarm(15); /* fail a stuck reconnect test instead of hanging the suite */
     signal(SIGPIPE, SIG_IGN);
     cache_allocation_failure();
     snapshot_failure();
     reused_descriptor();
+    disconnect_callback();
     frame_dispose(&g_types[EVT_COVERART].last);
     g_types[EVT_COVERART].has_last = false;
     alarm(0);
-    puts("bus_transport_test: cache OOM, short writes, failed replay, recv wakeup and reused fd PASS");
+    puts("bus_transport_test: cache OOM, short writes, failed replay, recv wakeup, reused fd and disconnect callback PASS");
     return 0;
 }

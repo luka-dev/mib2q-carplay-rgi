@@ -1512,6 +1512,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             appStatePhoneOrSpeech = false;
             mainAudioPhoneOrSpeech = false;
             lastPhoneOrSpeechAudioMs = 0L;
+            try { com.luka.carplay.core.NavPromptMixing.onSessionEnd("dsi reset"); }
+            catch (Throwable t) { /* never break a DSI reset */ }
         }
 
         public void updateMode(Resource[] aresource, AppState[] aappstate, int i) {
@@ -1752,6 +1754,20 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
                 public void run() {
                     this.this$0.logger.log(1000000, "<- [%1.duckAudio]", "DSICarplayListenerImpl");
+                    /* Navigation Prompt Mixing (#233): Gentle/Minimal lower CarPlay media in
+                     * the hook instead of the car's fixed LOWERING connection.  Any failure
+                     * here falls through to stock. */
+                    boolean hook = false;
+                    try {
+                        hook = com.luka.carplay.core.NavPromptMixing.onDuck(this.val$duration, this.val$volume,
+                            this.this$0.currentMainAudioType(), phoneOrSpeechActive(),
+                            this.this$0.announcementAudible());
+                    } catch (Throwable t) {
+                        hook = false;
+                    }
+                    if (hook) {
+                        return;
+                    }
                     this.this$0.dioDSIControllerListener.duckAudio(this.val$duration, this.val$volume);
                 }
             });
@@ -1773,6 +1789,18 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                             this.this$0
                                 .logger
                                 .log(1000000, "<- [%1.unduckAudio] %2", "DSICarplayListenerImpl", this.val$duration);
+                            /* The hook released a duck it took; stock never held LOWERING for it.
+                             * On any failure stock gets the unduck (a release without a hold is a
+                             * stock no-op). */
+                            boolean hookOnly = false;
+                            try {
+                                hookOnly = com.luka.carplay.core.NavPromptMixing.onUnduck(this.val$duration);
+                            } catch (Throwable t) {
+                                hookOnly = false;
+                            }
+                            if (hookOnly) {
+                                return;
+                            }
                             this.this$0.dioDSIControllerListener.unduckAudio(this.val$duration);
                         }
                     }
@@ -1853,6 +1881,34 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
         protected boolean isValid(int i) {
             return 1 == i;
+        }
+
+        /** iOS's main-audio type as last forwarded (2 = media, held across track gaps). */
+        int currentMainAudioType() {
+            synchronized (this.mainAudioLock) {
+                return this.lastForwardedAudioType;
+            }
+        }
+
+        /** Stock's CarPlay ANNOUNCEMENT connection (154), which carries the iOS prompt route
+         *  (DIOAudioConnection.getAudioRoutes), is FADEDIN or STARTED.  Stock requests it in
+         *  TMDeviceControl ...SubsystemActive$Active.enter() and releases it on disconnect. */
+        boolean announcementAudible() {
+            try {
+                de.audi.app.terminalmode.audio.AudioConnectionState state =
+                    (de.audi.app.terminalmode.audio.AudioConnectionState) this.context.getAudioManager()
+                        .getAudioObservableForAudioConnection(
+                            de.audi.app.terminalmode.audio.TMAudioConnection.ANNOUNCEMENT)
+                        .get();
+                return state != null && state.isAudible();
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        /** A call, Siri or ringtone holds CarPlay audio. */
+        static boolean phoneOrSpeechActive() {
+            return appStatePhoneOrSpeech || mainAudioPhoneOrSpeech || GatedPhoneService.hasActiveCalls();
         }
     }
 

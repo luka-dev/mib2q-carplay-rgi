@@ -282,6 +282,14 @@ public final class SoundProcessingProfiles {
         return drawerDolbyLogoActive;
     }
 
+    /** CarPlay is connected and holds entertainment audio focus (TerminalMode 43/48),
+     *  i.e. CarPlay media, not radio/USB/Bluetooth, is the car's music source. */
+    public static boolean isCarPlayEntertainmentSource() {
+        synchronized (LOCK) {
+            return carPlayConnected && carPlayAudioFocus;
+        }
+    }
+
     public static int getActiveHookFormat() {
         synchronized (LOCK) {
             return carPlayConnected ? activeHookFormat : FMT_NONE;

@@ -36,6 +36,7 @@
 #include "media_route.h"
 #include "rt_upmix_guard.h"
 #include "media_transport.h"
+#include "nav_duck.h"
 #include "../framework/logging.h"
 #include "../framework/state_trace.h"
 #include "../framework/http210_seams.h"
@@ -5748,6 +5749,8 @@ typedef struct {
     unsigned sourceChannels;
     unsigned outputChannels;
     int expandedParams;
+    int stockFormat;                /* committed stock (non-expanded) geometry, for nav ducking */
+    unsigned stockChannels;
     int detached;                   /* type-100 released it; type-103 temporarily owns it */
     int closeFlushSuppressed;       /* stock flush was deferred until close decides ownership */
     int closeFlushChannel;
@@ -5821,6 +5824,60 @@ static spa_pcm_sink_t spa_pcm_sink = {
 };
 
 static int spa_sink_device_supports_voices(snd_pcm_t *handle, unsigned voices);
+
+/* ---- navigation prompt mixing (#233) -----------------------------------------
+ * CMD_NAV_DUCK lowers CarPlay media on mpl5_dio_ent while iOS asks for a duck
+ * and the MMI row "Navigation Prompt Mixing" is Gentle or Minimal (Java skips
+ * the car's LOWERING connection then).  Applied as the last step before every
+ * media write -- the stock-timeline bridge, the detached type-103 writer and
+ * the unexpanded stock path -- so it covers every channel after any upmix.
+ * Ramp state belongs to the writer under ioLock (nav_duck.h). */
+static spa_nav_duck_t spa_nav_duck = SPA_NAV_DUCK_INITIALIZER;
+
+void spa_audio_nav_duck_set(uint32_t targetQ15, uint32_t rampMs)
+{
+    spa_nav_duck_command(&spa_nav_duck, targetQ15, rampMs);
+}
+
+int spa_audio_nav_duck_lowered(void)
+{
+    return spa_nav_duck_lowered(&spa_nav_duck);
+}
+
+/* Caller holds ioLock. */
+static void spa_nav_duck_period_s32(int32_t *samples, size_t frames, unsigned channels)
+{
+    (void)spa_nav_duck_apply_s32(&spa_nav_duck, samples, frames, channels);
+}
+
+/* Unexpanded stock media (S16 interleaved, stock geometry).  Caller holds
+ * ioLock.  At unity, or for a geometry this cannot lower, the stock buffer goes
+ * to QSA untouched. */
+static ssize_t spa_nav_duck_write_stock(spa_snd_write_t real, snd_pcm_t *handle,
+                                        const void *buffer, size_t size,
+                                        int format, unsigned channels)
+{
+    static int16_t staged[8192];
+    static int warned;
+    size_t frameBytes = (size_t)channels * sizeof(int16_t);
+    size_t frames;
+
+    if (!buffer || !channels || format != SND_PCM_SFMT_S16_LE ||
+        size % frameBytes != 0 || size > sizeof(staged)) {
+        if (!warned && spa_nav_duck_lowered(&spa_nav_duck)) {
+            warned = 1;
+            LOG_WARN(LOG_MODULE,
+                     "nav duck: stock write format=%d ch=%u size=%u cannot be lowered; "
+                     "passing it through", format, channels, (unsigned)size);
+        }
+        return real(handle, buffer, size);
+    }
+    frames = size / frameBytes;
+    if (!spa_nav_duck_apply_s16(&spa_nav_duck, (const int16_t *)buffer, staged,
+                                frames, channels))
+        return real(handle, buffer, size);
+    return real(handle, staged, size);
+}
 
 /* ---- realtime (type-100) media upmix ----------------------------------------
  * Stock's own stereo PCM, expanded 2 -> 6 by this file, used to get zero rears
@@ -7714,6 +7771,7 @@ static int spa_pcm_sink_write_one_detached_period(void)
         }
         if (!realWrite)
             realWrite = (spa_snd_write_t)dlsym(RTLD_NEXT, "snd_pcm_plugin_write");
+        spa_nav_duck_period_s32(spa_pcm_sink.scratch, SPA_PCM_SINK_PERIOD_FRAMES, channels);
         written = spa_pcm_write_bounded(realWrite, handle, spa_pcm_sink.scratch,
                                          bytes, channels, 1, 1);
         if ((written == -EIO || written == -ETIMEDOUT) &&
@@ -8420,6 +8478,8 @@ HOOK_EXPORT int snd_pcm_open_name(snd_pcm_t **handle, char *name, int mode)
         spa_pcm_sink.sourceChannels = 0;
         spa_pcm_sink.outputChannels = 0;
         spa_pcm_sink.expandedParams = 0;
+        spa_pcm_sink.stockFormat = -1;
+        spa_pcm_sink.stockChannels = 0;
         spa_pcm_sink.detached = 0;
         spa_pcm_sink.closeFlushSuppressed = 0;
         spa_pcm_sink.closeFlushChannel = 0;
@@ -8860,8 +8920,11 @@ HOOK_EXPORT int snd_pcm_plugin_params(snd_pcm_t *handle, snd_pcm_channel_params_
             result = -EIO;
     }
     pthread_mutex_lock(&spa_pcm_sink.lock);
-    if (handle == spa_pcm_sink.handle)
+    if (handle == spa_pcm_sink.handle) {
         spa_pcm_sink.paramsState = result ? SPA_PCM_PARAMS_FAILED : SPA_PCM_PARAMS_READY;
+        spa_pcm_sink.stockFormat = !result && !expanded ? requested.format.format : -1;
+        spa_pcm_sink.stockChannels = !result && !expanded ? (unsigned)requested.format.voices : 0u;
+    }
     else result = -ECANCELED;
     pthread_mutex_unlock(&spa_pcm_sink.lock);
     if (result == 0 && expanded) {
@@ -9286,8 +9349,11 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
     sourceChannels = spa_pcm_sink.sourceChannels;
     outputChannels = spa_pcm_sink.outputChannels;
     if (!useBridge) {
+        int stockFormat = spa_pcm_sink.stockFormat;
+        unsigned stockChannels = spa_pcm_sink.stockChannels;
         pthread_mutex_unlock(&spa_pcm_sink.lock);
-        written = real(handle, buffer, size);
+        written = spa_nav_duck_write_stock(real, handle, buffer, size,
+                                           stockFormat, stockChannels);
         writeError = errno;
         spa_pcm_io_unlock();
         errno = writeError;
@@ -9457,6 +9523,8 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
      * the state lock into the real plugin write.  ioLock keeps scratch and the
      * handle stable until the call returns. */
     pthread_mutex_unlock(&spa_pcm_sink.lock);
+    /* Last step before QSA, after upmix, on every channel (#233). */
+    spa_nav_duck_period_s32(spa_pcm_sink.scratch, frames, outputChannels);
     /* Physical QSA is configured natively for S32_LE (Q1.31 / 24-in-32), so
      * libasound passes these samples straight through to deva-ctrl-qc without
      * running a software S16->S32 conversion loop. */

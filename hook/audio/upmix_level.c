@@ -7,10 +7,15 @@
  * UI changes.  The scene instances pick spa_upmix_level up on their own thread
  * (audio_hook.c); this file never touches audio state.
  *
+ * CMD_NAV_DUCK (#233) is the one per-event audio command: Java sends it per
+ * navigation prompt; audio_hook.c's media writer ramps toward the published
+ * target.  It is never sticky, and a lost bus returns the media to unity.
+ *
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
 #include "audio_hook.h"
 #include "stereo_upmix.h"
+#include "nav_duck.h"
 #include "../framework/bus.h"
 #include "../framework/logging.h"
 
@@ -68,6 +73,48 @@ static void spatial_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload,
     spa_settings_mark_received(2);
     LOG_WARN(LOG_MODULE, "spatial audio %s (from CarplayBus)",
              enable ? "on" : "off");
+}
+
+/* [u8 ver=1][u16 LE target Q15 (32768 = unity)][u16 LE ramp ms] */
+static void nav_duck_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
+{
+    uint32_t target, ramp;
+    (void)type; (void)flags; (void)ctx;
+    if (len != 5u || payload[0] != 1u) {
+        LOG_WARN(LOG_MODULE, "CMD_NAV_DUCK rejected len=%u ver=%u",
+                 (unsigned)len, len ? payload[0] : 0u);
+        return;
+    }
+    target = (uint32_t)payload[1] | ((uint32_t)payload[2] << 8);
+    ramp = (uint32_t)payload[3] | ((uint32_t)payload[4] << 8);
+    if (target > SPA_NAV_DUCK_UNITY_Q15) {
+        LOG_WARN(LOG_MODULE, "CMD_NAV_DUCK rejected target_q15=%u", (unsigned)target);
+        return;
+    }
+    spa_audio_nav_duck_set(target, ramp);
+    LOG_INFO(LOG_MODULE, "nav duck target_q15=%u ramp_ms=%u (from CarplayBus)",
+             (unsigned)target, (unsigned)spa_nav_duck_clamp_ramp_ms(ramp));
+}
+
+/* The connection that sent the duck ended (bus.c, connector thread, after its
+ * last dispatch and before any reconnect): its unduck can no longer arrive.
+ * Catches a drop and reconnect inside one heartbeat, which the poll below
+ * cannot see.  Only publishes the command word; the writer owns the ramp. */
+static void nav_duck_on_disconnect(void)
+{
+    if (spa_audio_nav_duck_lowered()) {
+        spa_audio_nav_duck_set(SPA_NAV_DUCK_UNITY_Q15, SPA_NAV_DUCK_RESET_RAMP_MS);
+        LOG_WARN(LOG_MODULE, "nav duck: CarplayBus connection ended while lowered; media back to unity");
+    }
+}
+
+/* Bus heartbeat, ~1 Hz: a backstop for the disconnect callback. */
+static void nav_duck_tick(void)
+{
+    if (!bus_is_connected() && spa_audio_nav_duck_lowered()) {
+        spa_audio_nav_duck_set(SPA_NAV_DUCK_UNITY_Q15, SPA_NAV_DUCK_RESET_RAMP_MS);
+        LOG_WARN(LOG_MODULE, "nav duck: CarplayBus lost while lowered; media back to unity");
+    }
 }
 
 static int audio_cfg_clamp_trim(int8_t db)
@@ -136,6 +183,9 @@ static void upmix_init(void)
     bus_on(CMD_SPATIAL, spatial_on_cmd, NULL);
     bus_on(CMD_AUDIO_CFG, audio_cfg_on_cmd, NULL);
     bus_on(CMD_AUDIO_TYPE_ACK, audio_type_ack_on_cmd, NULL);
+    bus_on(CMD_NAV_DUCK, nav_duck_on_cmd, NULL);
+    bus_add_periodic_tick(nav_duck_tick);
+    bus_add_disconnect_cb(nav_duck_on_disconnect);
     spa_audio_set_hmi_ack_ready_fn(audio_ack_bus_ready);
     spa_audio_format_set_notifier(audio_format_to_bus);
     LOG_WARN(LOG_MODULE, "audio ctrl listeners registered (defaults: upmix=%s spatial=%d h20=%d h51=%d)%s",
@@ -150,6 +200,10 @@ static void upmix_shutdown(void)
 {
     spa_audio_format_set_notifier(NULL);
     spa_audio_set_hmi_ack_ready_fn(NULL);
+    bus_remove_disconnect_cb(nav_duck_on_disconnect);
+    bus_remove_periodic_tick(nav_duck_tick);
+    bus_off(CMD_NAV_DUCK);
+    spa_audio_nav_duck_set(SPA_NAV_DUCK_UNITY_Q15, SPA_NAV_DUCK_RESET_RAMP_MS);
     bus_off(CMD_AUDIO_TYPE_ACK);
     bus_off(CMD_AUDIO_CFG);
     bus_off(CMD_UPMIX);
