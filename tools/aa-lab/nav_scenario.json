@@ -1,0 +1,8 @@
+{"steps": [
+  {"status": "active"},
+  {"turn": {"type": 8, "road": "Example Street", "destination": "Example Square",
+            "lanes": [[[1, 0]], [[5, 1]]]}},
+  {"distance": {"meters": 300, "seconds": 25, "display": "0.3", "unit": 2, "road": "Lab Road",
+                "destination_meters": 5200, "destination_seconds": 600}},
+  {"delay_ms": 1000, "status": "inactive"}
+]}
