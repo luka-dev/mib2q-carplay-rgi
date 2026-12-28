@@ -129,6 +129,7 @@ typedef struct {
     unsigned long            outputPosted;
     unsigned long            outputPostFailed;
     uint64_t                 newestInputMs; /* protected by lock; QNX is 32-bit */
+    uint64_t                 lastPostMs;
     uint64_t                 unpostedSinceMs;
     int                      outputStalled;
     int                      presentationHealthy;
@@ -269,10 +270,11 @@ static int _PresentGpu(ScreenSink *me, OMX_BUFFERHEADERTYPE *b) {
         pthread_mutex_lock(&me->lock);
         me->loaderReady = 0; /* the first video attempt stops the waiting renderer */
         if (result == 0) {
+            uint64_t now = alt_timing_now_us();
             me->outputPosted++;
+            me->lastPostMs = now / 1000u;
             if (me->timing_enabled) {
                 frame_trace_t *t = _FindFrameTrace(me, b->nTimeStamp);
-                uint64_t now = alt_timing_now_us();
                 if (t) {
                     alt_timing_elapsed(&me->hook_to_post_timing, t->meta.received_us, now);
                     me->timing_last_sequence = t->meta.sequence;
@@ -1303,6 +1305,7 @@ static void _Teardown(ScreenSink *me, int destroyPresent) {
     me->bitstreamStallInFlight = 0;
     me->bitstreamStallSinceMs = 0;
     me->newestInputMs = 0;
+    me->lastPostMs = 0;
     me->unpostedSinceMs = 0;
     me->outputStalled = 0;
     memset(me->trace, 0, sizeof(me->trace));
@@ -1504,25 +1507,29 @@ static int _FeedInput(ScreenSink *me, const uint8_t *data, uint32_t len, OMX_U32
     }
     err = OMX_EmptyThisBuffer(me->decoder, b);
     if (err == OMX_ErrorNone) {
+        int logStall = 0;
+        unsigned long submitted, filled = 0, posted = 0;
         pthread_mutex_lock(&me->lock);
         /* An OMX component can return every input without producing output.
          * Count only a sustained run of accepted pictures after the last post.
-         * Socket receipt time excludes time spent draining a single burst.
+         * A startup backlog can span seconds before the first post. Still
+         * decode every picture, but count only receipts since that post.
          * No wall-clock expiry: the last frame of a static scene stays valid. */
         if (received_ms > me->newestInputMs) {
-            if (me->presentationHealthy && !me->outputStalled) {
+            if (me->presentationHealthy && !me->outputStalled &&
+                me->lastPostMs && received_ms >= me->lastPostMs) {
                 if (!me->unpostedSinceMs || received_ms - me->newestInputMs > 250)
                     me->unpostedSinceMs = received_ms;
                 if (received_ms - me->unpostedSinceMs >= 2000) {
                     me->outputStalled = 1;
-                    fprintf(stderr, "altscreen_render[qnx]: pictures accepted for 2s without a post"
-                            " submitted=%lu filled=%lu posted=%lu\n",
-                            me->inputSubmitted + 1, me->outputFilled, me->outputPosted);
+                    logStall = 1;
+                    filled = me->outputFilled;
+                    posted = me->outputPosted;
                 }
             }
             me->newestInputMs = received_ms;
         }
-        me->inputSubmitted++;
+        submitted = ++me->inputSubmitted;
         if (me->bitstreamStallArmed && !(flags & OMX_BUFFERFLAG_CODECCONFIG)) {
             unsigned long long nowMs = _NowMs();
             if (me->bitstreamStallSinceMs == 0) {
@@ -1535,10 +1542,13 @@ static int _FeedInput(ScreenSink *me, const uint8_t *data, uint32_t len, OMX_U32
             }
         }
         pthread_mutex_unlock(&me->lock);
-        if (me->inputSubmitted <= 3 || ((me->inputSubmitted % 600) == 0 && log_verbose_marker()))
+        if (logStall)
+            fprintf(stderr, "altscreen_render[qnx]: pictures accepted for 2s without a post"
+                    " submitted=%lu filled=%lu posted=%lu\n", submitted, filled, posted);
+        if (submitted <= 3 || ((submitted % 600) == 0 && log_verbose_marker()))
             fprintf(stderr,
                     "altscreen_render[qnx]: EmptyThisBuffer OK #%lu requested=%u submitted=%u flags=0x%x in=%u\n",
-                    me->inputSubmitted, (unsigned)requestedLen, (unsigned)len,
+                    submitted, (unsigned)requestedLen, (unsigned)len,
                     (unsigned)flags, (unsigned)idx);
     } else {
         fprintf(stderr,

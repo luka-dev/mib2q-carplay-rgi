@@ -250,10 +250,21 @@ static void presentation_latency(void) {
     }
     assert(presents == recycled);
     assert(submissions == old_submissions); /* presentation never re-feeds OMX */
-    /* OMX returns every input but never produces a picture. No queue backlog,
-     * no error callback. A sparse map and an isolated burst are both valid. */
+    /* OMX returns every input without producing another picture. */
     {
         static const uint8_t delta[] = {0, 0, 0, 1, 0x41, 0x80};
+        /* Startup delayed the first post. Draining two seconds of pictures
+         * received before that post must neither drop them nor signal a stall. */
+        now = _NowMs();
+        g_ss.newestInputMs = now - 3000;
+        present_and_wait(&output);
+        for (unsigned i = 0; i <= 20; ++i) {
+            assert(!av_sink_frame(delta, sizeof(delta), now - 2500 + i * 100));
+            assert(av_sink_video_ready() == ALT_VIDEO_READY);
+        }
+        assert(submissions == old_submissions + 21);
+        /* Only a sustained run received after the post counts. */
+        now = _NowMs();
         for (unsigned i = 1; i <= 6; ++i) {
             assert(!av_sink_frame(delta, sizeof(delta), now + i * 900));
             assert(av_sink_video_ready() == ALT_VIDEO_READY);

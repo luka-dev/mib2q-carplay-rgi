@@ -1,4 +1,26 @@
+#include <stdarg.h>
+#include <stdio.h>
+
+static int sink_log(FILE *stream, const char *format, ...);
+#define fprintf sink_log
 #include "altscreen_sink_fixture.h"
+#undef fprintf
+
+static unsigned stall_warnings;
+static int sink_log(FILE *stream, const char *format, ...) {
+    int result;
+    va_list args;
+    /* A blocked log writer must not prevent the control thread from polling
+     * STALLED. Re-enter the actual poll here, under the test's alarm. */
+    if (strstr(format, "pictures accepted for 2s without a post")) {
+        assert(av_sink_video_ready() == ALT_VIDEO_STALLED);
+        ++stall_warnings;
+    }
+    va_start(args, format);
+    result = vfprintf(stream, format, args);
+    va_end(args);
+    return result;
+}
 
 /* ---- wedged-core fatal harness ------------------------------------------- */
 static const char *test_fatal_path(void) { return getenv("ALT_FATAL_STATE"); }
@@ -308,6 +330,7 @@ int main(void) {
     }
     omx_contract();
     presentation_latency();
+    assert(stall_warnings == 1);
     presentation_queue();
     presentation_faults();
     presentation_corrupt_output();
