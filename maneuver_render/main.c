@@ -81,6 +81,10 @@ typedef struct {
     maneuver_state_t next;
     maneuver_state_t pending;
     cr_scene_t *current_scene, *next_scene;
+    /* One settled projection. Crop and content offsets are applied afterwards. */
+    const cr_scene_t *badge_scene;
+    unsigned badge_builds;
+    float badge_dolly, badge_box[4];
     int              has_current;   /* invariant: 1 after clear_maneuver() initializes FOLLOW_STREET */
     int              has_next;
     int              has_pending;   /* queued during PUSHING */
@@ -122,6 +126,7 @@ static void prepare_engine_scene(cr_scene_t *scene,const maneuver_state_t *m) {
     view.compact=1;render_get_layout_matrix(view.projection);
     unsigned before=cr_scene_info(scene)->builds;
     if(!cr_scene_prepare(scene,&in,&view)) {
+        g_engine.badge_scene = NULL;
         fprintf(stderr,"scene: invalid input; ordinary maneuver fallback\n");return;
     }
     const cr_scene_info_t *info=cr_scene_info(scene);
@@ -288,7 +293,8 @@ static void engine_refresh_maneuver(const maneuver_state_t *state,double now) {
         if (g_engine.has_next) {g_engine.next = *state;}
         else {g_engine.current = *state;}
     }
-    render_invalidate_masks();
+    /* maneuver_draw checks current and incoming road geometry. A badge
+     * change alone needs a redraw, not new road and route masks. */
     g_engine.dirty = 1;
 }
 
@@ -399,10 +405,22 @@ static int following_turn_rect(cr_rect_t visible, cr_rect_t *out) {
             || visible.h < height + 2*pad + CR_LANE_PANEL_HEIGHT + CR_LANE_PANEL_FADE_Y)
         return 0;
 
-    float dx, dy, dolly, matrix[16], box[4], head[4];
+    const cr_scene_t *scene = g_engine.current_scene;
+    const cr_scene_info_t *info = cr_scene_info(scene);
+    if (!info) return 0;
+    float dx, dy, dolly;
     render_get_content_framing(&dx, &dy, &dolly);
-    render_build_framing_matrix(matrix, (float)WINDOW_W / WINDOW_H, dolly);
-    if (!cr_scene_project_bounds(g_engine.current_scene, matrix, box, head)) return 0;
+    if (scene != g_engine.badge_scene || info->builds != g_engine.badge_builds ||
+            dolly != g_engine.badge_dolly) {
+        float matrix[16], head[4];
+        render_build_framing_matrix(matrix, (float)WINDOW_W / WINDOW_H, dolly);
+        g_engine.badge_scene = NULL;
+        if (!cr_scene_project_bounds(scene, matrix, g_engine.badge_box, head)) return 0;
+        g_engine.badge_scene = scene;
+        g_engine.badge_builds = info->builds;
+        g_engine.badge_dolly = dolly;
+    }
+    const float *box = g_engine.badge_box;
     float x = visible.x + visible.w - width - pad;
     float y = visible.y + pad;
     if (y + height + pad > box[1] + dy && x - pad < box[2] + dx) {

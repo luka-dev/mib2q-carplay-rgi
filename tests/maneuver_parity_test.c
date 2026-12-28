@@ -478,6 +478,10 @@ static void test_following_turn_layout(void) {
         g_engine.current = in.maneuver;
         assert(!following_turn_rect(popup, &badge));
         g_engine.current.following_turn = angles[i] < 0 ? 1 : -1;
+        unsigned builds = cr_scene_info(g_engine.current_scene)->builds;
+        in.maneuver = g_engine.current;
+        assert(cr_scene_prepare(g_engine.current_scene, &in, &view));
+        assert(cr_scene_info(g_engine.current_scene)->builds == builds);
         assert(following_turn_rect(popup, &badge));
         float box[4], head[4];
         assert(cr_scene_project_bounds(g_engine.current_scene, view.projection, box, head));
@@ -490,6 +494,29 @@ static void test_following_turn_layout(void) {
     cr_scene_destroy(g_engine.current_scene);
     g_engine.current_scene = NULL;
     puts("Following turn: real popup projection, ramps, sharp turns and cramped crops PASS");
+}
+
+static void test_mask_key(void) {
+    maneuver_state_t a = {0}, b = {0};
+    a.icon = b.icon = ICON_TURN;
+    a.exit_angle = -90; b.exit_angle = 90;
+    g_cached_state_valid = 0;
+    assert(update_mask_key(&a, NULL));
+    a.following_turn = 1;
+    assert(!update_mask_key(&a, NULL));
+    a.junction_angle_count = 1;
+    assert(update_mask_key(&a, NULL));
+    a.junction_angles[0] = 45;
+    assert(update_mask_key(&a, NULL));
+    assert(update_mask_key(&a, &b)); /* start push */
+    b.following_turn = -1;
+    assert(!update_mask_key(&a, &b));
+    b.exit_angle = 45;
+    assert(update_mask_key(&a, &b));
+    a.bap_geometry = 1;
+    assert(update_mask_key(&a, &b));
+    assert(update_mask_key(&a, NULL)); /* end push */
+    puts("Road masks: settled and combined geometry invalidate independently of badges PASS");
 }
 
 static void test_live_scene_ownership(void) {
@@ -650,6 +677,7 @@ int main(void) {
     s.icon=ICON_TURN;engine_apply_maneuver(&s,30);
     assert(g_engine.phase==ENGINE_IDLE && g_engine.current.icon==ICON_TURN);
     test_following_turn_layout();
+    test_mask_key();
     test_live_scene_ownership();
     puts("maneuver_parity_test: decoder, half-degree paths, icon families, refresh/coalescing and NONE transitions PASS");
     return 0;

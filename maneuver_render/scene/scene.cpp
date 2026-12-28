@@ -37,14 +37,8 @@ int cr_scene_project_bounds(const cr_scene_t *s,const float *m,float *b,float *e
 }
 
 namespace {
-bool same_maneuver(const maneuver_state_t &a, const maneuver_state_t &b) {
-    return a.icon == b.icon && a.exit_angle == b.exit_angle && a.direction == b.direction &&
-           a.driving_side == b.driving_side && a.bap_geometry == b.bap_geometry &&
-           a.junction_angle_count == b.junction_angle_count &&
-           !std::memcmp(a.junction_angles, b.junction_angles, a.junction_angle_count * sizeof(float));
-}
 bool same_input(const cr_scene_input_t &a, const cr_scene_input_t &b) {
-    return a.generation == b.generation && same_maneuver(a.maneuver, b.maneuver);
+    return a.generation == b.generation && maneuver_same_geometry(&a.maneuver, &b.maneuver);
 }
 } // namespace
 

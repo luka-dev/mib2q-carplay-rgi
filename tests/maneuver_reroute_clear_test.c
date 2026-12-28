@@ -144,8 +144,10 @@ void render_get_visible_area(cr_rect_t *cur, cr_rect_t *tgt) {
     if (tgt) *tgt = r;
 }
 int render_set_visible_area(int x, int y, int w, int h) { (void)x; (void)y; (void)w; (void)h; return 0; }
-void render_invalidate_masks(void) {}
-int render_is_animating(void) { return 0; }
+static int t_mask_invalidations, t_matrices, t_projections, t_moving;
+static float t_dx, t_dolly;
+void render_invalidate_masks(void) { t_mask_invalidations++; }
+int render_is_animating(void) { return t_moving; }
 void render_reset_content_offset(void) {}
 void render_set_content_framing(float x, float y, float d) { (void)x; (void)y; (void)d; }
 void render_set_global_alpha(float a) {
@@ -158,13 +160,15 @@ void render_set_viewport(int w, int h) { (void)w; (void)h; }
 static float t_bounds[] = {108, 40, 204, 125};
 static cr_rect_t t_clip;
 static int t_overlay, t_tip, t_invalid_mesh;
-void render_get_content_framing(float *x, float *y, float *d) { *x = *y = *d = 0; }
+void render_get_content_framing(float *x, float *y, float *d) { *x = t_dx; *y = 0; *d = t_dolly; }
 void render_build_framing_matrix(float m[16], float aspect, float dolly) {
     (void)aspect; (void)dolly;
+    t_matrices++;
     render_get_layout_matrix(m);
 }
 int cr_scene_project_bounds(const cr_scene_t *s, const float m[16], float b[4], float head[4]) {
     (void)s; (void)m; (void)head;
+    t_projections++;
     memcpy(b, t_bounds, sizeof(t_bounds));
     return 1;
 }
@@ -358,6 +362,52 @@ static void t_run(const char *seq, int packing, const char *packing_name) {
         t_fail(seq, packing_name, "arrow progress state differs from last MANEUVER/PROGRESS");
 }
 
+/* Repaint a settled route, changing just the badge every ten frames. */
+static void t_following_turn_cache(void) {
+    cr_rect_t visible, badge;
+    render_get_visible_area(&visible, NULL);
+    t_run("CL", 0, "settled");
+    ++t_scene_info.builds;
+    t_matrices = t_projections = t_mask_invalidations = 0;
+    for (int i = 0; i < 30; ++i) {
+        if (i % 10 == 0) {
+            maneuver_state_t m = g_engine.current;
+            m.following_turn = -m.following_turn;
+            g_engine.dirty = 0;
+            engine_refresh_maneuver(&m, i);
+            if (!g_engine.dirty) t_fail("CL", "refresh", "missed badge redraw");
+        }
+        render_begin_frame();
+        draw_following_turn(visible);
+        if (t_tip != g_engine.current.following_turn || t_invalid_mesh)
+            t_fail("CL", "refresh", "wrong badge on a stable road");
+    }
+    printf("Following turn (30 draws, 3 badge refreshes): matrices=%d projections=%d refresh mask invalidations=%d\n",
+           t_matrices, t_projections, t_mask_invalidations);
+    if (t_matrices != 1 || t_projections != 1 || t_mask_invalidations)
+        t_fail("CL", "refresh", "repeated projection or unnecessary mask invalidation");
+
+    /* A translation changes the chosen corner. A wider crop frees it again.
+     * Neither changes the projected mesh. Hide the badge during motion. */
+    t_dx = 20;
+    if (!following_turn_rect(visible, &badge) || badge.x != visible.x + 5)
+        t_fail("CL", "translation", "ignored content offset");
+    visible.w += 40;
+    if (!following_turn_rect(visible, &badge) || badge.x == visible.x + 5 || t_projections != 1)
+        t_fail("CL", "crop", "stale corner or reprojected unchanged mesh");
+    t_moving = 1;
+    t_dolly = .16f;
+    if (following_turn_rect(visible, &badge) || t_projections != 1)
+        t_fail("CL", "motion", "projected or showed a moving badge");
+    t_moving = 0;
+    if (!following_turn_rect(visible, &badge) || t_projections != 2)
+        t_fail("CL", "dolly", "missed settled camera change");
+    g_engine.current_scene = g_engine.next_scene;
+    if (!following_turn_rect(visible, &badge) || t_projections != 3)
+        t_fail("CL", "scene", "reused bounds from another scene with the same build count");
+    t_dx = t_dolly = 0;
+}
+
 /* ------------------------------------------------------------------ */
 /* Captured field sequence (Java -> renderer wire, "omitted distance") */
 /* ------------------------------------------------------------------ */
@@ -506,15 +556,20 @@ int main(void) {
     for (s = 0; s < sizeof(seqs) / sizeof(seqs[0]); s++)
         for (p = 0; p < 3; p++) { t_run(seqs[s], (int)p, names[p]); runs++; }
 
+    t_following_turn_cache(); runs++;
     /* Force corner fallback, then occupy both corners. */
     t_bounds[2] = 260;
     t_bounds[0] = 123;
     t_run("CL", 0, "upper-left"); runs++;
     t_bounds[0] = 60;
+    ++t_scene_info.builds;
+    t_projections = 0;
     t_tip = 0;
     cr_rect_t visible;
     render_get_visible_area(&visible, NULL);
     draw_following_turn(visible);
+    draw_following_turn(visible);
+    if (t_projections != 1) t_fail("CL", "no-room", "did not reuse rebuilt scene bounds");
     if (t_tip || t_overlay || t_invalid_mesh)
         t_fail("CL", "no-room", "badge overlapped primary geometry");
     t_bounds[0] = 108; t_bounds[2] = 204;
