@@ -5,18 +5,25 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <sys/select.h>
 #include <sys/time.h>
 #include <unistd.h>
 #ifndef SI_MEDIA_WATCH_PORT
 #define SI_MEDIA_WATCH_PORT 57343
 #endif
+#if defined(__QNX__) || defined(__QNXNTO__)
+/* QNX 6.5 io-pkt fails every send() with MSG_NOSIGNAL (ENOSYS). The SI worker
+ * that calls us blocks SIGPIPE, so a closed peer still ends in EPIPE. */
+#define WATCH_SEND_FLAGS 0
+#else
+#define WATCH_SEND_FLAGS MSG_NOSIGNAL
+#endif
 static int transfer(int fd,void *data,unsigned size,int writing) {
     unsigned offset=0;
     while(offset<size) {
-        ssize_t n=writing?send(fd,(char *)data+offset,size-offset,MSG_NOSIGNAL):recv(fd,(char *)data+offset,size-offset,0);
+        ssize_t n=writing?send(fd,(char *)data+offset,size-offset,WATCH_SEND_FLAGS):recv(fd,(char *)data+offset,size-offset,0);
         if(n<0&&errno==EINTR)continue;
         if(n<=0)return 0;
         offset+=(unsigned)n;
@@ -34,9 +41,10 @@ static int exchange(const struct si_media_target *t,unsigned operation) {
     if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK))goto done;
     if(connect(fd,(struct sockaddr *)&address,sizeof(address))) {
         if(errno!=EINPROGRESS)goto done;
-        fd_set writable;FD_ZERO(&writable);FD_SET(fd,&writable);struct timeval wait={0,200000};
+        /* SI is a long-lived stock process: poll() has no FD_SETSIZE limit. */
+        struct pollfd writable={fd,POLLOUT,0};
         socklen_t length=sizeof(error);
-        if(select(fd+1,NULL,&writable,NULL,&wait)<=0||getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&length)||error)goto done;
+        if(poll(&writable,1,200)<=0||getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&length)||error)goto done;
     }
     if(fcntl(fd,F_SETFL,flags))goto done;
     struct timeval timeout={0,200000};

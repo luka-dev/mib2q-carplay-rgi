@@ -328,7 +328,8 @@ void si_control_tick(void *ctx) {
     for (unsigned i=0;i<SI_CONTROL_PHONES;++i) {
         struct phone *p=&control.phones[i];
         pthread_mutex_lock(&lock);
-        uint32_t id=p->removing && p->id!=state.device?p->id:0;
+        /* An idle SI can still report the last device id. */
+        uint32_t id=p->removing && (state.app==-1 || p->id!=state.device)?p->id:0;
         pthread_mutex_unlock(&lock);
         if (id && control.ops.remove(ctx,id)==SI_OK) {
             pthread_mutex_lock(&lock); p->present=0; p->removing=0; pthread_mutex_unlock(&lock);
@@ -459,6 +460,7 @@ void si_control_execute(unsigned slot, void *ctx) {
     if (result==SI_OK && p && (r.operation==SI_CANCEL || r.operation==SI_REMOVE_PHONE || r.operation==SI_DETACH_PEER) &&
         r.session_generation!=p->session) result=SI_STALE;
     int already=control.native.app!=-1 && control.native.device==id;
+    int owner=id && control.active==id;
     pthread_mutex_unlock(&lock);
     if (result==SI_OK) {
         switch (r.operation) {
@@ -518,9 +520,19 @@ void si_control_execute(unsigned slot, void *ctx) {
             break;
         case SI_FORGET_PEER:
             if (!p) break;
-            if (already) {
-                pthread_mutex_lock(&lock); p->removing=1; pthread_mutex_unlock(&lock);
-                result=control.ops.cancel(ctx,id);
+            if (already || owner) {
+                /* control.active still names this slot until the DIO child exits, even
+                 * when native SI is idle. Clearing the slot here would leave a dangling
+                 * owner that no tick can release; let tick() finish the removal. */
+                pthread_mutex_lock(&lock);
+                p->removing=1;
+                if (control.handover_pending==id) control.handover_pending=0;
+                if (control.manual_switch_pending==id) {
+                    control.manual_switch_pending=0;
+                    control.manual_switch_deadline_ms=0;
+                }
+                pthread_mutex_unlock(&lock);
+                if (already) result=control.ops.cancel(ctx,id);
             } else {
                 if (p->present) result=control.ops.remove(ctx,id);
                 if (result==SI_OK) {
