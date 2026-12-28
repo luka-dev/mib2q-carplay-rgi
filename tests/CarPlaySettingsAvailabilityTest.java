@@ -10,6 +10,7 @@ import de.audi.atip.hmi.view.HMIView;
 import de.audi.atip.hmi.view.Screen;
 import de.audi.atip.log.LogChannel;
 import de.audi.atip.log.LogChannelFactory;
+import de.audi.atip.storage.IStorageAccess;
 import de.esolutions.hmi.widgets.audi.base.AbstractWidget;
 import de.esolutions.hmi.widgets.audi.base.eal.IWrappedFont;
 import de.esolutions.hmi.widgets.audi.evo.ScreenWidgetEVO;
@@ -64,7 +65,21 @@ public final class CarPlaySettingsAvailabilityTest {
             }
             throw new AssertionError(m.getName());
         });
+        // Record the three guidance keys in the stock namespace. An absent
+        // write must be distinguishable from explicitly saving zero.
+        final int[] savedGuidance = {-1, -1, -1};
+        IStorageAccess storage=proxy(IStorageAccess.class,(o,m,a)-> {
+            if (m.getName().equals("getInt")) return a[2];
+            if (m.getName().equals("setInt")) {
+                int key = (Integer)a[1];
+                if ((Integer)a[0] == 1009 && key >= 1051 && key <= 1053)
+                    savedGuidance[key - 1051] = (Integer)a[2];
+                return m.getReturnType()==boolean.class ? Boolean.TRUE : null;
+            }
+            throw new AssertionError(m.getName());
+        });
         framework=proxy(IFrameworkAccess.class,(o,m,a)-> {
+            if (m.getName().equals("getStorageMgr")) return storage;
             if (m.getName().equals("getLogChannel")) return LOG;
             if (m.getName().equals("getHMIService")) return hmi;
             if (m.getName().equals("getLanguageMgr")) return proxy(de.audi.atip.i18n.ILanguageManager.class,(x,method,args)->
@@ -108,12 +123,15 @@ public final class CarPlaySettingsAvailabilityTest {
         blink.itemSelected(0,0);
         check(CarPlaySettingsUi.isRgiFollowingTurn() && CarPlaySettingsUi.isRgiCountdownEnabled()
             && !CarPlaySettingsUi.isRgiBlinkEnabled(), "three guidance options must remain independent");
+        check(java.util.Arrays.equals(savedGuidance, new int[]{1,1,0}),"custom guidance settings must persist");
         following.itemSelected(0,0);
+        check(java.util.Arrays.equals(savedGuidance, new int[]{0,1,0}),"following turn must use its own key");
         check(CarPlaySettingsUi.isRgiCountdownEnabled() && !CarPlaySettingsUi.isRgiBlinkEnabled(),
             "following turn changed progress settings");
         countdown.itemSelected(0,0);
         blink.itemSelected(1,0);
         check(following.getValue()==0 && !CarPlaySettingsUi.isRgiFollowingTurn(),"Following Turn can be disabled");
+        check(java.util.Arrays.equals(savedGuidance, new int[]{0,0,1}),"restoring guidance defaults must persist");
         ChoiceModel wiredRem=(ChoiceModel)field(UI,"wiredReminderOnlyModel").get(null);
         check(wiredRem!=null && wiredRem.getValue()==1,"wiredReminderOnlyModel must default ON");
         wiredRem.itemSelected(0,0);

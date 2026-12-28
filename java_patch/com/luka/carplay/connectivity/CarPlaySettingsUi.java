@@ -5,12 +5,13 @@
  *   2. UpMix              (3-choice: Off | Normal | Intense -> KEY_UPMIX 1000, upmix=0..2, CMD_UPMIX; external amp only)
  *   3. CarPlay on Cluster (checkbox: On | Off -> KEY_ALTSCREEN 1002, altscreen=0|1, CMD_ALT_CFG)
  *   4. Position           (3-choice: Left | Center | Right -> KEY_ALT_LAYOUT 1004, alt_layout=0..2, CMD_ALT_CFG)
- *   5. Route Guidance     (checkbox: On | Off -> KEY_RGI_ENABLED 1005, rgi=0|1; unlocks rows 6..10)
- *   6. CarPlay Map Cards  (2-choice: Hide when guiding | Always show -> KEY_ALT_URL 1003, alt_url=0|1, CMD_ALT_CFG)
- *   7. Turn Preview       (3-choice: Always next turn | Straight arrow when far | Hidden -> KEY_RGI_FAR 1006, rgi_far=0|1|2)
- *   8. Preview Timing     (3-choice: Early | Medium | Late -> KEY_RGI_FAR_TIMING 1026, rgi_far_timing=0|1|2)
- *   9. Turn Arrow Countdown (checkbox -> KEY_RGI_COUNTDOWN 1052, default off)
- *  10. Blink Before Turns   (checkbox -> KEY_RGI_BLINK 1053, default on)
+ *   5. Route Guidance     (checkbox: On | Off -> KEY_RGI_ENABLED 1005, rgi=0|1; unlocks rows 6..11)
+ *   6. Following Turn     (checkbox -> KEY_RGI_FOLLOWING_TURN 1051, default off)
+ *   7. CarPlay Map Cards  (2-choice: Hide when guiding | Always show -> KEY_ALT_URL 1003, alt_url=0|1, CMD_ALT_CFG)
+ *   8. Turn Preview       (3-choice: Always next turn | Straight arrow when far | Hidden -> KEY_RGI_FAR 1006, rgi_far=0|1|2)
+ *   9. Preview Timing     (3-choice: Early | Medium | Late -> KEY_RGI_FAR_TIMING 1026, rgi_far_timing=0|1|2)
+ *  10. Turn Arrow Countdown (checkbox -> KEY_RGI_COUNTDOWN 1052, default off)
+ *  11. Blink Before Turns   (checkbox -> KEY_RGI_BLINK 1053, default on)
  * Each row carries a native MMI Infoline hint shown on focus.
  *
  * Stored in the stock HMI persistence (IStorageAccess, namespace 1009) and flushed
@@ -1072,14 +1073,11 @@ public final class CarPlaySettingsUi {
             showAltMapView(currentAltMapView);
             showAltScale(currentAltScale);
             showRgiEnabled(currentRgiEnabled);
-            try {
-                ChoiceModel following = rgiFollowingTurnModel;
-                if (following != null) following.setValue(currentRgiFollowingTurn);
-            } catch (Throwable t) { /* UI mirror only */ }
+            showGuidanceSetting(rgiFollowingTurnModel, currentRgiFollowingTurn);
             showRgiFar(currentRgiFar);
             showRgiFarTiming(currentRgiFarTiming);
-            showProgressSetting(rgiCountdownModel, currentRgiCountdown);
-            showProgressSetting(rgiBlinkModel, currentRgiBlink);
+            showGuidanceSetting(rgiCountdownModel, currentRgiCountdown);
+            showGuidanceSetting(rgiBlinkModel, currentRgiBlink);
             showDestSharing(currentDestSharing);
             showWirelessCarPlay(currentWirelessCarPlay);
             showUsbCarPlay(currentUsbCarPlay);
@@ -1699,7 +1697,7 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
-    private static void showProgressSetting(ChoiceModel model, int value) {
+    private static void showGuidanceSetting(ChoiceModel model, int value) {
         try {
             if (model != null) model.setValue(value);
         } catch (Throwable t) { /* UI mirror only */ }
