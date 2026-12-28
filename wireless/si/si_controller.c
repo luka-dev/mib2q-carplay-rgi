@@ -12,7 +12,7 @@ struct phone {
     char key[SI_PHONE_KEY_SIZE], name[SI_PHONE_NAME_SIZE];
     uint32_t id, daemon, link, session, child;
     uint32_t state_sequence;
-    int present, removing, cancelling, media_cancelled;
+    int present, removing, forgetting, cancelling, media_cancelled;
     uint64_t seen_ms;
 };
 struct transaction {
@@ -328,11 +328,20 @@ void si_control_tick(void *ctx) {
     for (unsigned i=0;i<SI_CONTROL_PHONES;++i) {
         struct phone *p=&control.phones[i];
         pthread_mutex_lock(&lock);
-        /* An idle SI can still report the last device id. */
-        uint32_t id=p->removing && (state.app==-1 || p->id!=state.device)?p->id:0;
+        /* An idle SI can still report the last device id, but never remove or
+         * free a slot while its DIO child still owns control.active. */
+        uint32_t id=p->removing && p->id!=control.active && (state.app==-1 || p->id!=state.device)?p->id:0;
+        int need_remove=id && p->present;
+        int clear_only=id && !p->present;
         pthread_mutex_unlock(&lock);
-        if (id && control.ops.remove(ctx,id)==SI_OK) {
-            pthread_mutex_lock(&lock); p->present=0; p->removing=0; pthread_mutex_unlock(&lock);
+        if (clear_only || (need_remove && control.ops.remove(ctx,id)==SI_OK)) {
+            pthread_mutex_lock(&lock);
+            if (p->forgetting) {
+                memset(p,0,sizeof(*p));
+            } else {
+                p->present=0; p->removing=0; p->cancelling=0;
+            }
+            pthread_mutex_unlock(&lock);
         }
     }
     if(media_cancel)(void)control.ops.cancel(ctx,media_cancel);
@@ -412,6 +421,7 @@ void si_control_execute(unsigned slot, void *ctx) {
     if (result==SI_OK && p && r.operation!=SI_UPSERT_PHONE) p->seen_ms=now_ms();
     uint32_t id=p?p->id:0;
     uint32_t handover_cancel=0;
+    int handover_deferred=0;
     uint64_t activate_now=now_ms();
     int manual_window = control.manual_connect_until_ms &&
         activate_now <= control.manual_connect_until_ms;
@@ -423,7 +433,8 @@ void si_control_execute(unsigned slot, void *ctx) {
         else if (!manual && !control.policy.auto_connect) result=SI_DENIED;
         else if (!manual && si_policy_is_refused(&control.policy, p->key)) result=SI_DENIED;
         else if (!manual && control.policy.hfp_call_active) result=SI_BUSY;
-        else if (control.native.app!=-1 && control.native.device!=id) {
+        else if ((control.native.app!=-1 && control.native.device!=id) ||
+                 (control.active && control.active!=id)) {
             /* Strict Single-Owner Rule:
              * - Auto-connect NEVER preempts an already active phone (First-Connected-Wins!).
              * - Manual switch between two Wireless phones runs clean serial handover. */
@@ -433,8 +444,10 @@ void si_control_execute(unsigned slot, void *ctx) {
                 control.manual_switch_pending = 0;
                 control.manual_switch_deadline_ms = 0;
                 control.handover_pending = id;
-                handover_cancel = control.active;
-                { struct phone *old_p = phone_by_id(handover_cancel); if (old_p) old_p->cancelling = 1; }
+                handover_deferred = 1;
+                if (control.native.app!=-1 && control.native.device==control.active)
+                    handover_cancel = control.active;
+                { struct phone *old_p = phone_by_id(control.active); if (old_p) old_p->cancelling = 1; }
             } else {
                 result=SI_BUSY;
             }
@@ -445,6 +458,7 @@ void si_control_execute(unsigned slot, void *ctx) {
             result=SI_BUSY;
         } else if (control.active==id && p->session) {
             if (r.session_generation && r.session_generation!=p->session) result=SI_STALE;
+            else if (!(control.native.app!=-1 && control.native.device==id) && p->child) result=SI_BUSY;
         } else if (r.session_generation) result=SI_STALE;
         else if (control.generation==UINT32_MAX) result=SI_UNAVAILABLE;
         else {
@@ -476,9 +490,9 @@ void si_control_execute(unsigned slot, void *ctx) {
             }
             break;
         case SI_ACTIVATE:
-            if (handover_cancel) {
+            if (handover_deferred) {
                 /* Serial handover: stop old wireless phone; tick() launches new phone once old exits. */
-                (void)control.ops.cancel(ctx, handover_cancel);
+                if (handover_cancel) (void)control.ops.cancel(ctx, handover_cancel);
             } else {
                 if (!already) {
                     pthread_mutex_lock(&lock); control.activating_device=id; pthread_mutex_unlock(&lock);
@@ -510,9 +524,9 @@ void si_control_execute(unsigned slot, void *ctx) {
                 pthread_mutex_lock(&lock); p->removing=2; pthread_mutex_unlock(&lock);
                 break;
             }
-            if (already) {
+            if (already || owner) {
                 pthread_mutex_lock(&lock); p->removing=1; pthread_mutex_unlock(&lock);
-                result=control.ops.cancel(ctx,id);
+                if (already) result=control.ops.cancel(ctx,id);
             } else {
                 result=control.ops.remove(ctx,id);
                 if (result==SI_OK) { pthread_mutex_lock(&lock); p->present=0; p->cancelling=0; pthread_mutex_unlock(&lock); }
@@ -523,9 +537,11 @@ void si_control_execute(unsigned slot, void *ctx) {
             if (already || owner) {
                 /* control.active still names this slot until the DIO child exits, even
                  * when native SI is idle. Clearing the slot here would leave a dangling
-                 * owner that no tick can release; let tick() finish the removal. */
+                 * owner that no tick can release; let tick() finish the removal and free
+                 * the slot once the child has exited. */
                 pthread_mutex_lock(&lock);
                 p->removing=1;
+                p->forgetting=1;
                 if (control.handover_pending==id) control.handover_pending=0;
                 if (control.manual_switch_pending==id) {
                     control.manual_switch_pending=0;

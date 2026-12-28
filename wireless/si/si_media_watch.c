@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #ifndef SI_MEDIA_WATCH_PORT
 #define SI_MEDIA_WATCH_PORT 57343
@@ -44,7 +45,22 @@ static int exchange(const struct si_media_target *t,unsigned operation) {
         /* SI is a long-lived stock process: poll() has no FD_SETSIZE limit. */
         struct pollfd writable={fd,POLLOUT,0};
         socklen_t length=sizeof(error);
-        if(poll(&writable,1,200)<=0||getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&length)||error)goto done;
+        struct timespec start, now;
+        int have_clock = (clock_gettime(CLOCK_MONOTONIC, &start) == 0);
+        int pr;
+        for (;;) {
+            int rem = 200;
+            if (have_clock && clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+                long elapsed = (long)(now.tv_sec - start.tv_sec) * 1000L +
+                               (now.tv_nsec - start.tv_nsec) / 1000000L;
+                if (elapsed >= 200) { pr = 0; break; }
+                if (elapsed > 0) rem = (int)(200 - elapsed);
+            }
+            pr = poll(&writable, 1, rem);
+            if (pr < 0 && errno == EINTR) continue;
+            break;
+        }
+        if(pr<=0||getsockopt(fd,SOL_SOCKET,SO_ERROR,&error,&length)||error)goto done;
     }
     if(fcntl(fd,F_SETFL,flags))goto done;
     struct timeval timeout={0,200000};
