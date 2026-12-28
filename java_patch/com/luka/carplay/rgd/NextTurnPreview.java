@@ -26,7 +26,7 @@
  * Gaps from 2 or 3 are rounded by the app, so only a new pair re-arms those.
  *
  * Stopped (live speed <= 0.5 m/s for 2 s, until it exceeds 3 m/s) the chip shows in
- * every mode, grey or cyan by the same rule: a red light is the moment to look ahead.
+ * Close turns and Always alike, grey or cyan by the same rule: a red light is the moment to look ahead.
  * Moving again, "Close turns" goes back to showing CLOSE only.
  *
  * Java 1.4 / Foundation 1.1 (no generics, no autoboxing, no enhanced for).
@@ -135,7 +135,7 @@ final class NextTurnPreview {
     static String formatDistance(int meters, boolean metric) {
         if (meters <= 0) return "";
         if (metric) {
-            if (meters < 95) return ((meters + 5) / 10 * 10) + " m";
+            if (meters < 95) return (meters < 10 ? 10 : (meters + 5) / 10 * 10) + " m";
             if (meters < 975) return ((meters + 25) / 50 * 50) + " m";
             int tenths = (meters + 50) / 100;
             if (tenths < 100) return (tenths / 10) + "." + (tenths % 10) + " km";
@@ -231,6 +231,11 @@ final class NextTurnPreview {
         while (i < n && !numberStart(str.charAt(i))) i++;
         if (i == n) return -1;
         StringBuffer run = new StringBuffer();
+        if (i > 0) {
+            char before = str.charAt(i - 1);
+            if (before == '-' || before == '\u2212') return -1;     /* a negative is no distance */
+            if (before == '.' || before == ',') run.append('0').append(before);   /* ".5 mi" */
+        }
         int quarters = 0;
         for (; i < n; i++) {
             char c = str.charAt(i);
@@ -332,6 +337,7 @@ final class NextTurnPreview {
         while (k < tail.length() && (tail.charAt(k) <= ' ' || isSpace(tail.charAt(k)))) k++;
         String t = tail.substring(k).toLowerCase();   /* trim() keeps no-break spaces */
         if (t.startsWith("km") || t.startsWith("\u043a\u043c")) return UNIT_KM;        /* км */
+        if (t.startsWith("min") || t.startsWith("\u043c\u0438\u043d")) return -1;      /* minutes (мин) */
         if (t.startsWith("mi") || t.startsWith("\u043c\u0438")) return UNIT_MILES;     /* ми(ля) */
         if (t.startsWith("yd") || t.startsWith("yard")) return UNIT_YARDS;
         if (t.startsWith("ft") || t.startsWith("feet") || t.startsWith("foot")

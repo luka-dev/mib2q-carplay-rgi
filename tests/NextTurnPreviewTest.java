@@ -52,7 +52,7 @@ public final class NextTurnPreviewTest {
 
     private static void formatting() {
         String[][] metric = {
-            {"1", "0 m"}, {"44", "40 m"}, {"45", "50 m"}, {"94", "90 m"}, {"95", "100 m"},
+            {"1", "10 m"}, {"44", "40 m"}, {"45", "50 m"}, {"94", "90 m"}, {"95", "100 m"},
             {"349", "350 m"}, {"974", "950 m"}, {"975", "1.0 km"}, {"2449", "2.4 km"},
             {"2450", "2.5 km"}, {"9949", "9.9 km"}, {"9950", "10 km"}, {"123456", "123 km"},
         };
@@ -67,6 +67,7 @@ public final class NextTurnPreviewTest {
             eq("imperial " + imperial[i][0], imperial[i][1],
                 NextTurnPreview.formatDistance(Integer.parseInt(imperial[i][0]), false));
         eq("zero", "", NextTurnPreview.formatDistance(0, true));
+        eq("under 10 m never reads 0 m", "10 m", NextTurnPreview.formatDistance(3, true));
         eq("negative", "", NextTurnPreview.formatDistance(-5, false));
         // Every character must exist in the renderer's glyph set.
         for (int m = 1; m < 400000; m += 37) {
@@ -371,6 +372,11 @@ public final class NextTurnPreviewTest {
             {"\u00bd mi", Integer.valueOf(NONE), Integer.valueOf(805)},
             {"1\u00bc mi", Integer.valueOf(NONE), Integer.valueOf(2012)},
             {"2 \u00bd mi", Integer.valueOf(NONE), Integer.valueOf(4023)},   // space before the fraction
+            {".5 mi", Integer.valueOf(NONE), Integer.valueOf(805)},           // no leading zero
+            {",5 km", Integer.valueOf(NONE), Integer.valueOf(500)},
+            {"-1", Integer.valueOf(M), Integer.valueOf(-1)},                  // a negative is no distance
+            {"5 min", Integer.valueOf(NONE), Integer.valueOf(-1)},            // minutes, not miles
+            {"5 \u043c\u0438\u043d", Integer.valueOf(NONE), Integer.valueOf(-1)},     // мин
             {"2 1/2 mi", Integer.valueOf(NONE), Integer.valueOf(4023)},        // ASCII fraction
             {"1/4 mi", Integer.valueOf(NONE), Integer.valueOf(402)},
             {"3/4", Integer.valueOf(MI), Integer.valueOf(1207)},
@@ -457,8 +463,8 @@ public final class NextTurnPreviewTest {
         huge.mDistance[1] = 500;
         huge.distManeuverM = Integer.MAX_VALUE;
         p = run(huge, NextTurnPreview.MODE_ALWAYS);
-        check(!p.visible() || (p.text.length() > 0 && p.text.charAt(0) != '-'),
-            "a huge distance ahead must not wrap negative: " + p.text);
+        check(p.visible() && p.text.length() > 0 && p.text.charAt(0) != '-',
+            "a huge distance ahead must show a positive distance: " + p.text);
 
         RouteGuidance.State turn = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 300, -1);
         turn.distDestM = 450;

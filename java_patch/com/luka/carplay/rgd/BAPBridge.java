@@ -2490,6 +2490,11 @@ public class BAPBridge {
                 lastCrDrivingSide = -1;
                 lastCrVer = -1;
                 lastCrFollowStraight = false;
+                /* A kept surface (route end, far gate) still holds the last card: hide it
+                 * before the primer frame so the old pair's card never shows over the new
+                 * route. Optional overlay: a failed hide is retried by the next update. */
+                if (crThenMayShow && rendererClient.sendThen(NextTurnPreview.HIDDEN))
+                    crThenMayShow = false;
                 boolean sent = rendererClient.sendManeuver(
                     RendererMapper.ICON_APPROACH, 0, 0, 0, null, 0, 0, 1);
                 noteRendererSendResult(sent);
