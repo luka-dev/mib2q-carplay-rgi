@@ -417,8 +417,9 @@ Open **Sound → CarPlay settings**, or go to **Main Menu → Settings → Conne
 | --- | --- |
 | **Spatial Audio** — On / Off | Enables multichannel playback (`5.1`, or discrete `5.1.2` Dolby Atmos on upgraded B&O J525 amplifiers) in supported apps. Reconnect the iPhone after changing. |
 | **UpMix** — Off / Normal / Intense | Changes stereo UpMix while music plays. The default is **Intense**. Native 5.1 and 5.1.2 bypass UpMix. |
+| **Navigation Prompt Mixing** — Stock / Gentle / Minimal | How far CarPlay music dips while a CarPlay navigation prompt speaks. **Stock** (default) keeps the car's own lowering. **Gentle** lowers the music by about 8 dB and **Minimal** by about 4 dB. Other sources, calls and Siri keep the stock behaviour. [Details](docs/audio/NAV_PROMPT_MIXING.md) |
 
-Both settings require an external amplifier and active audio processing. [Sound system details](#audio-and-upmix)
+Spatial Audio and UpMix require an external amplifier and active audio processing. Navigation Prompt Mixing works on every amplifier. [Sound system details](#audio-and-upmix)
 
 <a id="sound-profiles"></a>
 
