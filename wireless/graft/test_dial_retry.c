@@ -151,7 +151,7 @@ static void test_sdp_busy_retries_then_opens(void) {
     setup_fixture();
     g_sdp_busy_remaining = 3;
 
-    dial_begin(&g_state, PEER_IPHONE);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
     assert(g_state.dial_phase == DIAL_ACL);
     assert(g_state.dial_held == 1);
     assert(g_cmgr_create_calls == 1);
@@ -207,7 +207,7 @@ static void test_sdp_busy_retries_then_opens(void) {
 
 static void test_sdp_transient_error_retries_and_succeeds(void) {
     setup_fixture();
-    dial_begin(&g_state, PEER_IPHONE);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
     dial_tick(&g_state);
     assert(g_sdp_calls == 1);
     assert(g_state.dial_phase == DIAL_SDP);
@@ -233,7 +233,7 @@ static void test_sdp_transient_error_retries_and_succeeds(void) {
 
 static void test_android_clean_empty_sdp_stops_immediately(void) {
     setup_fixture();
-    dial_begin(&g_state, PEER_IPHONE);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
     dial_tick(&g_state);
     assert(g_sdp_calls == 1);
     assert(g_state.dial_phase == DIAL_SDP);
@@ -259,7 +259,7 @@ static void test_rf_open_busy_retries_without_resdp(void) {
     setup_fixture();
     g_rf_open_busy_remaining = 2;
 
-    dial_begin(&g_state, PEER_IPHONE);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
     dial_tick(&g_state);
     fire_sdp_callback(0x46, 0, IPHONE_SDP_RSP, sizeof(IPHONE_SDP_RSP));
     assert(g_sdp_calls == 1);
@@ -297,7 +297,7 @@ static void test_cancel_during_open_retry_releases_cmgr(void) {
     setup_fixture();
     g_rf_open_busy_remaining = 5;
 
-    dial_begin(&g_state, PEER_IPHONE);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
     dial_tick(&g_state);
     fire_sdp_callback(0x46, 0, IPHONE_SDP_RSP, sizeof(IPHONE_SDP_RSP));
     assert(g_state.dial_phase == DIAL_OPEN_RETRY);
@@ -314,7 +314,7 @@ static void test_deadline_expiry_while_busy_aborts_cleanly(void) {
     setup_fixture();
     g_sdp_busy_remaining = 100;
 
-    dial_begin(&g_state, PEER_IPHONE); /* deadline = 112 */
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY); /* deadline = 112 */
     for (u32 t = 100; t < 111; t++) {
         g_now_sec = t;
         dial_tick(&g_state);
@@ -333,7 +333,7 @@ static void test_inbound_connect_during_open_retry_cancels_dial(void) {
     setup_fixture();
     g_rf_open_busy_remaining = 5;
 
-    dial_begin(&g_state, PEER_IPHONE);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
     dial_tick(&g_state);
     fire_sdp_callback(0x46, 0, IPHONE_SDP_RSP, sizeof(IPHONE_SDP_RSP));
     assert(g_state.dial_phase == DIAL_OPEN_RETRY);
@@ -357,7 +357,7 @@ static void test_inbound_connect_during_open_retry_cancels_dial(void) {
 static void test_async_cmgr_failure_and_inbound_deadline_diag(void) {
     /* 1. Async ACL/page-timeout in dial_cmgr_callback pushes DIAL_EV_CMGR_FAIL once. */
     setup_fixture();
-    dial_begin(&g_state, PEER_IPHONE);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
     assert(g_state.dial_phase == DIAL_ACL);
     g_state.dial_cmgr.bytes[0x10] = 0x04; /* page timeout */
     dial_cmgr_callback(&g_state.dial_cmgr, 1u, 1);
@@ -373,12 +373,171 @@ static void test_async_cmgr_failure_and_inbound_deadline_diag(void) {
 
     /* 2. Inbound RFCOMM arriving on the exact deadline second must NOT log DIAL_EV_TIMEOUT. */
     setup_fixture();
-    dial_begin(&g_state, PEER_IPHONE); /* deadline = 112 */
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY); /* deadline = 112 */
     g_state.active = &g_state.channel;
     g_now_sec = 112;
     dial_tick(&g_state);
     assert(g_state.dial_cancelled == 1);
     assert(g_state.diag_count == 0);
+}
+
+static int g_open_rc = -1;
+static const char *g_open_path = NULL;
+static int g_close_calls = 0;
+static int g_register_rc = 0;
+static int g_register_calls = 0;
+static int g_deregister_calls = 0;
+static int g_sdp_add_rc = 0;
+static int g_sdp_remove_calls = 0;
+
+static int mock_open64(const char *path, int flags, ...) {
+    (void)flags;
+    g_open_path = path;
+    return g_open_rc;
+}
+static int mock_close(int fd) { (void)fd; g_close_calls++; return 0; }
+static int mock_slogf(int code, int severity, const char *format, ...) {
+    (void)code; (void)severity; (void)format;
+    return 0;
+}
+static int mock_rf_register(void *channel, u8 *granted, u16 unused) {
+    (void)channel; (void)unused;
+    g_register_calls++;
+    if (g_register_rc == 0) *granted = 7;
+    return g_register_rc;
+}
+static int mock_rf_deregister(void *channel, u8 *granted) {
+    (void)channel; (void)granted;
+    g_deregister_calls++;
+    return 0;
+}
+static int mock_sdp_add(void *record) { (void)record; return g_sdp_add_rc; }
+static int mock_sdp_remove(void *record) { (void)record; g_sdp_remove_calls++; return 0; }
+static int mock_rf_accept(void *channel, int ready) { (void)channel; return ready ? 0 : 1; }
+
+static void setup_aa_fixture(void) {
+    setup_fixture();
+    g_open_rc = 5;
+    g_open_path = NULL;
+    g_close_calls = g_register_calls = g_deregister_calls = g_sdp_remove_calls = 0;
+    g_register_rc = g_sdp_add_rc = 0;
+    graft_table.fn_open64 = (u32)(uintptr_t)mock_open64;
+    graft_table.fn_close = (u32)(uintptr_t)mock_close;
+    graft_table.fn_slogf = (u32)(uintptr_t)mock_slogf;
+    graft_table.rf_register = (u32)(uintptr_t)mock_rf_register;
+    graft_table.rf_deregister = (u32)(uintptr_t)mock_rf_deregister;
+    graft_table.sdp_add = (u32)(uintptr_t)mock_sdp_add;
+    graft_table.sdp_remove = (u32)(uintptr_t)mock_sdp_remove;
+    graft_table.rf_accept = (u32)(uintptr_t)mock_rf_accept;
+}
+
+/* Wireless Android Auto is registered only when its file exists, and any
+ * failure leaves nothing behind. */
+static void test_aa_registration_is_opt_in(void) {
+    setup_aa_fixture();
+    g_open_rc = -1;
+    aa_register(&g_state);
+    assert(strcmp(g_open_path, "/mnt/persist/carplay/aa_wireless.on") == 0);
+    assert(g_register_calls == 0 && g_state.aa_registered == 0 && g_close_calls == 0);
+
+    setup_aa_fixture();
+    aa_register(&g_state);
+    assert(g_close_calls == 1 && g_state.aa_registered == 1);
+    assert(g_state.aa_granted_channel == 7 && g_state.aa_protocol[13] == 7);
+    assert(memcmp(g_state.aa_service_class, aa_phone_query, 19) == 0);
+    aa_unregister(&g_state);
+    aa_unregister(&g_state);
+    assert(g_sdp_remove_calls == 1 && g_deregister_calls == 1);
+
+    setup_aa_fixture();
+    g_register_rc = 3;
+    aa_register(&g_state);
+    assert(g_state.aa_registered == 0 && g_deregister_calls == 0);
+
+    setup_aa_fixture();
+    g_sdp_add_rc = 18;
+    aa_register(&g_state);
+    assert(g_state.aa_registered == 0 && g_deregister_calls == 1);
+}
+
+static void test_dial_query_follows_service(void) {
+    setup_fixture();
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
+    dial_tick(&g_state);
+    assert(*(const u8 **)(g_state.query.bytes + 0x10) == phone_query);
+
+    setup_fixture();
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_AA);
+    dial_tick(&g_state);
+    assert(*(const u8 **)(g_state.query.bytes + 0x10) == aa_phone_query);
+    assert(*(u16 *)(g_state.query.bytes + 0x14) == sizeof(aa_phone_query));
+
+    /* Same phone, other application: queued, then dialled with its service. */
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
+    assert(g_state.dial_pending == 1 && g_state.dial_service == BRIDGE_SERVICE_AA);
+    g_state.dial_cancelled = 1;
+    fire_sdp_callback(0x46, 0, IPHONE_SDP_RSP, sizeof(IPHONE_SDP_RSP));
+    dial_tick(&g_state);
+    assert(g_state.dial_pending == 0 && g_state.dial_phase == DIAL_ACL);
+    assert(g_state.dial_service == BRIDGE_SERVICE_CARPLAY);
+    dial_tick(&g_state);
+    assert(*(const u8 **)(g_state.query.bytes + 0x10) == phone_query);
+}
+
+/* Every frame of a link names its application, and only CarPlay takes the
+ * extra ACL hold. */
+static void check_inbound(struct RfChannel *channel, u8 service, int holds) {
+    static const u8 payload[3] = {1, 2, 3};
+    struct RfEvent event;
+    u8 header[8];
+    setup_aa_fixture();
+    g_state.cmgr_registered = 1;
+
+    memset(&event, 0, sizeof(event));
+    event.code = 1;
+    event.data = g_remote;
+    graft_rf_callback(channel, &event);
+    assert(g_cmgr_create_calls == holds);
+    event.code = 2;
+    graft_rf_callback(channel, &event);
+    assert(g_cmgr_create_calls == holds && g_state.active == channel);
+    assert(g_state.active_service == service);
+    event.code = 5;
+    event.data = (void *)(uintptr_t)payload;
+    event.length = sizeof(payload);
+    graft_rf_callback(channel, &event);
+    memset(&event, 0, sizeof(event));
+    event.code = 4;
+    graft_rf_callback(channel, &event);
+    assert(g_cmgr_remove_calls == holds);
+
+    assert(g_state.queue_count == 3);
+    for (u32 i = 0; i < 3; ++i) {
+        frame_header(header, &g_state.queue[i]);
+        assert(header[0] == i + 1u && header[1] == service);
+    }
+}
+
+static void test_inbound_frames_name_the_service(void) {
+    check_inbound(&g_state.channel, BRIDGE_SERVICE_CARPLAY, 1);
+    check_inbound(&g_state.aa_channel, BRIDGE_SERVICE_AA, 0);
+}
+
+/* A link dialled for Android Auto is reported as such. */
+static void test_outbound_frames_name_the_service(void) {
+    struct RfEvent event;
+    setup_fixture();
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_AA);
+    dial_tick(&g_state);
+    fire_sdp_callback(0x46, 0, IPHONE_SDP_RSP, sizeof(IPHONE_SDP_RSP));
+    assert(g_state.dial_phase == DIAL_OPEN);
+    memset(&event, 0, sizeof(event));
+    event.code = 2;
+    event.data = g_remote;
+    graft_rf_callback(&g_state.client, &event);
+    assert(g_state.active == &g_state.client);
+    assert(g_state.queue[0].type == FRAME_CONNECTED);
+    assert(g_state.queue[0].service == BRIDGE_SERVICE_AA);
 }
 
 int main(void) {
@@ -390,6 +549,10 @@ int main(void) {
     test_deadline_expiry_while_busy_aborts_cleanly();
     test_inbound_connect_during_open_retry_cancels_dial();
     test_async_cmgr_failure_and_inbound_deadline_diag();
-    puts("graft test_dial_retry: PASS (8/8 scenarios: SDP busy retry, transient SDP error retry, Android empty SDP fast-stop, RF_OPEN busy retry, cancel, deadline expiry, inbound race, async cmgr/deadline diag)");
+    test_aa_registration_is_opt_in();
+    test_dial_query_follows_service();
+    test_inbound_frames_name_the_service();
+    test_outbound_frames_name_the_service();
+    puts("graft test_dial_retry: PASS (12/12 scenarios: SDP busy retry, transient SDP error retry, Android empty SDP fast-stop, RF_OPEN busy retry, cancel, deadline expiry, inbound race, async cmgr/deadline diag, Android Auto opt-in, query, inbound, outbound)");
     return 0;
 }

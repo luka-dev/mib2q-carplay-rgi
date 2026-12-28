@@ -81,7 +81,7 @@ The same fail-closed path now applies if a connected or disconnected event
 cannot enter the queue: the worker closes its daemon socket, discards the
 queued frames, and disconnects any still-active RFCOMM channel. That makes
 the daemon reset its iAP2 state on EOF even when the lost frame was a
-control event. Inbound daemon frames with a nonzero reserved byte are also
+control event. Inbound daemon frames with an unknown service byte are also
 rejected before any RFCOMM transmit.
 The one-time guard stays set after an initialization failure. This is
 intentional until cleanup and retry conditions have been validated: clearing
@@ -150,7 +150,7 @@ both directions use an eight-byte little-endian header:
 | Offset | Width | Meaning |
 |---|---:|---|
 | 0 | 1 | type: 1 connected, 2 data, 3 disconnected |
-| 1 | 1 | reserved, zero |
+| 1 | 1 | service: 0 CarPlay, 1 Android Auto |
 | 2 | 2 | payload length, 0..5035 |
 | 4 | 4 | connection generation |
 | 8 | length | RFCOMM payload; only type 2 has data |
@@ -169,6 +169,20 @@ at the connected peer's `RF_MAX_PAYLOAD` limit, waiting for event 6 between
 pieces. This removes the former 20-byte daemon transmit cap; real radio
 throughput and completion timing remain unverified. The daemon must supply
 the higher iAP2/MFi protocol; SDP/RFCOMM transport alone cannot enable CarPlay.
+
+### Android Auto service
+
+The same graft can carry the Bluetooth half of wireless Android Auto: it
+registers a second RFCOMM channel, advertises service
+`4de17a00-52cb-11e6-bdf4-0800200c9a66`, and can dial that service on a phone.
+It is off by default. The channel is registered only if
+`/mnt/persist/carplay/aa_wireless.on` exists when `btstack` starts; without it
+nothing is advertised and every frame keeps service byte 0. If registration
+fails, CarPlay is not affected.
+
+One RFCOMM link is active at a time, whichever application it belongs to, so
+the frame's service byte tells the daemon who is calling. The extra ACL hold is
+only for CarPlay, which drops the hands-free link; Android Auto keeps it.
 
 Static checks in `build_offline.py` verify the original digest, displaced
 instruction, PHDR gap, code/state nonoverlap, ARM branch range and destination,

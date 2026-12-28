@@ -32,7 +32,7 @@ def main():
             '__builtin_offsetof(struct GraftState,dial_registered),'
             '__builtin_offsetof(struct GraftState,dial_cancelled),'
             '__builtin_offsetof(struct GraftState,local_published)};\n'
-            'void test_dial_begin(const u8 *p) { dial_begin(ST, p); }\n'
+            'void test_dial_begin(const u8 *p) { dial_begin(ST, p, BRIDGE_SERVICE_CARPLAY); }\n'
             'void test_dial_tick(void) { dial_tick(ST); }\n'
             'unsigned test_phone_channel(const u8 *p, unsigned n) { return phone_rfcomm_channel(p, n); }\n'
             'void test_cmgr_cb(void *h, u8 ev, int st) { graft_cmgr_callback(h, ev, st); }\n')
