@@ -424,6 +424,65 @@ def patch_displaymanager(data):
     return sorted(edits), 0
 
 
+SI_CARPLAY_FLAG_SYM = b'_ZN10smartphone27CTypesSmartphoneIntegration40CONNECTION_FLAG_REPORT_CARPLAY_SUPPORTEDE'
+
+
+def _check_si_flag_constant(data, got_off):
+    """Verify GOT[got_off] resolves to CONNECTION_FLAG_REPORT_CARPLAY_SUPPORTED == 0x40."""
+    if len(data) < 52 or data[:6] != b'\x7fELF\x01\x01' or data[16:20] != h('02 00 28 00'):
+        return False
+    e_phoff, e_shoff = struct.unpack_from('<II', data, 28)
+    e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHHHH', data, 42)
+    if (e_phentsize != 32 or e_shentsize != 40 or e_shstrndx >= e_shnum
+            or e_phoff + e_phnum * 32 > len(data)
+            or e_shoff + e_shnum * 40 > len(data)):
+        return False
+    shstr_hdr = struct.unpack_from('<10I', data, e_shoff + e_shstrndx * 40)
+    if shstr_hdr[4] + shstr_hdr[5] > len(data):
+        return False
+    shstr = data[shstr_hdr[4]:shstr_hdr[4] + shstr_hdr[5]]
+    secs = {}
+    for i in range(e_shnum):
+        sh = struct.unpack_from('<10I', data, e_shoff + i * 40)
+        end = shstr.find(b'\x00', sh[0])
+        if end < 0:
+            return False
+        nm = shstr[sh[0]:end]
+        if nm in (b'.got', b'.rel.dyn', b'.dynsym', b'.dynstr'):
+            if nm in secs or sh[4] + sh[5] > len(data):
+                return False
+            secs[nm] = sh
+    if len(secs) != 4:
+        return False
+    got_va = secs[b'.got'][3]
+    rd, ds, st = secs[b'.rel.dyn'], secs[b'.dynsym'], secs[b'.dynstr']
+    if ds[9] != 16:
+        return False
+    target_got = (got_va + got_off) & 0xffffffff
+    sym_va = None
+    for off in range(rd[4], rd[4] + rd[5], 8):
+        r_off, r_info = struct.unpack_from('<II', data, off)
+        if r_off != target_got or (r_info & 0xff) != 21:  # R_ARM_GLOB_DAT
+            continue
+        sym_off = ds[4] + (r_info >> 8) * 16
+        if sym_off + 16 > ds[4] + ds[5]:
+            return False
+        ni, val = struct.unpack_from('<II', data, sym_off)
+        end = data.find(b'\x00', st[4] + ni, st[4] + st[5])
+        if end < 0 or data[st[4] + ni:end] != SI_CARPLAY_FLAG_SYM:
+            return False
+        sym_va = val
+        break
+    if sym_va is None:
+        return False
+    for i in range(e_phnum):
+        p = struct.unpack_from('<8I', data, e_phoff + i * 32)
+        if p[0] == 1 and p[2] <= sym_va < p[2] + p[4]:
+            fo = p[1] + (sym_va - p[2])
+            return fo < len(data) and data[fo] == 0x40
+    return False
+
+
 def _decode_arm_bl(off, word):
     imm = word & 0xffffff
     if imm & 0x800000:
@@ -475,6 +534,8 @@ def patch_smartphone_integrator(data):
         if lit_off + 4 > len(data):
             return None, 1
         flag_lit = struct.unpack_from('<I', data, lit_off)[0]
+        if not _check_si_flag_constant(data, flag_lit):
+            return None, 1
         flag_done = False
 
     at = find_once(data, SI_SWITCHPORT_ANCHOR)
