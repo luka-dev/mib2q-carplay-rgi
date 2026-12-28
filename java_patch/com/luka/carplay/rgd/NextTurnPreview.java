@@ -14,7 +14,7 @@
  *          away from a slow stretch.  Until 15 s of wheel data exist, the nav app's
  *          DistanceRemaining / TimeRemaining stands in for the traffic speed.
  *   t    = (distance to the current maneuver + gap) / v
- *   CLOSE (cyan) when t <= 60 s, or when the gap is at most 200 m: a back-to-back pair
+ *   CLOSE (cyan) when t <= 180 s, or when the gap is at most 200 m: a back-to-back pair
  *   is shown however far off or slow it is.  Otherwise FAR (grey).
  *
  * CLOSE latches for one (current, following) pair so ETA or speed wobble cannot make the
@@ -38,7 +38,7 @@ final class NextTurnPreview {
     /* Wire corner, payload[3]: the chip sits in the top corner away from the current turn. */
     static final int CORNER_LEFT = 0, CORNER_RIGHT = 1;
 
-    static final int CLOSE_SECONDS = 60;
+    static final int CLOSE_SECONDS = 180;
     static final int MIN_SPEED_CMS = 400;      /* 4 m/s, about 9 mph */
     static final int MAX_SPEED_CMS = 3100;     /* 31 m/s, about 70 mph */
     static final int DEFAULT_SPEED_CMS = 1389; /* 50 km/h when neither source is known */

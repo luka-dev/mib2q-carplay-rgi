@@ -98,8 +98,9 @@ public final class NextTurnPreviewTest {
         eq("nothing known", NextTurnPreview.DEFAULT_SPEED_CMS, NextTurnPreview.speedCms(-1, -1, -1, -1));
         eq("zero time", NextTurnPreview.DEFAULT_SPEED_CMS, NextTurnPreview.speedCms(5000, 0, -1, -1));
 
-        check(NextTurnPreview.within(1200, 2000), "60 s exactly is close");
-        check(!NextTurnPreview.within(1201, 2000), "past 60 s is far");
+        eq("threshold", 180, NextTurnPreview.CLOSE_SECONDS);
+        check(NextTurnPreview.within(3600, 2000), "180 s exactly is close");
+        check(!NextTurnPreview.within(3601, 2000), "past 180 s is far");
         check(!NextTurnPreview.within(0, 2000), "no distance is never close");
 
         eq("corner away from right turn", NextTurnPreview.CORNER_LEFT, NextTurnPreview.corner(1, 2));
@@ -175,11 +176,11 @@ public final class NextTurnPreviewTest {
 
     private static void latch() {
         NextTurnPreview.Tracker t = new NextTurnPreview.Tracker();
-        RouteGuidance.State s = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 3000, 400);
+        RouteGuidance.State s = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 9000, 400);
         eq("starts far", NextTurnPreview.STATE_FAR, run(t, s, NextTurnPreview.MODE_ALWAYS, -1, true).state);
         s.distManeuverM = 700;
         eq("approach turns it close", NextTurnPreview.STATE_CLOSE, run(t, s, NextTurnPreview.MODE_ALWAYS, -1, true).state);
-        s.distManeuverM = 3000;
+        s.distManeuverM = 9000;
         s.timeRemainingSeconds = 25000; // ETA jumps: 2 m/s route average
         eq("latched despite distance/ETA wobble", NextTurnPreview.STATE_CLOSE,
             run(t, s, NextTurnPreview.MODE_ALWAYS, -1, true).state);
@@ -192,25 +193,29 @@ public final class NextTurnPreviewTest {
 
         s.mDistance[1] = 400; s.distManeuverM = 700;
         eq("close again", NextTurnPreview.STATE_CLOSE, run(t, s, NextTurnPreview.MODE_ALWAYS, -1, true).state);
-        s.mVer[1] = 12; s.distManeuverM = 3000;
+        s.mVer[1] = 12; s.distManeuverM = 9000;
         eq("new following maneuver re-arms", NextTurnPreview.STATE_FAR, run(t, s, NextTurnPreview.MODE_ALWAYS, -1, true).state);
         s.distManeuverM = 700;
         run(t, s, NextTurnPreview.MODE_ALWAYS, -1, true);
-        s.routeGeneration = 2; s.distManeuverM = 3000;
+        s.routeGeneration = 2; s.distManeuverM = 9000;
         eq("new route generation re-arms", NextTurnPreview.STATE_FAR, run(t, s, NextTurnPreview.MODE_ALWAYS, -1, true).state);
 
-        // Wheel speed: 1500 m is 75 s at the 20 m/s route average, but 50 s at 30 m/s.
-        RouteGuidance.State fast = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 1100, 400);
+        // Wheel speed: 4500 m is 225 s at the 20 m/s route average, but 150 s at 30 m/s.
+        RouteGuidance.State fast = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 4100, 400);
         eq("route average alone: far", NextTurnPreview.STATE_FAR,
             run(new NextTurnPreview.Tracker(), fast, NextTurnPreview.MODE_ALWAYS, -1, true).state);
         eq("faster wheel speed: close", NextTurnPreview.STATE_CLOSE,
             run(new NextTurnPreview.Tracker(), fast, NextTurnPreview.MODE_ALWAYS, 3000, true).state);
 
-        // Traffic speed: 1500 m is 75 s at the route average, 50 s at 30 m/s traffic, 150 s at 10 m/s.
+        // Traffic speed: 4500 m is 150 s at 30 m/s traffic; 3400 m is 170 s at the 20 m/s
+        // route average but 340 s at 10 m/s traffic.
         eq("brisk traffic: close", NextTurnPreview.STATE_CLOSE, new NextTurnPreview.Tracker().update(fast,
             NextTurnPreview.MODE_ALWAYS, 3000, 3000, 0L, true, ManeuverMapper.DRIVING_SIDE_RIGHT).state);
+        RouteGuidance.State slow = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 3000, 400);
+        eq("route average alone: close", NextTurnPreview.STATE_CLOSE,
+            run(new NextTurnPreview.Tracker(), slow, NextTurnPreview.MODE_ALWAYS, -1, true).state);
         eq("slow traffic overrides a fast route average: far", NextTurnPreview.STATE_FAR,
-            new NextTurnPreview.Tracker().update(fast, NextTurnPreview.MODE_ALWAYS, 800, 1000, 0L, true,
+            new NextTurnPreview.Tracker().update(slow, NextTurnPreview.MODE_ALWAYS, 800, 1000, 0L, true,
                 ManeuverMapper.DRIVING_SIDE_RIGHT).state);
 
         // Off resets: re-enabling starts from far.
@@ -263,13 +268,13 @@ public final class NextTurnPreviewTest {
         check(h.stopped(0, 8000L), "2 s after the restart");
 
         // Close turns: a far pair shows while stopped, grey, and hides on moving off.
-        RouteGuidance.State far = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 3000, 400);
+        RouteGuidance.State far = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 9000, 400);
         NextTurnPreview.Tracker t = new NextTurnPreview.Tracker();
         check(!at(t, far, NextTurnPreview.MODE_CLOSE, 1500, 0L).visible(), "moving, far: hidden");
         check(!at(t, far, NextTurnPreview.MODE_CLOSE, 0, 1000L).visible(), "just stopped: hidden");
         NextTurnPreview p = at(t, far, NextTurnPreview.MODE_CLOSE, 0, 3000L);
         eq("stopped at a light: far chip shows", NextTurnPreview.STATE_FAR, p.state);
-        eq("stopped chip keeps its distance", "3.4 km", p.text);
+        eq("stopped chip keeps its distance", "9.4 km", p.text);
         eq("creeping keeps it", NextTurnPreview.STATE_FAR, at(t, far, NextTurnPreview.MODE_CLOSE, 250, 4000L).state);
         check(!at(t, far, NextTurnPreview.MODE_CLOSE, 400, 5000L).visible(), "moving off: back to the rule");
         check(!at(t, far, NextTurnPreview.MODE_OFF, 0, 9000L).visible(), "off stays off when stopped");
