@@ -145,9 +145,21 @@ echo "=== DB_AFTER_FLUSH ==="
     . /etc/installer_wifi.sh
     "$CARPLAY_PERSIST_WRITER" --flush -t int {CONMAN_PARTITION} 3 11 || exit 1
     "$CARPLAY_PERSIST_WRITER" --flush -t int {CONMAN_PARTITION} 4 8 || exit 1
+    # Absent key 5 (e.g. US/CN): channel/power update succeeds and key 5 stays absent.
     wifi_apply_defaults || exit 1
     [ "$("$CARPLAY_PERSIST_READER" -t int {CONMAN_PARTITION} 3)" = 1 ] &&
     [ "$("$CARPLAY_PERSIST_READER" -t int {CONMAN_PARTITION} 4)" = 15 ] &&
+    ! reader=$CARPLAY_PERSIST_READER wifi_read_int 5 &&
+    [ "$(cat /tmp/wifi_channel_pending)" = 1 ] || exit 1
+    # Present key 5=1 (e.g. ER): flipped to 0 alongside channel/power defaults.
+    rm -f /tmp/wifi_channel_pending
+    "$CARPLAY_PERSIST_WRITER" --flush -t int {CONMAN_PARTITION} 3 11 || exit 1
+    "$CARPLAY_PERSIST_WRITER" --flush -t int {CONMAN_PARTITION} 4 8 || exit 1
+    "$CARPLAY_PERSIST_WRITER" --flush -t int {CONMAN_PARTITION} 5 1 || exit 1
+    wifi_apply_defaults || exit 1
+    [ "$("$CARPLAY_PERSIST_READER" -t int {CONMAN_PARTITION} 3)" = 1 ] &&
+    [ "$("$CARPLAY_PERSIST_READER" -t int {CONMAN_PARTITION} 4)" = 15 ] &&
+    [ "$("$CARPLAY_PERSIST_READER" -t int {CONMAN_PARTITION} 5)" = 0 ] &&
     [ "$(cat /tmp/wifi_channel_pending)" = 1 ]
 )
 echo "QEMU_WIFI_RC=$?"

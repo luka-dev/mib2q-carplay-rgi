@@ -467,8 +467,10 @@ if [ -d "$ER_DIR" ]; then
 make_unit er
 echo 11 > "$U/tmp/3"
 echo 8 > "$U/tmp/4"
+echo 1 > "$U/tmp/5"
 wifi_install || fail er-p5092 "ER P5092 install failed"
-[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15' ] || fail er-p5092 "missing fresh Wi-Fi defaults"
+[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15\n5=0' ] || fail er-p5092 "missing fresh Wi-Fi defaults"
+[ "$(cat "$U/tmp/5")" = 0 ] || fail er-p5092 "ED-MAC not disabled on ER P5092"
 grep -q "Wireless CarPlay installed" "$T/log" || fail er-p5092 "wireless did not activate on ER P5092"
 grep -a -q 'BTGX' "$U/mnt/app/eso/bin/apps/btstack" || fail er-p5092 "ER btstack not grafted"
 grep -a -q 'SIHX' "$U/mnt/app/root/si-wireless/smartphone_integrator" || fail er-p5092 "ER wireless SI not patched"
@@ -720,17 +722,33 @@ grep -q -- '--install-cache' "$PREP_LOG" || fail auto-upgrade "upgrade missing -
 # Simulate a successful command whose power readback did not change.
 echo 11 > "$U/tmp/3"
 echo 8 > "$U/tmp/4"
+echo 1 > "$U/tmp/5"
 if IGNORE_WRITE=4=15 wifi_install; then fail wifi-settings "accepted failed readback"; fi
-[ "$(cat "$U/tmp/3")" = 11 ] && [ "$(cat "$U/tmp/4")" = 8 ] || fail wifi-settings "rollback failed"
+[ "$(cat "$U/tmp/3")" = 11 ] && [ "$(cat "$U/tmp/4")" = 8 ] && [ "$(cat "$U/tmp/5")" = 1 ] ||
+    fail wifi-settings "rollback failed on power error"
 [ ! -f "$U/mnt/persist/carplay/wifi_channel_pending" ] || fail wifi-settings "stale channel flag after rollback"
 rm "$U/tmp/writes"
+# Simulate ED-MAC readback failure: must roll back channel, power, and ED-MAC.
+if IGNORE_WRITE=5=0 wifi_install; then fail wifi-settings "accepted failed ED-MAC readback"; fi
+[ "$(cat "$U/tmp/3")" = 11 ] && [ "$(cat "$U/tmp/4")" = 8 ] && [ "$(cat "$U/tmp/5")" = 1 ] ||
+    fail wifi-settings "rollback failed on ED-MAC error"
+[ ! -f "$U/mnt/persist/carplay/wifi_channel_pending" ] || fail wifi-settings "stale channel flag after ED-MAC rollback"
+rm "$U/tmp/writes"
 wifi_install || fail wifi-settings "upgrade failed"
-[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15' ] || fail wifi-settings "wrong integer writes"
+[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15\n5=0' ] || fail wifi-settings "wrong integer writes"
 [ "$(cat "$U/mnt/persist/carplay/wifi_channel_pending")" = 1 ] || fail wifi-settings "wrong pending channel"
 [ "$(cat "$U/mnt/persist/carplay/pairing/key4")" = keep-key ] || fail wifi-settings "pairing lost"
 rm "$U/tmp/writes"
 wifi_install || fail wifi-settings "repeat request failed"
 [ ! -f "$U/tmp/writes" ] || fail wifi-settings "redundant writes"
+# Absent key 5 (e.g. US/CN) must NOT block channel/power updates or create key 5.
+echo 11 > "$U/tmp/3"
+echo 9 > "$U/tmp/4"
+rm -f "$U/tmp/5"
+wifi_install || fail wifi-settings "absent ED-MAC key broke upgrade"
+[ "$(cat "$U/tmp/writes")" = $'3=1\n4=15' ] && [ ! -e "$U/tmp/5" ] ||
+    fail wifi-settings "unexpected ED-MAC write when key 5 absent"
+rm "$U/tmp/writes"
 echo 11 > "$U/tmp/3"
 rm "$U/tmp/4"
 wifi_install || fail wifi-settings "missing persistence broke upgrade"
