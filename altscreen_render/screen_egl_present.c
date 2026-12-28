@@ -23,6 +23,7 @@
 #include "screen_egl_present.h"
 #include "../common/alt_timing_stats.h"
 #include "pipeline_timing.h"
+#include "alt_viewport.h"
 #include "log_stamp.h"
 #include "loader/prism_baked.h"
 #include "loader/prism_waiting.h"
@@ -895,6 +896,7 @@ fail:
 int screen_egl_present_attach_sources(screen_egl_present_t *p,
                                       unsigned int source_count,
                                       int src_width, int src_height) {
+    alt_viewport_t view;
     int result = -1;
     if (!p || source_count == 0 || src_width <= 0 || src_height <= 0 ||
         !p->gl_lock_initialized) return -1;
@@ -931,10 +933,11 @@ int screen_egl_present_attach_sources(screen_egl_present_t *p,
         ep_release_sources(p);
         goto release_context;
     }
+    view = alt_viewport(src_width, src_height, p->width, p->height);
     fprintf(stderr,
-            "altscreen_render[egl]: attached %u native-32m sources (%dx%d -> %dx%d %s) to RGBA plane 99\n",
-            source_count, src_width, src_height, p->width, p->height,
-            ((src_width > p->width || src_height > p->height) && p->ds_program)
+            "altscreen_render[egl]: attached %u native-32m sources (%dx%d, picture %dx%d -> %dx%d %s) to RGBA plane 99\n",
+            source_count, src_width, src_height, view.width, view.height, p->width, p->height,
+            ((view.width > p->width || view.height > p->height) && p->ds_program)
                 ? "8-tap RGSS+CAS" : "1-tap highp");
     result = 0;
 
@@ -1218,10 +1221,8 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     /* Screen native buffers are top-left-origin; flip V for GLES coordinates.
      * Do not flip S: the first on-unit colour run proved that doing so mirrors
      * road labels horizontally on the physical cluster. */
-    static const GLfloat texcoords[] = {
-         0.0f, 1.0f,  1.0f, 1.0f,
-         0.0f, 0.0f,  1.0f, 0.0f
-    };
+    GLfloat texcoords[8];
+    alt_viewport_t view;
     GLenum gl_error = GL_NO_ERROR;
     const char *stage;
     int ok = -1;
@@ -1230,6 +1231,12 @@ int screen_egl_present_frame(screen_egl_present_t *p,
     GLint draw_pos=0, draw_uv=1;
 
     if (!p || source_index >= p->source_count || filled_len == 0) return -1;
+
+    view = alt_viewport(p->src_width, p->src_height, p->width, p->height);
+    texcoords[0] = texcoords[4] = view.u0;
+    texcoords[2] = texcoords[6] = view.u1;
+    texcoords[1] = texcoords[3] = view.v1;
+    texcoords[5] = texcoords[7] = view.v0;
 
     if (p->frames % 300u == 0)
         p->timing_enabled = log_verbose_marker();
@@ -1271,7 +1278,9 @@ int screen_egl_present_frame(screen_egl_present_t *p,
 
     if (p->transition_pending) {
         p->transition_pending=0;
-        if (p->transition_program) {
+        /* The flight samples the whole texture and shows the Apple logo:
+         * neither fits a cropped (Android Auto) stream. */
+        if (p->transition_program && !view.cropped) {
             prism_cache_rect(&p->transition_layout,p->art_rect);
             glBindFramebuffer(GL_FRAMEBUFFER,p->transition_fbo);
             ep_draw_waiting(p,&p->transition_layout,p->loader_elapsed_ms,
@@ -1336,11 +1345,12 @@ int screen_egl_present_frame(screen_egl_present_t *p,
         glActiveTexture(GL_TEXTURE0);
         draw_pos=p->transition_pos; draw_uv=p->transition_uv;
     } else if (p->ds_program &&
-               (p->src_width > p->width || p->src_height > p->height)) {
+               (view.width > p->width || view.height > p->height)) {
         glUseProgram(p->ds_program);
         glUniform1i(p->ds_uniform_tex, 0);
         glUniform2f(p->ds_uniform_dst_texel,
-                    1.0f / (GLfloat)p->width, 1.0f / (GLfloat)p->height);
+                    (view.u1 - view.u0) / (GLfloat)p->width,
+                    (view.v1 - view.v0) / (GLfloat)p->height);
         draw_pos = p->ds_attr_pos;
         draw_uv = p->ds_attr_uv;
     } else {

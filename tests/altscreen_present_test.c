@@ -15,6 +15,7 @@ static int fail_post, fail_interval, native_interval;
 static unsigned recovery_intervals, recovery_destroyed;
 static uint64_t fake_now_ns, finish_delay_ns, swap_delay_ns;
 static float first_loader_time = -1.0f;
+static float video_uv[8], dst_texel[2];
 
 static int test_clock_gettime(clockid_t clock_id, struct timespec *now) {
     if (!fake_now_ns || clock_id != CLOCK_MONOTONIC) return clock_gettime(clock_id, now);
@@ -61,13 +62,13 @@ void glFinish(void) {
     if (fake_now_ns) fake_now_ns += finish_delay_ns;
 }
 void glViewport(GLint x,GLint y,GLsizei w,GLsizei h)
-{ assert(x == 0 && y == 0 && ((w == 1440 && h == 542) || (w == PRISM_CACHE_WIDTH && h == PRISM_CACHE_HEIGHT))); }
+{ assert(x == 0 && y == 0 && ((w == presenter.width && h == presenter.height) || (w == PRISM_CACHE_WIDTH && h == PRISM_CACHE_HEIGHT))); }
 void glDisable(GLenum c) { (void)c; }
 void glUniform1i(GLint l,GLint v) { (void)l;(void)v; }
 void glUniform1f(GLint l,GLfloat v) {
     if(active_program==11 && l==7 && first_loader_time<0.0f)first_loader_time=v;
 }
-void glUniform2f(GLint l,GLfloat x,GLfloat y) { (void)l;(void)x;(void)y; }
+void glUniform2f(GLint l,GLfloat x,GLfloat y) { (void)l; if (active_program == 44) { dst_texel[0]=x; dst_texel[1]=y; } }
 void glUniform4fv(GLint l,GLsizei count,const GLfloat *v)
 { (void)l;assert(count==1 && v); }
 void glClearColor(GLfloat r,GLfloat g,GLfloat b,GLfloat a)
@@ -79,7 +80,7 @@ void glBindTexture(GLenum t,GLuint id) { (void)t;(void)id; }
 void glEnableVertexAttribArray(GLuint i) { (void)i; }
 void glDisableVertexAttribArray(GLuint i) { (void)i; }
 void glVertexAttribPointer(GLuint i,GLint n,GLenum t,GLboolean b,GLsizei s,const void *p)
-{ (void)i;(void)n;(void)t;(void)b;(void)s;assert(p); }
+{ (void)n;(void)t;(void)b;(void)s;assert(p); if (i == 5) memcpy(video_uv, p, sizeof(video_uv)); }
 void glDrawArrays(GLenum mode,GLint first,GLsizei count)
 {
     assert(first==0);
@@ -96,6 +97,40 @@ static void wait_for_loader(unsigned count) {
         struct timespec pause = {0,10000000L}; nanosleep(&pause,NULL);
     }
     assert(loader_posts >= count);
+}
+/* Texture rows and columns actually sampled, in stream pixels. */
+static void show(int w, int h, float left, float top, float right, float bottom) {
+    presenter.src_width = w; presenter.src_height = h;
+    memset(video_uv, 0, sizeof(video_uv));
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(fabsf(video_uv[0] * w - left) < 0.01f && fabsf(video_uv[4] * w - left) < 0.01f);
+    assert(fabsf(video_uv[2] * w - right) < 0.01f && fabsf(video_uv[6] * w - right) < 0.01f);
+    assert(fabsf(video_uv[5] * h - top) < 0.01f && fabsf(video_uv[7] * h - top) < 0.01f);
+    assert(fabsf(video_uv[1] * h - bottom) < 0.01f && fabsf(video_uv[3] * h - bottom) < 0.01f);
+}
+static void test_android_auto_viewport(void) {
+    unsigned cached;
+    presenter.attr_uv = presenter.ds_attr_uv = 5;
+    /* CarPlay streams are all picture. */
+    show(1440, 542, 0, 0, 1440, 542); assert(active_program == 22);
+    show(1920, 720, 0, 0, 1920, 720); assert(active_program == 44);
+    assert(fabsf(dst_texel[0] * 1440 - 1.0f) < 1e-5f && fabsf(dst_texel[1] * 542 - 1.0f) < 1e-5f);
+    show(1792, 672, 0, 0, 1792, 672);
+    /* Wired Android Auto: one stream pixel per screen pixel, no filter. */
+    show(1920, 1080, 240, 269, 1680, 811); assert(active_program == 22);
+    /* Wireless: enlarged. */
+    show(1280, 720, 0, 120, 1280, 600); assert(active_program == 22);
+    /* On a smaller plane the filter steps by output pixels inside the picture. */
+    presenter.width = 960; presenter.height = 360;
+    show(1920, 1080, 240, 270, 1680, 810); assert(active_program == 44);
+    assert(fabsf(dst_texel[0] * 1920 - 1.5f) < 1e-4f && fabsf(dst_texel[1] * 1080 - 1.5f) < 1e-4f);
+    presenter.width = 1440; presenter.height = 542;
+    /* The Apple flight is not drawn over a cropped stream. */
+    presenter.transition_program = 33; presenter.transition_fbo = 44;
+    presenter.transition_pending = 1; cached = cache_draws;
+    show(1920, 1080, 240, 269, 1680, 811);
+    assert(!presenter.transition_active && !presenter.transition_pending && cache_draws == cached);
+    presenter.transition_program = 0;
 }
 int main(void) {
     GLuint texture = 77;
@@ -237,6 +272,8 @@ int main(void) {
     presenter.src_width = 1792; presenter.src_height = 672;
     assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
     assert(active_program == 44);
+
+    test_android_auto_viewport();
 
     pthread_mutex_destroy(&presenter.gl_lock);
     puts("altscreen_present_test: loader stops/joins, one-pass video, RGSS+CAS auto-select, no loader redraw, UV/lifetime barrier, reconnect PASS");
