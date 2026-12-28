@@ -99,6 +99,8 @@ public final class CarplayBus {
      * service long after the bus is up), so on() hands it over.  [flags, payload].
      * Valid only for the connection it came on (a new hook = a new session). */
     private final Object[][] unheard = new Object[MAX_TYPES][];
+    /* unheard[] entries from injectLocal(): they belong to no hook connection. */
+    private final boolean[] unheardLocal = new boolean[MAX_TYPES];
     /* Latest payload for server-to-hook sticky commands (CMD_UPMIX, CMD_SPATIAL,
      * CMD_ALT_CFG): replayed automatically to every new hook connection in acceptOne
      * so libcarplay_hook.so never reads /tmp/carplay_settings. */
@@ -626,6 +628,7 @@ public final class CarplayBus {
                 if (l != null) unheard[type] = null;                   /* newer than a held one */
                 else if ((flags & FLAG_STICKY) != 0)
                     unheard[type] = new Object[] { new Integer(flags), payload, new Integer(gen) };
+                if (l != null || (flags & FLAG_STICKY) != 0) unheardLocal[type] = false;
             }
             if (l != null) {
                 dispatchGeneration = gen;
@@ -634,6 +637,37 @@ public final class CarplayBus {
                 finally { dispatchGeneration = 0; }
             }
             return true;
+        }
+    }
+
+    /** Deliver a frame made inside the HMI (Android Auto has no hook on this bus) like one from
+     *  the hook: serialized with them, and a sticky one waits for a late listener.
+     *  Returns true when a listener got it. */
+    public boolean injectLocal(int type, int flags, byte[] payload) {
+        if (type < 0 || type >= MAX_TYPES || payload == null) return false;
+        synchronized (dispatchLock) {
+            Listener l;
+            synchronized (lock) {
+                l = listeners[type];
+                unheard[type] = l == null && (flags & FLAG_STICKY) != 0
+                    ? new Object[] { new Integer(flags), payload, new Integer(connectionGeneration) }
+                    : null;
+                unheardLocal[type] = unheard[type] != null;
+            }
+            if (l == null) return false;
+            try { l.onFrame(type, flags, payload, payload.length); }
+            catch (Throwable t) { Log.w(TAG, "listener 0x" + Integer.toHexString(type) + " threw: " + t); }
+            return true;
+        }
+    }
+
+    /** Forget a sticky injectLocal() frame no listener took. */
+    public void dropLocal(int type) {
+        if (type < 0 || type >= MAX_TYPES) return;
+        synchronized (lock) {
+            if (!unheardLocal[type]) return;
+            unheard[type] = null;
+            unheardLocal[type] = false;
         }
     }
 
@@ -649,7 +683,8 @@ public final class CarplayBus {
     /* caller holds lock */
     private DetachedConnection detachConnectionLocked(String why) {
         if (sock != null) Log.i(TAG, "closing connection (" + why + ")");
-        for (int i = 0; i < MAX_TYPES; i++) unheard[i] = null;   /* that hook's state is gone */
+        for (int i = 0; i < MAX_TYPES; i++)
+            if (!unheardLocal[i]) unheard[i] = null;   /* that hook's state is gone */
         InputStream oldIn = in; in = null;
         OutputStream oldOut = out; out = null;
         Socket oldSock = sock; sock = null;

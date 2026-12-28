@@ -276,9 +276,42 @@ public final class CarplayBusTransportTest {
         }
     }
 
+    private static final class Last implements CarplayBus.Listener {
+        volatile int value = -1;
+        public void onFrame(int type, int flags, byte[] bytes, int len) { value = bytes[0]; }
+        void is(int want, String why) throws Exception {
+            long end = System.currentTimeMillis() + (want < 0 ? 100 : 3000);
+            while (value != want && System.currentTimeMillis() < end || want < 0 && System.currentTimeMillis() < end)
+                Thread.sleep(1);
+            check(value == want, why);
+        }
+    }
+    /** Frames made inside the HMI belong to no hook connection. */
+    private static void localFrames() throws Exception {
+        CarplayBus bus = new CarplayBus(0);
+        int type = CarplayBus.EVT_RGD_UPDATE;
+        check(!bus.injectLocal(type, CarplayBus.FLAG_STICKY, new byte[] {1}), "no listener yet");
+        synchronized (get(bus, "lock")) { call(bus, "detachConnectionLocked", new Class[] {String.class}, new Object[] {"test"}); }
+        Last late = new Last();
+        bus.on(type, late);
+        late.is(1, "held local frame lost with a hook connection");
+        check(bus.injectLocal(type, 0, new byte[] {2}) && late.value == 2, "local frame not delivered");
+        bus.off(type);
+        bus.injectLocal(type, CarplayBus.FLAG_STICKY, new byte[] {3});
+        bus.injectLocal(type, 0, new byte[] {4});
+        late = new Last();
+        bus.on(type, late);
+        late.is(-1, "superseded local frame delivered");
+        bus.off(type);
+        bus.injectLocal(type, CarplayBus.FLAG_STICKY, new byte[] {5});
+        bus.dropLocal(type);
+        late = new Last();
+        bus.on(type, late);
+        late.is(-1, "dropped local frame delivered");
+    }
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
-        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky(); audioAckSurvivesQueueOverflow(); overlappingStopStartWithSlowClientClose();
-        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds, late sticky listener, ACK queue priority and overlapping stop/start PASS");
+        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky(); localFrames(); audioAckSurvivesQueueOverflow(); overlappingStopStartWithSlowClientClose();
+        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds, late sticky listener, local frames, ACK queue priority and overlapping stop/start PASS");
     }
 }

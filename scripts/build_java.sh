@@ -46,7 +46,8 @@ mkdir -p "$WORK/transport-tools"
     "$PROJECT_DIR/tools/java/AudioLatencyPatch.java" \
     "$PROJECT_DIR/tools/java/ThreeDModePatch.java" \
     "$PROJECT_DIR/tools/java/PresetPatch.java" \
-    "$PROJECT_DIR/tools/java/SDSCombiPatch.java"
+    "$PROJECT_DIR/tools/java/SDSCombiPatch.java" \
+    "$PROJECT_DIR/tools/java/AndroidAutoPatch.java"
 
 # build_variant <name> <stock jar> <output jar> [patch dir]
 build_variant() {
@@ -97,6 +98,9 @@ printf '%s\n' "$GEN_APP" >> "$SOURCES_LIST"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" ThreeDModePatch "$STOCK_JAR" "$OUTPUT_DIR"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" PresetPatch "$STOCK_JAR" "$OUTPUT_DIR"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" SDSCombiPatch "$STOCK_JAR" "$OUTPUT_DIR"
+# The CN jar also serves MU1301 and MU1404, whose Android Auto classes differ: it stays stock there.
+[ "$VARIANT" = cn ] ||
+    "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" AndroidAutoPatch "$STOCK_JAR" "$OUTPUT_DIR"
 # Compact generated metrics/Unicode tables live inside the hook JAR. Ordinary
 # builds never read firmware fonts or invoke the offline generator.
 cp -R "$PROJECT_DIR/java_resources/." "$OUTPUT_DIR/"
@@ -134,7 +138,7 @@ receipt = {
         "scripts/build_java.sh", "tools/java/TransportDevicePatch.java",
         "tools/java/TouchpadWidgetPatch.java", "tools/java/AudioLatencyPatch.java",
         "tools/java/ThreeDModePatch.java", "tools/java/PresetPatch.java",
-        "tools/java/SDSCombiPatch.java"])),
+        "tools/java/SDSCombiPatch.java", "tools/java/AndroidAutoPatch.java"])),
     "transport_ui": {
         "stock_jar_sha256": digest(stock.read_bytes()), "classes": transport_classes,
         "sources": {name: digest((pathlib.Path(root) / name).read_bytes()) for name in (

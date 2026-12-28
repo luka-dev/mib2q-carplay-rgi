@@ -110,10 +110,19 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         return true;
     }
 
+    /* An Android Auto session has no map for plane 99: the stock map stays and the maneuver goes
+     * on top of it (ctx 82).  Set at start(), so the teardown still sees its own session. */
+    private static volatile boolean sessionHasMap = true;
+
+    private static boolean phoneMapEnabled() {
+        return sessionHasMap
+            && com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled();
+    }
+
     /** True while CarPlay's map stream (plane 99, ctx 80/81) is intended for the cluster. */
     public static boolean isClusterMapActive() {
         return platformSupported
-            && com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
+            && phoneMapEnabled()
             && (connected || videoAvailable);
     }
 
@@ -126,7 +135,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
     public static boolean isConnected() {
         return platformSupported
             && (connected || videoAvailable)
-            && (com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled() || navActive);
+            && (phoneMapEnabled() || navActive);
     }
 
     /** DisplayManagerMIB2High uses this to distinguish our serialized 72/80/81/74
@@ -335,8 +344,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         int overlaySeq;
         synchronized (LOCK) {
             boolean sessionActive = connected || videoAvailable;
-            ownClusterMap = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
-                && sessionActive;
+            ownClusterMap = phoneMapEnabled() && sessionActive;
             if (!sessionActive) {
                 desiredCtx = CTX_STOCK_CLUSTER;
             } else if (ownClusterMap) {
@@ -361,7 +369,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
      *  at module-start and on the hook's hello, like the view-area mode, because a
      *  respawned hook starts at "off" and a session may end without stop(). */
     private static boolean sendRgiStateLocked() {
-        boolean rgi = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
+        boolean rgi = phoneMapEnabled()
             && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()
             && (connected || videoAvailable) && (navActive || farHold);
         return CarplayBus.getInstance().sendBinary(CarplayBus.CMD_ALT_RGI,
@@ -487,6 +495,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         }
         platformSupported = true;
         useMostEncoderRate = !isFpkDirectLvds(fw);
+        sessionHasMap = !CarPlayApp.isAndroidAutoActive();
         enabled = true;
 
         IDisplayManager d = null;
@@ -527,7 +536,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             clusterActive = false;
             acceptVideoFallback = true;
             lifecycleGeneration++;
-            startOwnClusterMap = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled();
+            startOwnClusterMap = phoneMapEnabled();
             desiredCtx = startOwnClusterMap ? CTX_CLUSTER_MAP : CTX_STOCK_CLUSTER;
             sendRgiStateLocked();   /* navActive is false here: reset the hook's URL state */
             startOverlaySeq = ++mapOverlaySeq;
@@ -728,6 +737,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
                 }
                 com.luka.carplay.cluster.ClusterLayerController.reapply();
             }
+            com.luka.carplay.aa.VcMapViewGate.onOwnContext(ctx != CTX_STOCK_CLUSTER);
             Log.i(TAG, "cluster -> ctx " + ctx + " (active=" + clusterActive + ")");
         } catch (Throwable t) {
             Log.w(TAG, "switch(" + ctx + ") failed: " + t);

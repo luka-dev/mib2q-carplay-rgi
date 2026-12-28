@@ -4,6 +4,10 @@
  * Called from the stock hook in TerminalModeBapCombi$ActiveDeviceStateListener:
  *   CarPlayApp.onActivate(ctx)   // CarPlay device connected  (ctx = IContext)
  *   CarPlayApp.onDeactivate()    // disconnected
+ * and from com.luka.carplay.aa.AaBridge for an Android Auto phone:
+ *   CarPlayApp.onActivateAndroidAuto(ctx) / onDeactivateAndroidAuto()
+ * One phone owns the modules at a time.  isActive() means "a CarPlay session": all its
+ * callers are CarPlay features.  Android Auto runs the altScreen and rgd modules only.
  *
  * TerminalMode callbacks only publish the desired active/context generation and
  * return.  A persistent daemon worker serializes every Module start/stop away
@@ -44,6 +48,10 @@ public final class CarPlayApp {
     private static final Object lifecycleLock = new Object();
     private static final boolean[] started = new boolean[MODULES.length];
     private static volatile boolean active = false;
+    /* Owner of the active session: an Android Auto phone, else CarPlay. */
+    private static volatile boolean androidAuto = false;
+    /* A CarPlay session was published since the last CarPlay cleanup (guarded by lock). */
+    private static boolean carPlayCleanupPending = false;
     private static volatile boolean activeWireless = false;
     private static volatile boolean activeEstablished = false;
     private static volatile String activeWirelessAddress = null;
@@ -92,7 +100,15 @@ public final class CarPlayApp {
     /** True while a CarPlay device is connected (onActivate..onDeactivate).
      *  REPLACE mode gates roller/key capture on this (whole-session takeover),
      *  not on cluster-tab focus. */
-    public static boolean isActive() { return active; }
+    public static boolean isActive() { return active && !androidAuto; }
+
+    /** True while an Android Auto phone owns the session. */
+    public static boolean isAndroidAutoActive() { return active && androidAuto; }
+
+    /** Modules of an Android Auto session. The others feed the CarPlay hook. */
+    private static boolean runsForOwner(int module) {
+        return !androidAuto || module <= RGD_MODULE_INDEX;
+    }
 
     /** True only when a Wireless CarPlay session has actually reached ConnectionState.ACTIVE.
      *  Used by CarPlayBtProfileGuard so wired USB CarPlay never tears down another phone's BT
@@ -150,7 +166,7 @@ public final class CarPlayApp {
             ensureLifecycleWorkerLocked();
             boolean deviceSwitched = active && deviceId != null && desiredDeviceId != null
                 && !deviceId.equals(desiredDeviceId);
-            if (active && desiredContext == context && !deviceSwitched) {
+            if (active && !androidAuto && desiredContext == context && !deviceSwitched) {
                 boolean wasWirelessEst = activeWireless && activeEstablished;
                 activeWireless = wireless;
                 activeWirelessAddress = wireless ? deviceAddress : null;
@@ -160,7 +176,9 @@ public final class CarPlayApp {
                 else if (wasWirelessEst && !nowWirelessEst) triggerBtGuardDeactivate = true;
             } else {
                 boolean wasWirelessEst = active && activeWireless && activeEstablished;
-                if (!active || deviceSwitched) triggerFuelSession = true;
+                if (!active || androidAuto || deviceSwitched) triggerFuelSession = true;
+                androidAuto = false;
+                carPlayCleanupPending = true;
                 active = true;                           /* visible to stock HMI immediately */
                 desiredContext = (IContext) context;
                 desiredDeviceId = deviceId;
@@ -205,14 +223,47 @@ public final class CarPlayApp {
         try { t.start(); } catch (Throwable ignored) { }
     }
 
+    /** An Android Auto phone is connected.  Takes over from a CarPlay session if there is one. */
+    public static void onActivateAndroidAuto(Object context) {
+        if (!(context instanceof IContext)) {
+            Log.e(TAG, "context is not IContext: " + context);
+            return;
+        }
+        Log.refreshLevel();
+        boolean wasCarPlay;
+        synchronized (lock) {
+            ensureLifecycleWorkerLocked();
+            if (active && androidAuto && desiredContext == context) return;
+            wasCarPlay = active && !androidAuto;
+            androidAuto = true;
+            active = true;
+            desiredContext = (IContext) context;
+            desiredDeviceId = null;
+            activeWireless = false;
+            activeWirelessAddress = null;
+            activeEstablished = false;
+            serviceChangeGeneration++;
+            lifecycleGeneration++;
+            lock.notifyAll();
+        }
+        if (wasCarPlay) carPlaySessionEnded();
+    }
+
+    /** The Android Auto phone is gone.  Leaves a CarPlay session alone. */
+    public static void onDeactivateAndroidAuto() {
+        synchronized (lock) { if (!androidAuto) return; }
+        publishDeactivate();
+    }
+
     private static int publishDeactivate() {
         int gen;
-        boolean wasActive;
+        boolean wasCarPlay;
         synchronized (lock) {
             ensureLifecycleWorkerLocked();
             if (!active && desiredContext == null) return lifecycleGeneration;
-            wasActive = active;
+            wasCarPlay = active && !androidAuto;
             active = false;                          /* release stock HMI immediately */
+            androidAuto = false;
             desiredContext = null;
             desiredDeviceId = null;
             activeWireless = false;
@@ -223,22 +274,28 @@ public final class CarPlayApp {
             gen = lifecycleGeneration;
             lock.notifyAll();
         }
-        /* Hide/release cursor visual outside lock without destroying CursorPad.current,
-         * so a transient TMDevice INVALID -> ACTIVE bounce does not kill touchpad input. */
-        if (wasActive) {
-            try { com.luka.carplay.tone.SoundProcessingProfiles.onCarPlayConnected(false); }
-            catch (Throwable t) { Log.w(TAG, "sound profiles deactivate: " + t); }
-            try { CarPlayFuelSearch.session(false); }
-            catch (Throwable t) { Log.w(TAG, "fuel search session clear: " + t); }
-            try { CursorPad.hideOnDeactivate(); }
-            catch (Throwable t) { Log.w(TAG, "cursor hide on deactivate: " + t); }
-            try { com.luka.carplay.input.TouchpadController.getInstance().onTouchEnd(); }
-            catch (Throwable t) { Log.w(TAG, "touchpad reset on deactivate: " + t); }
-        }
+        if (wasCarPlay) carPlaySessionEnded();
         return gen;
     }
 
-    public static void onDeactivate() { publishDeactivate(); }
+    private static void carPlaySessionEnded() {
+        /* Hide/release cursor visual outside lock without destroying CursorPad.current,
+         * so a transient TMDevice INVALID -> ACTIVE bounce does not kill touchpad input. */
+        try { com.luka.carplay.tone.SoundProcessingProfiles.onCarPlayConnected(false); }
+        catch (Throwable t) { Log.w(TAG, "sound profiles deactivate: " + t); }
+        try { CarPlayFuelSearch.session(false); }
+        catch (Throwable t) { Log.w(TAG, "fuel search session clear: " + t); }
+        try { CursorPad.hideOnDeactivate(); }
+        catch (Throwable t) { Log.w(TAG, "cursor hide on deactivate: " + t); }
+        try { com.luka.carplay.input.TouchpadController.getInstance().onTouchEnd(); }
+        catch (Throwable t) { Log.w(TAG, "touchpad reset on deactivate: " + t); }
+    }
+
+    /** The CarPlay phone is gone.  Leaves an Android Auto session alone. */
+    public static void onDeactivate() {
+        synchronized (lock) { if (androidAuto) return; }
+        publishDeactivate();
+    }
 
     /** Component teardown is not the hot TMDevice callback.  Let it wait for
      * the already-published async cleanup before TerminalMode closes its OSGi
@@ -312,8 +369,16 @@ public final class CarPlayApp {
                 if (!lifecycleCurrent(generation, wantActive, context)) return;
                 stopRetry();
 
-                if (!wantActive) {
+                boolean aa;
+                boolean cleanUpCarPlay;
+                synchronized (lock) {
+                    aa = wantActive && androidAuto;
+                    cleanUpCarPlay = carPlayCleanupPending && (!wantActive || aa);
+                    if (cleanUpCarPlay) carPlayCleanupPending = false;
+                }
+                if (!wantActive)
                     Log.i(TAG, "onDeactivate async apply generation=" + generation);
+                if (cleanUpCarPlay) {
                     try { CursorPad.disconnect(); }
                     catch (Throwable t) { Log.w(TAG, "cursor disconnect: " + t); }
                     try { ConsoleKeyCarPlay.uninstall(framework()); }
@@ -330,6 +395,9 @@ public final class CarPlayApp {
                     catch (Throwable t) { Log.w(TAG, "bt profile guard deactivate: " + t); }
                     try { CarPlaySettingsUi.onCarPlaySessionChanged(null, false); }
                     catch (Throwable t) { Log.w(TAG, "applinks deactivate: " + t); }
+                }
+                if (!wantActive) {
+                    if (!cleanUpCarPlay) stopModules();
                     return;
                 }
 
@@ -340,20 +408,22 @@ public final class CarPlayApp {
                 synchronized (lock) { fwRef = next; }
 
                 Log.i(TAG, "onActivate async apply generation=" + generation
-                    + " build=" + BUILD_ID);
-                if (isWirelessEstablished()) {
-                    try { CarPlayBtProfileGuard.onCarPlayActivated(); }
-                    catch (Throwable t) { Log.w(TAG, "bt profile guard activate: " + t); }
-                } else {
-                    try { CarPlayBtProfileGuard.onCarPlayDeactivated(); }
-                    catch (Throwable t) { Log.w(TAG, "bt profile guard deactivate: " + t); }
+                    + (aa ? " Android Auto" : "") + " build=" + BUILD_ID);
+                if (!aa) {
+                    if (isWirelessEstablished()) {
+                        try { CarPlayBtProfileGuard.onCarPlayActivated(); }
+                        catch (Throwable t) { Log.w(TAG, "bt profile guard activate: " + t); }
+                    } else {
+                        try { CarPlayBtProfileGuard.onCarPlayDeactivated(); }
+                        catch (Throwable t) { Log.w(TAG, "bt profile guard deactivate: " + t); }
+                    }
+                    try {
+                        ConsoleKeyCarPlay.install(next.framework());
+                    } catch (Throwable t) { Log.w(TAG, "console keys install: " + t); }
+                    try {
+                        CarPlaySettingsUi.onCarPlaySessionChanged(activeDevice(), true);
+                    } catch (Throwable t) { Log.w(TAG, "applinks activate: " + t); }
                 }
-                try {
-                    ConsoleKeyCarPlay.install(next.framework());
-                } catch (Throwable t) { Log.w(TAG, "console keys install: " + t); }
-                try {
-                    CarPlaySettingsUi.onCarPlaySessionChanged(activeDevice(), true);
-                } catch (Throwable t) { Log.w(TAG, "applinks activate: " + t); }
                 CarplayBus.getInstance().start();        /* idempotent; off stock lifecycle thread */
                 stopModules();
                 if (!lifecycleCurrent(generation, true, context)) return;
@@ -486,7 +556,7 @@ public final class CarPlayApp {
             synchronized (lock) {
                 if (!active || expectedLifecycleGeneration != lifecycleGeneration
                         || fwRef != fw) return false;
-                if (started[i]) continue;
+                if (started[i] || !runsForOwner(i)) continue;
                 altScreenReady = started[0];
             }
             if (i == RGD_MODULE_INDEX && !altScreenReady) {
