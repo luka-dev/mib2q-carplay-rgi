@@ -22,6 +22,8 @@ body:
         - MHI2Q_ER_AUG22_P5152
         - MHI2Q_JP_AUG22_P1017
         - MHI2Q_CN_AUG22_K1004
+        - MHI2Q_CN_AUG22_P1002
+        - MHI2Q_CN_AUG22_P1301
         - MHI2Q_CN_AUG22_P1404
         - Other (unlisted MHI2Q version)
     validations:
@@ -41,7 +43,7 @@ body:
     attributes:
       label: Mod release
       description: The release tag or the name of the `install_*.zip` you installed.
-      placeholder: MHI2Q-2026-12-06
+      placeholder: install_MHI2Q-2026-12-19-2.zip
     validations:
       required: true
 
@@ -63,6 +65,42 @@ body:
         - Calls / Siri
         - MMI touchpad / console buttons
         - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How is the iPhone connected?
+      description: A wireless adapter (dongle) behaves differently from the built-in wireless CarPlay. If you use one, unplug it and test again first.
+      multiple: true
+      options:
+        - Built-in wireless CarPlay of this mod
+        - USB cable
+        - Wireless adapter (dongle)
+        - Not connected, or the problem has nothing to do with the connection
+    validations:
+      required: true
+
+  - type: input
+    id: adapter
+    attributes:
+      label: Wireless adapter
+      description: Only if you use one. Give the model and firmware, and say whether the problem also happens without it.
+      placeholder: Carlinkit 5.0, firmware 2025.12.29. Works with the cable.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: other_mods
+    attributes:
+      label: Other CarPlay mods on this MMI
+      description: Leftovers of another mod (MIBSI, MIBR and others) can stay after its uninstaller has run, and cause crashes. The installer prints a warning when it finds one.
+      options:
+        - Never installed any
+        - Installed one before, now uninstalled
+        - Another one is still installed
+        - Not sure (used car, or someone else worked on the MMI)
     validations:
       required: true
 
@@ -118,11 +156,20 @@ body:
     validations:
       required: true
 
+  - type: input
+    id: last_good
+    attributes:
+      label: Last release that worked
+      description: If this used to work, name the release that worked. Leave it empty if you do not know.
+      placeholder: MHI2Q-2026-12-13
+    validations:
+      required: false
+
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
-      description: For connection problems, note which row was selected before and after plugging in the cable.
+      description: Say how often it happens. For connection problems, note which row was selected before and after plugging in the cable.
       placeholder: |
         1. Start the car with the iPhone unplugged
         2. ...
@@ -134,10 +181,17 @@ body:
     attributes:
       label: Logs
       description: |
-        Follow the [log collection steps](https://github.com/luka-dev/mib2q-carplay-rgi#logging) and attach the newest numbered folder from `carplay_logs`, zipped. Run the logging script **before** restarting the MMI.
-      placeholder: Drag a .zip of the carplay_logs folder here.
+        Without logs most problems cannot be found.
+
+        1. Follow the [log collection steps](https://github.com/luka-dev/mib2q-carplay-rgi#collecting-diagnostic-logs). Run the logging script **before** restarting the MMI.
+        2. Zip the newest numbered folder from `carplay_logs` on the SD card and drag it here. The `logging_*.zip` you downloaded is the tool, not the logs.
+
+        If you cannot collect logs, say why.
+
+        **Attachments are public.** Logs can hold the name and Bluetooth address of your phones, your Wi-Fi network name, and the roads and destinations of your last routes. Look through the folder first and leave out what you do not want to share.
+      placeholder: Drag a .zip of the numbered carplay_logs folder here, or explain why there are no logs.
     validations:
-      required: false
+      required: true
 
   - type: checkboxes
     id: checks
@@ -146,5 +200,5 @@ body:
       options:
         - label: I searched the existing issues and this has not been reported.
           required: true
-        - label: No other CarPlay mod is installed on this MMI.
+        - label: If I attached logs, I looked through them and accept that they are public.
           required: true

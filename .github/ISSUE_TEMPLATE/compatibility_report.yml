@@ -22,6 +22,8 @@ body:
         - MHI2Q_ER_AUG22_P5152
         - MHI2Q_JP_AUG22_P1017
         - MHI2Q_CN_AUG22_K1004
+        - MHI2Q_CN_AUG22_P1002
+        - MHI2Q_CN_AUG22_P1301
         - MHI2Q_CN_AUG22_P1404
         - Other (unlisted MHI2Q version)
     validations:
@@ -41,7 +43,7 @@ body:
     attributes:
       label: Mod release
       description: The release tag or the name of the `install_*.zip` you installed.
-      placeholder: MHI2Q-2026-12-06
+      placeholder: install_MHI2Q-2026-12-19-2.zip
     validations:
       required: true
 
@@ -242,7 +244,9 @@ body:
     attributes:
       label: Logs
       description: |
-        Especially useful for unlisted firmware or skipped components. Follow the [log collection steps](https://github.com/luka-dev/mib2q-carplay-rgi#logging) and attach the newest numbered folder from `carplay_logs`, zipped.
+        Especially useful for unlisted firmware or skipped components. Follow the [log collection steps](https://github.com/luka-dev/mib2q-carplay-rgi#collecting-diagnostic-logs) and attach the newest numbered folder from `carplay_logs`, zipped.
+
+        **Attachments are public.** Logs can hold the name and Bluetooth address of your phones, your Wi-Fi network name, and the roads and destinations of your last routes. Look through the folder first and leave out what you do not want to share.
       placeholder: Drag a .zip of the carplay_logs folder here.
     validations:
       required: false

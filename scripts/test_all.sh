@@ -116,6 +116,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
         checks)
             run_step "check_docs" python3 scripts/check_docs.py
             run_step "test_check_docs" python3 scripts/test_check_docs.py
+            run_step "test_issue_forms" python3 scripts/test_issue_forms.py
             run_step "check_local_protocols" python3 scripts/check_local_protocols.py
             run_step "check_model_settings" python3 scripts/check_model_settings.py \
                 deploy/smartphone_integrator/carplay.env models/*/settings.json
