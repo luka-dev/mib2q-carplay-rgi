@@ -174,6 +174,10 @@ public class RouteGuidance implements CarplayBus.Listener {
         public int[] mJunctionType = new int[MAX_MANEUVERS];
         public int[] mDrivingSide = new int[MAX_MANEUVERS];
         public int[] mDistance = new int[MAX_MANEUVERS];
+        /* The app's own rendering of mDistance (0x5202 TLV 0x06 / 0x07, e.g. "0.3" + MILES).
+         * Read only by the following-turn chip, as a fallback when the number is missing. */
+        public String[] mDistanceStr = new String[MAX_MANEUVERS];
+        public int[] mDistanceUnits = new int[MAX_MANEUVERS];
         public String[] mName = new String[MAX_MANEUVERS];
         public String[] mAfterRoad = new String[MAX_MANEUVERS];
         public String[] mExitInfo = new String[MAX_MANEUVERS];
@@ -276,6 +280,8 @@ public class RouteGuidance implements CarplayBus.Listener {
             mJunctionType[i] = -1;
             mDrivingSide[i] = -1;
             mDistance[i] = -1;
+            mDistanceStr[i] = null;
+            mDistanceUnits[i] = -1;
             mName[i] = null;
             mAfterRoad[i] = null;
             mExitInfo[i] = null;
@@ -1421,6 +1427,13 @@ public class RouteGuidance implements CarplayBus.Listener {
                      */
                     state.markDirty(State.DIRTY_DIST_MAN);
                 }
+            }
+            /* No dirty flag: only the following-turn chip reads these, on its 1 s tick. */
+            if (full || d.has(p + "distance_str")) {
+                state.mDistanceStr[i] = d.str(p + "distance_str");
+            }
+            if (full || d.has(p + "distance_units")) {
+                state.mDistanceUnits[i] = d.num(p + "distance_units", -1);
             }
             if (full || d.has(p + "name")) {
                 String v = d.str(p + "name");

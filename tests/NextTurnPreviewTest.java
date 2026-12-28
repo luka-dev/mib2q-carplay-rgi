@@ -348,6 +348,105 @@ public final class NextTurnPreviewTest {
         check(!p.same(null), "null differs");
     }
 
+    private static void parsing() {
+        int KM = NextTurnPreview.UNIT_KM, MI = NextTurnPreview.UNIT_MILES, M = NextTurnPreview.UNIT_METERS,
+            YD = NextTurnPreview.UNIT_YARDS, FT = NextTurnPreview.UNIT_FEET, NONE = -1;
+        Object[][] cases = {
+            {"0.3", Integer.valueOf(MI), Integer.valueOf(483)},
+            {"0,3", Integer.valueOf(MI), Integer.valueOf(483)},
+            {"1.2", Integer.valueOf(KM), Integer.valueOf(1200)},
+            {"1,2 km", Integer.valueOf(NONE), Integer.valueOf(1200)},
+            {"350 m", Integer.valueOf(NONE), Integer.valueOf(350)},
+            {"500", Integer.valueOf(M), Integer.valueOf(500)},
+            {"1,200 ft", Integer.valueOf(NONE), Integer.valueOf(366)},
+            {"1.500 m", Integer.valueOf(NONE), Integer.valueOf(1500)},
+            {"1 200 m", Integer.valueOf(NONE), Integer.valueOf(1200)},
+            {"1\u00a0200\u00a0m", Integer.valueOf(NONE), Integer.valueOf(1200)},
+            {"1,500 km", Integer.valueOf(NONE), Integer.valueOf(1500)},      // decimal for km
+            {"1,234.5 mi", Integer.valueOf(NONE), Integer.valueOf(-1)},      // longer than 1000 km
+            {"12,345.6 m", Integer.valueOf(NONE), Integer.valueOf(12346)},
+            {"12.345,6 m", Integer.valueOf(NONE), Integer.valueOf(12346)},
+            {"300 yd", Integer.valueOf(NONE), Integer.valueOf(274)},
+            {"800 feet", Integer.valueOf(NONE), Integer.valueOf(244)},
+            {"\u00bd mi", Integer.valueOf(NONE), Integer.valueOf(805)},
+            {"1\u00bc mi", Integer.valueOf(NONE), Integer.valueOf(2012)},
+            {"In 0.2 mi", Integer.valueOf(NONE), Integer.valueOf(322)},
+            {"300 \u043c", Integer.valueOf(NONE), Integer.valueOf(300)},              // м
+            {"1,5 \u043a\u043c", Integer.valueOf(NONE), Integer.valueOf(1500)},       // км
+            {"2 \u043c\u0438\u043b\u0438", Integer.valueOf(NONE), Integer.valueOf(3219)},  // мили
+            {"0.3 km", Integer.valueOf(MI), Integer.valueOf(483)},          // the units field wins
+            {"0.3", Integer.valueOf(NONE), Integer.valueOf(-1)},             // no unit at all
+            {"0", Integer.valueOf(M), Integer.valueOf(-1)},
+            {"", Integer.valueOf(KM), Integer.valueOf(-1)},
+            {"km", Integer.valueOf(KM), Integer.valueOf(-1)},
+            {"0.3 mi", Integer.valueOf(9), Integer.valueOf(483)},            // unknown units: suffix
+        };
+        for (int i = 0; i < cases.length; i++)
+            eq("parse '" + cases[i][0] + "'", ((Integer) cases[i][2]).intValue(),
+                NextTurnPreview.parseDistanceM((String) cases[i][0], ((Integer) cases[i][1]).intValue()));
+        eq("null", -1, NextTurnPreview.parseDistanceM(null, KM));
+        // Every whole metre value printed as "<n> m" reads back exactly.
+        for (int m = 1; m < 20000; m += 7)
+            eq("round trip " + m, m, NextTurnPreview.parseDistanceM(m + " m", NONE));
+    }
+
+    private static void fallbacks() {
+        // 2. Google-style: no number, display string present.
+        RouteGuidance.State str = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 300, -1);
+        str.mDistanceStr[1] = "0.3";
+        str.mDistanceUnits[1] = NextTurnPreview.UNIT_MILES;
+        NextTurnPreview p = run(new NextTurnPreview.Tracker(), str, NextTurnPreview.MODE_ALWAYS, -1, false);
+        check(p.visible(), "display string stands in for a missing number");
+        eq("string gap counts from the car", "0.5 mi", p.text);      // 300 m + 483 m
+        str.mDistance[1] = 0;
+        check(run(str, NextTurnPreview.MODE_ALWAYS).visible(), "0 is missing too");
+        str.mDistance[1] = 2000;
+        eq("a real number beats the string", "2.3 km", run(str, NextTurnPreview.MODE_ALWAYS).text);
+        str.mDistance[1] = -1; str.mDistanceStr[1] = "soon";
+        check(!run(str, NextTurnPreview.MODE_ALWAYS).visible(), "unreadable string: hidden");
+        str.mDistanceStr[1] = null;
+        check(!run(str, NextTurnPreview.MODE_ALWAYS).visible(), "no string: hidden");
+
+        // Rounded strings never re-arm the latch: 3 -> 2 mi is a 33 % "change".
+        RouteGuidance.State rounded = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 300, -1);
+        rounded.mDistanceStr[1] = "3 mi";                 // 300 + 4828 m at 31 m/s = 165 s
+        NextTurnPreview.Tracker t = new NextTurnPreview.Tracker();
+        eq("string pair close", NextTurnPreview.STATE_CLOSE, run(t, rounded, NextTurnPreview.MODE_ALWAYS, 3100, true).state);
+        rounded.mDistanceStr[1] = "2 mi";
+        rounded.distManeuverM = 9000;                     // 12.2 km = 394 s: far if re-armed
+        eq("rounding does not re-arm", NextTurnPreview.STATE_CLOSE,
+            run(t, rounded, NextTurnPreview.MODE_ALWAYS, 3100, true).state);
+        eq("a fresh tracker would say far", NextTurnPreview.STATE_FAR,
+            run(new NextTurnPreview.Tracker(), rounded, NextTurnPreview.MODE_ALWAYS, 3100, true).state);
+        rounded.mVer[1] = 12;
+        eq("a new pair re-arms", NextTurnPreview.STATE_FAR,
+            run(t, rounded, NextTurnPreview.MODE_ALWAYS, 3100, true).state);
+
+        // 1. Final arrival with no step length: DistanceRemaining - distance to the current turn.
+        RouteGuidance.State end = route(ManeuverMapper.MT_RIGHT_TURN, 90,
+            ManeuverMapper.MT_ARRIVE_AT_DESTINATION, -1, 300, -1);
+        end.distDestM = 450;
+        p = run(end, NextTurnPreview.MODE_ALWAYS);
+        eq("arrival from the destination distance", NextTurnPreview.KIND_ARRIVAL, p.kind);
+        eq("arrival text is the destination distance", "450 m", p.text);
+        eq("150 m to the end is a tight pair", NextTurnPreview.STATE_CLOSE, p.state);
+        eq("gapM", 150, NextTurnPreview.gapM(end, 1, NextTurnPreview.KIND_ARRIVAL));
+        end.distDestM = 300;
+        check(!run(end, NextTurnPreview.MODE_ALWAYS).visible(), "destination not past the turn: hidden");
+        end.distDestM = -1;
+        check(!run(end, NextTurnPreview.MODE_ALWAYS).visible(), "unknown destination distance: hidden");
+        end.distDestM = 450;
+        end.maneuverOrder = new int[] { 0, 1, 2 };
+        check(!run(end, NextTurnPreview.MODE_ALWAYS).visible(), "waypoint arrival with more after it: hidden");
+        end.maneuverOrder = new int[] { 0, 1 };
+        end.mDistanceStr[1] = "100 m";
+        eq("arrival string beats the destination", "400 m", run(end, NextTurnPreview.MODE_ALWAYS).text);
+
+        RouteGuidance.State turn = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 300, -1);
+        turn.distDestM = 450;
+        check(!run(turn, NextTurnPreview.MODE_ALWAYS).visible(), "destination gap is only for the arrival");
+    }
+
     public static void main(String[] args) {
         formatting();
         helpers();
@@ -357,6 +456,8 @@ public final class NextTurnPreviewTest {
         tight();
         stopped();
         traffic();
-        System.out.println("NextTurnPreviewTest: PASS (" + checks + " checks; selection, timing, latch, glyph, corner, units, CMD_THEN packet, 200 m pairs, stop hysteresis, traffic speed)");
+        parsing();
+        fallbacks();
+        System.out.println("NextTurnPreviewTest: PASS (" + checks + " checks; selection, timing, latch, glyph, corner, units, CMD_THEN packet, 200 m pairs, stop hysteresis, traffic speed, display strings, arrival gap)");
     }
 }
