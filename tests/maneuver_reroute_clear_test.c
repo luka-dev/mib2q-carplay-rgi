@@ -83,12 +83,14 @@ static cr_scene_info_t t_scene_info;
 /* ------------------------------------------------------------------ */
 /* Stubs (signatures match the headers included above)                */
 /* ------------------------------------------------------------------ */
+static int t_read_pixels_calls;
 void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *pixels)
-{ (void)x; (void)y; (void)w; (void)h; (void)format; (void)type; (void)pixels; }
+{ (void)x; (void)y; (void)w; (void)h; (void)format; (void)type; (void)pixels; t_read_pixels_calls++; }
 
 static int t_surface_lost_at = -1;      /* iteration in which the idle window is lost */
 static int t_surface_lost, t_failed_recreates;
 static int t_surface_ready = 1, t_blind_draws, t_swaps_after_loss;
+static int t_warmup_pending, t_blind_warmups, t_warmups_ok;
 
 /* TCP server: scripted */
 int cr_server_init(int port) { (void)port; return 0; }
@@ -147,8 +149,17 @@ int platform_key_tap(int key) { (void)key; return 0; }
 
 /* render */
 int render_init(int w, int h) { (void)w; (void)h; return 0; }
-int render_warmup_pending(void) { return 0; }
-int render_warmup_step(void) { return 0; }
+int render_warmup_pending(void) { return t_warmup_pending; }
+int render_warmup_step(void) {
+    if (!platform_surface_ready()) {
+        t_blind_warmups++;
+        t_warmup_pending = 0; /* simulates g_lit_tried=1 permanently failing warmup */
+        return 0;
+    }
+    t_warmups_ok++;
+    t_warmup_pending = 0;
+    return 1;
+}
 void render_clear_frame(void) { t_clear_frames++; }
 int render_lit_ready(void) { return 1; }
 void render_set_flag_atlas_paths(const char *a, const char *b, int w, int h, int n)
@@ -469,14 +480,22 @@ static void t_cap_run(const char *name, const char *seq, int spread) {
 /* The window goes away while the renderer idles on an unchanged maneuver. The new
  * window is empty, so the maneuver must be painted again without any command, and
  * nothing may be drawn while no surface exists. */
-static void t_surface_run(const char *name, int failed_recreates) {
+static void t_surface_run(const char *name, int failed_recreates, int with_warmup, int with_screenshot) {
     char *argv[2];
     memset(t_batches, 0, sizeof(t_batches));
     memset(t_delay_ms, 0, sizeof(t_delay_ms));
     t_op(&t_batches[0].c[0], 'A'); t_batches[0].n = 1;
-    t_nb = 40;
+    if (with_screenshot) {
+        t_batches[26].c[0].cmd = CMD_SCREENSHOT;
+        memcpy(t_batches[26].c[0].payload, "outage_shot", 11);
+        t_batches[26].n = 1;
+    }
+    t_nb = 45;
     t_surface_lost_at = 25; t_failed_recreates = failed_recreates;
     t_blind_draws = t_swaps_after_loss = 0;
+    t_warmup_pending = with_warmup;
+    t_blind_warmups = t_warmups_ok = 0;
+    t_read_pixels_calls = 0;
     t_iter = t_cur = t_qpos = t_draws = 0;
     g_anim_prev_rendered = 0;
     argv[0] = (char *)"maneuver_render"; argv[1] = NULL;
@@ -484,7 +503,11 @@ static void t_surface_run(const char *name, int failed_recreates) {
     if (t_swaps_after_loss == 0) t_fail(name, "idle", "recreated window was never painted");
     if (t_swaps_after_loss > 2) t_fail(name, "idle", "renderer kept repainting after recovery");
     if (t_blind_draws) t_fail(name, "idle", "drew without a surface");
+    if (t_blind_warmups) t_fail(name, "idle", "ran warmup without a surface");
+    if (with_warmup && t_warmups_ok == 0) t_fail(name, "idle", "warmup never ran after recovery");
+    if (with_screenshot && t_read_pixels_calls == 0) t_fail(name, "idle", "screenshot lost during outage");
     t_surface_lost_at = -1; t_surface_lost = 0; t_surface_ready = 1;
+    t_warmup_pending = 0;
 }
 
 int main(void) {
@@ -522,8 +545,8 @@ int main(void) {
     t_failures += t_cap_failures;
     runs += 6;
 
-    t_surface_run("window-lost-while-idle", 0);
-    t_surface_run("window-lost-recreate-delayed", 3);
+    t_surface_run("window-lost-while-idle", 0, 0, 0);
+    t_surface_run("window-lost-recreate-delayed", 3, 1, 1);
     runs += 2;
 
     fflush(stdout);

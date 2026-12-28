@@ -151,8 +151,11 @@ static int create_window_and_egl_surface(void) {
      * initial creation AND loss/recovery; a recreated surface starts at its
      * driver default. This is output pacing, not a MOST capture phase lock. */
     if (!eglSwapInterval(g_egl_display, 2)) {
-        fprintf(stderr, "platform_qnx: eglSwapInterval(2) FAILED err=0x%x\n", eglGetError());
-        eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        EGLint err = eglGetError();
+        fprintf(stderr, "platform_qnx: eglSwapInterval(2) FAILED err=0x%x\n", err);
+        note_egl_error(err);
+        if (!eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
+            note_egl_error(eglGetError());
         eglDestroySurface(g_egl_display, g_egl_surface);
         g_egl_surface = EGL_NO_SURFACE;
         return -1;
@@ -175,9 +178,11 @@ static void platform_recreate_window(const char *reason) {
 
     /* Detach + destroy the EGL surface bound to the dying window. */
     if (g_egl_display != EGL_NO_DISPLAY && g_egl_surface != EGL_NO_SURFACE) {
-        eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (!eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
+            note_egl_error(eglGetError());
         eglDestroySurface(g_egl_display, g_egl_surface);
         g_egl_surface = EGL_NO_SURFACE;
+        if (g_context_lost) return;
     }
 
     /* Recreate the managed window (backoff-throttled inside cluster_surface).  On
@@ -422,7 +427,7 @@ void platform_shutdown(void) {
         if (g_cs && cluster_surface_window(g_cs))
             screen_set_window_property_iv(cluster_surface_window(g_cs),
                                           SCREEN_PROPERTY_VISIBLE, &hidden);
-        if (g_egl_context != EGL_NO_CONTEXT) glFinish();
+        if (platform_surface_ready() && g_egl_context != EGL_NO_CONTEXT) glFinish();
         release_wait.tv_sec = 0;
         release_wait.tv_nsec = 50L * 1000L * 1000L;
         while (nanosleep(&release_wait, &release_wait) != 0 && errno == EINTR) {}
