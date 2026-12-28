@@ -68,6 +68,8 @@ uint8_t *hook_identify_grow(hook_context_t *ctx, size_t len, size_t new_len, siz
     assert(!"unexpected identify grow");
     return NULL;
 }
+void altav_pause_keyframes(uint32_t gen) { (void)gen; }
+int altav_keyframes_paused(uint32_t gen) { (void)gen; return 0; }
 int altav_keyframe_permit(uint32_t gen, unsigned kind) {
     (void)gen; (void)kind;
     return 0;

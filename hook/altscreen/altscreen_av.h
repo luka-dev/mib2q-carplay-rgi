@@ -57,6 +57,10 @@ int altav_take_failure(uint32_t gen);
 int altav_enqueue_owned(uint32_t gen, uint8_t **data, uint32_t *capacity,
                         const alt_avcc_frame_t *info, const alt_frame_meta_t *meta);
 int altav_keyframe_permit(uint32_t gen, unsigned kind);
+/* The command worker publishes the acknowledged stop generation, or 0
+ * when visible. Both the recovery timer and command admission check it. */
+void altav_pause_keyframes(uint32_t gen);
+int altav_keyframes_paused(uint32_t gen);
 void altav_note_input_loss(uint32_t gen);
 
 /* Close the transport ONLY if `gen` is the current owner (a superseded receiver's exit

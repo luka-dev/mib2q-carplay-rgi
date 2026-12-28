@@ -188,6 +188,8 @@ static uint64_t g_alt_ui_retry_seq;
 static uint64_t g_alt_ui_intent_seq = 1;
 static void alt_command_ui_advance_watermark(uint64_t new_seq);
 static void alt_ui_flush_deferred_retry(void);
+static int alt_resume_needed(uint32_t gen);
+static void alt_resume_failed(uint32_t gen);
 
 static uint64_t alt_ui_intent_bump(void)
 {
@@ -2813,18 +2815,32 @@ static void zone_send_ack(int mode, int status)
 
 static void zone_post_ack_show_ui(uint32_t gen, int mode, int status)
 {
-    int have_ui;
+    int have_ui, pending, resume;
     const char *last_url = NULL;
-    if (status != 0 || !alt_user_enable_get() || mode != alt_zone_mode_get())
+    if (!alt_user_enable_get() || mode != alt_zone_mode_get() || status == ALT_CMD_SUPERSEDED)
         return;
 
+    resume = alt_resume_needed(gen);
+    if (status && !resume) return;
     pthread_mutex_lock(&g_alt_ui_lock);
     have_ui = (g_alt_ui_started_gen == gen);
+    pending = g_alt_ui_pending_gen == gen && g_alt_ui_pending_seq == g_alt_ui_intent_seq;
     if (g_alt_ui_pending_gen == gen && g_alt_ui_pending_url)
         last_url = g_alt_ui_pending_url;
     else if (g_alt_ui_accepted_gen == gen && g_alt_ui_accepted_url)
         last_url = g_alt_ui_accepted_url;
     pthread_mutex_unlock(&g_alt_ui_lock);
+    /* A zone change supersedes a queued resume before the worker can send
+     * it. Even if the map-only URL is identical across zones, its pre-stop
+     * acceptance cannot restore the scene. A failed resize must not strand
+     * the user on a stopped map either. */
+    if (resume) {
+        if (!pending) {
+            int rc = alt_show_ui_for_mode(gen, mode, "map-visible");
+            if (rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
+        }
+        return;
+    }
     if (!have_ui)
         return;
 
@@ -3016,7 +3032,10 @@ static void zone_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, ui
     alt_zone_mode_set(mode);
     gen = alt_generation_for_session(NULL);
     rc = zone_send_mode(gen, mode, dur, (void *)zone_cmd_done);
-    if (rc != 0 && (!gen || alt_generation_is_current(gen))) zone_send_ack(mode, rc); /* no async completion on sync failure */
+    if (rc != 0 && (!gen || alt_generation_is_current(gen))) {
+        zone_send_ack(mode, rc); /* no async completion on sync failure */
+        if (gen) zone_post_ack_show_ui(gen, mode, rc);
+    }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -3038,6 +3057,89 @@ static void alt_cmd_done(int status, void *resp, void *ctx)
     const char *type = ctx ? (const char *)ctx : "?";
     LOG_INFO(LOG_MODULE, "session command '%s' ack: status=%d%s", type, status, ap_status(status));
 
+}
+
+static int alt_resume_needed(uint32_t gen)
+{
+    int resume;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    resume = gen && g_alt_resume_gen == gen && !g_alt_map_hidden;
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    return resume;
+}
+
+/* A queued stop is not proof the phone stopped. Suppress recovery traffic
+ * only after its ACK. A late reply cannot affect a subsequent tab switch. */
+static void alt_stopui_done(int status, void *resp, void *ctx)
+{
+    uint32_t token = (uint32_t)(uintptr_t)ctx;
+    (void)resp;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (g_alt_map_hidden && g_alt_stop_gen && g_alt_stop_token == token) {
+        altav_pause_keyframes(status == 0 ? g_alt_stop_gen : 0);
+        if (status) g_alt_stop_gen = 0;
+    }
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    LOG_INFO(LOG_MODULE, "alt: stopUI token=%u status=%d%s", token, status, ap_status(status));
+}
+
+/* Preserve one wake-up if the queue was full when the driver returned.
+ * The worker calls this after retiring an item. Also try on the producer
+ * in case the worker already drained the queue before we armed the retry. */
+static void alt_resume_flush(void)
+{
+    uint32_t gen = 0;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (g_alt_resume_deferred && g_alt_commands.count < ALT_COMMAND_CAPACITY) {
+        gen = g_alt_resume_gen;
+        g_alt_resume_deferred = 0;
+    }
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    if (gen && alt_generation_is_current(gen)) {
+        int rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), "map-visible");
+        if (rc && rc != ALT_CMD_SUPERSEDED) {
+            pthread_mutex_lock(&g_alt_cmd_lock);
+            if (gen == g_alt_resume_gen) g_alt_resume_failed = 1;
+            pthread_mutex_unlock(&g_alt_cmd_lock);
+        }
+    }
+}
+
+static void alt_resume_failed(uint32_t gen)
+{
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (gen && gen == g_alt_resume_gen) {
+        if (!g_alt_resume_retried) {
+            g_alt_resume_retried = g_alt_resume_deferred = 1;
+        } else {
+            g_alt_resume_failed = 1; /* allow the next explicit LVDS report */
+        }
+    }
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    alt_resume_flush();
+}
+
+static void alt_showui_followup(uint32_t gen, uint64_t seq, const char *reason)
+{
+    if (!gen || !alt_generation_is_current(gen) || !alt_user_enable_get() ||
+        alt_zone_mode_get() != ALT_ZONE_FULLSCREEN || alt_ui_intent_get() != seq)
+        return;
+    const char *want_url = alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN);
+    if (!alt_show_ui_needs_auto_prime(ALT_ZONE_FULLSCREEN, want_url))
+        return;
+    int rc = alt_show_ui_url(gen, ALT_ZONE_FULLSCREEN, want_url, reason, 0, seq);
+    if (rc && rc != ALT_CMD_SUPERSEDED && alt_ui_intent_get() == seq && alt_resume_needed(gen)) {
+        /* There will be no completion to wake the map. The bounded resume
+         * retry also rechecks capacity in case the worker already drained. */
+        alt_resume_failed(gen);
+    } else if (rc == kNoResourcesErr) {
+        pthread_mutex_lock(&g_alt_ui_lock);
+        if (g_alt_ui_intent_seq == seq) {
+            g_alt_ui_retry_gen = gen;
+            g_alt_ui_retry_seq = seq;
+        }
+        pthread_mutex_unlock(&g_alt_ui_lock);
+    }
 }
 
 /* showUI passes a ring token in ctx (heap-free, full 32-bit gen + 64-bit intent_seq).
@@ -3081,31 +3183,35 @@ static void alt_showui_done(int status, void *resp, void *ctx)
     }
     LOG_INFO(LOG_MODULE, "session command 'showUI' ack: gen=%u chain=%d status=%d%s",
              (unsigned)info.gen, info.chain_followup, status, ap_status(status));
+    if (valid && info.gen && status != ALT_CMD_SUPERSEDED) {
+        int resumed = 0, retry = 0;
+        pthread_mutex_lock(&g_alt_cmd_lock);
+        if (!g_alt_map_hidden && g_alt_resume_gen == info.gen &&
+            info.intent_seq == g_alt_cmd_ui_seq) {
+            if (status == 0) {
+                g_alt_resume_gen = 0;
+                g_alt_resume_deferred = g_alt_resume_failed = 0;
+                resumed = 1;
+            } else if (!info.chain_followup) {
+                /* The ETA prime already has its own fallback below. Bound an
+                 * ordinary resume retry to one per visible edge. */
+                retry = 1;
+            }
+        }
+        pthread_mutex_unlock(&g_alt_cmd_lock);
+        if (resumed && alt_generation_is_current(info.gen))
+            (void)alt_request_cluster_idr(info.gen, "showUI-accepted");
+        if (retry) alt_resume_failed(info.gen);
+    }
     if (!valid || !info.chain_followup || status == ALT_CMD_SUPERSEDED)
         return;
-    if (!info.gen || !alt_generation_is_current(info.gen) ||
-        !alt_user_enable_get() || alt_zone_mode_get() != ALT_ZONE_FULLSCREEN)
-        return;
-    if (alt_ui_intent_get() != info.intent_seq)
-        return;
-    const char *want_url = alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN);
-    if (!alt_show_ui_needs_auto_prime(ALT_ZONE_FULLSCREEN, want_url))
-        return;
-    int rc = alt_show_ui_url(info.gen, ALT_ZONE_FULLSCREEN, want_url,
-                             status == 0 ? "eta-settle" : "eta-prime-fallback",
-                             0, info.intent_seq);
-    if (rc == kNoResourcesErr) {
-        pthread_mutex_lock(&g_alt_ui_lock);
-        if (g_alt_ui_intent_seq == info.intent_seq) {
-            g_alt_ui_retry_gen = info.gen;
-            g_alt_ui_retry_seq = info.intent_seq;
-        }
-        pthread_mutex_unlock(&g_alt_ui_lock);
-    }
+    alt_showui_followup(info.gen, info.intent_seq,
+                        status == 0 ? "eta-settle" : "eta-prime-fallback");
 }
 
 static void alt_ui_flush_deferred_retry(void)
 {
+    alt_resume_flush();
     uint32_t gen = 0;
     uint64_t seq = 0;
     pthread_mutex_lock(&g_alt_ui_lock);
@@ -3116,21 +3222,7 @@ static void alt_ui_flush_deferred_retry(void)
         g_alt_ui_retry_seq = 0;
     }
     pthread_mutex_unlock(&g_alt_ui_lock);
-    if (!gen || !alt_generation_is_current(gen) || !alt_user_enable_get() ||
-        alt_zone_mode_get() != ALT_ZONE_FULLSCREEN || alt_ui_intent_get() != seq)
-        return;
-    const char *want_url = alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN);
-    if (!alt_show_ui_needs_auto_prime(ALT_ZONE_FULLSCREEN, want_url))
-        return;
-    int rc = alt_show_ui_url(gen, ALT_ZONE_FULLSCREEN, want_url, "eta-retry", 0, seq);
-    if (rc == kNoResourcesErr) {
-        pthread_mutex_lock(&g_alt_ui_lock);
-        if (g_alt_ui_intent_seq == seq) {
-            g_alt_ui_retry_gen = gen;
-            g_alt_ui_retry_seq = seq;
-        }
-        pthread_mutex_unlock(&g_alt_ui_lock);
-    }
+    if (gen) alt_showui_followup(gen, seq, "eta-retry");
 }
 
 /* new params dict (uuid preset when wantUuid); NULL if CF syms not ready. */
@@ -3215,9 +3307,12 @@ static int alt_ship_seq(uint32_t gen, const char *type, void *params, uint64_t s
         if (!pk) goto done;
         cf_dictset(cmd, pk, params);
         unsigned key = !strcmp(type, "showUI")         ? ALT_COMMAND_SHOW_UI
+                       : !strcmp(type, "stopUI")       ? ALT_COMMAND_STOP_UI
                        : !strcmp(type, "setNightMode") ? ALT_COMMAND_NIGHT_MODE
                                                        : ALT_COMMAND_GENERIC;
-        if (!strcmp(type, "showUI"))
+        if (key == ALT_COMMAND_STOP_UI)
+            rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_stopui_done, NULL, key, seq);
+        else if (!strcmp(type, "showUI"))
             rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_showui_done,
                                                 NULL, key, seq);
         else
@@ -3591,6 +3686,15 @@ static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
     uint64_t intent_seq = alt_ui_intent_get();
     const char *want_url = alt_cluster_url_for_mode(mode);
     if (!gen) gen = alt_generation_for_session(NULL);
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    int hidden = g_alt_map_hidden;
+    int stopped = g_alt_stop_gen == gen;
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    if (hidden) {
+        /* Also reached on first IDR when the session starts on another tab. */
+        if (!gen || stopped) return 0;
+        return alt_ship(gen, "stopUI", alt_params_new(1));
+    }
     if (alt_show_ui_needs_auto_prime(mode, want_url)) {
         int already_accepted_auto, prime_in_flight;
         pthread_mutex_lock(&g_alt_ui_lock);
@@ -3601,7 +3705,8 @@ static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
         pthread_mutex_unlock(&g_alt_ui_lock);
         int force_reprime = reason &&
                             (strcmp(reason, "viewArea-ack") == 0 ||
-                             strcmp(reason, "suggestUI") == 0);
+                             strcmp(reason, "suggestUI") == 0 ||
+                             strcmp(reason, "map-visible") == 0);
         if (prime_in_flight) {
             return 0;
         }
@@ -3623,9 +3728,55 @@ static void alt_kick_show_ui(uint32_t gen)
     alt_show_ui_for_mode(gen, alt_zone_mode_get(), "first-IDR");
 }
 
+/* Preserve the stream, decoder and guidance. Only the phone's cluster scene
+ * is stopped. Unknown state and an unconfigured hook default to showing it. */
+static void alt_map_visibility_set(int hidden, uint32_t observed_gen)
+{
+    uint32_t gen;
+    int rc;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (hidden == g_alt_map_hidden &&
+        !(observed_gen && (hidden ? g_alt_stop_gen != observed_gen : g_alt_resume_failed))) {
+        pthread_mutex_unlock(&g_alt_cmd_lock);
+        return;
+    }
+    g_alt_map_hidden = hidden;
+    g_alt_resume_gen = 0;
+    g_alt_resume_retried = g_alt_resume_deferred = g_alt_resume_failed = 0;
+    g_alt_stop_gen = 0;
+    altav_pause_keyframes(0);
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    (void)alt_ui_intent_bump();
+    /* A replacement session may already have seen its first IDR with the
+     * previous tab. Resolve the target after publishing the tab and retiring
+     * old commands, without nesting the session and command locks. */
+    gen = alt_generation_for_session(NULL);
+    if (!gen) return;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (hidden != g_alt_map_hidden) {
+        pthread_mutex_unlock(&g_alt_cmd_lock);
+        return;
+    }
+    if (!hidden) g_alt_resume_gen = gen;
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), hidden ? "map-hidden" : "map-visible");
+    if (!hidden && rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
+    LOG_WARN(LOG_MODULE, "alt: LVDS map hidden=%d gen=%u queue rc=%d%s",
+             hidden, (unsigned)gen, rc, ap_status(rc));
+    (void)rc;
+}
+
+static void map_visible_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload,
+                               uint32_t len, void *ctx)
+{
+    (void)type; (void)flags; (void)ctx;
+    if (!payload || len != 1 || payload[0] > 1 || !env_on("ALTSCREEN_PAUSE_HIDDEN")) return;
+    alt_map_visibility_set(!payload[0], alt_generation_for_session(NULL));
+}
+
 /* Java's confirmed RGI presentation edge.  Cached like the zone mode so a
  * pre-session edge is applied on the first IDR; a live session re-targets the
- * Maps scene at once (alt_show_ui_for_mode resolves the current generation). */
+ * Maps scene at once. */
 static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
     (void)type; (void)flags; (void)ctx;
@@ -3633,7 +3784,9 @@ static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     int active = payload[0] ? 1 : 0;
     if (active == alt_rgi_active_get()) return;
     alt_rgi_active_set(active);
-    int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "rgi-edge");
+    uint32_t gen = alt_generation_for_session(NULL);
+    int rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), "rgi-edge");
+    if (rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
     LOG_WARN(LOG_MODULE, "alt: RGI presentation=%d -> cluster url %s rc=%d%s",
              active, alt_cluster_url(), rc, ap_status(rc));
 }
@@ -3663,9 +3816,12 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     __atomic_store_n(&g_alt_cfg_received, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_alt_cfg_cond);
     pthread_mutex_unlock(&g_alt_cfg_lock);
-    if (was_received && url_changed && en) {
-        int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "cfg-change");
-        (void)rc;
+    /* A late initial sync can also supersede a queued wake-up. Preserve
+     * the usual first-IDR start when there is no resume to replace. */
+    uint32_t gen = en && url_changed ? alt_generation_for_session(NULL) : 0;
+    if (en && url_changed && (was_received || alt_resume_needed(gen))) {
+        int rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), "cfg-change");
+        if (rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
         LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d scale=%d -> cluster url %s rc=%d%s",
                  en, url_mode, layout, map_view, scale, alt_cluster_url(), rc, ap_status(rc));
     } else {
@@ -3760,6 +3916,11 @@ static void altscreen_init(void)
     bus_on(CMD_ALT_ZONE, zone_on_cmd, NULL);
     bus_on(CMD_ALT_RGI, rgi_on_cmd, NULL);
     bus_on(CMD_ALT_CFG, cfg_on_cmd, NULL);
+    bus_on(CMD_ALT_MAP_VISIBLE, map_visible_on_cmd, NULL);
+    /* Modules register before bus_init. The empty sticky request is replayed
+     * in each connection's snapshot, including after a Java restart. */
+    if (env_on("ALTSCREEN_PAUSE_HIDDEN"))
+        bus_send(EVT_ALT_MAP_SUB, BUS_FLAG_STICKY, NULL, 0);
     LOG_INFO(LOG_MODULE, "AltScreen injector loaded (control negotiation + self-contained stream 111; cluster ZOOM/ZONE/RGI registered; NIGHT mirrored from stock /info + SetNightMode)");
 }
 

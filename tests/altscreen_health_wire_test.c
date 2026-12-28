@@ -15,6 +15,33 @@ static int install_peer(uint32_t gen) {
     return fds[1];
 }
 static void tick(void) { av_idle_tick(g_forward.generation, g_forward.epoch); }
+static void count_requests(uint32_t gen, void *ctx) {
+    assert(gen == 3);
+    ++*(unsigned *)ctx;
+}
+static void paused_recovery(void) {
+    /* No worker thread in this fixture. Model an already-active recovery
+     * with the one-time UI bootstrap spent and the 8 s retry due now. */
+    unsigned sent = 0;
+    alt_recovery_policy_t *r = &g_forward.recovery;
+    g_forward.failed_cb = count_requests;
+    g_forward.cb_context = &sent;
+    assert(altav_keyframe_permit(3, ALT_KEYFRAME_UI));
+    r->requests = 2;
+    r->request_due_us = 1;
+    altav_pause_keyframes(3);
+    for (unsigned i = 0; i < 10; ++i) av_request_recovery(3);
+    assert(sent == 0 && r->requests == 2 && r->request_due_us == 1);
+    assert(!altav_keyframe_permit(3, ALT_KEYFRAME_RECOVERY));
+    assert(!altav_keyframe_permit(3, ALT_KEYFRAME_UI));
+    altav_pause_keyframes(0);
+    assert(altav_keyframe_permit(3, ALT_KEYFRAME_UI));
+    assert(r->requests == 3 && !altav_keyframe_permit(3, ALT_KEYFRAME_UI));
+    altav_pause_keyframes(3);
+    assert(altav_claim(4) && altav_keyframe_permit(4, ALT_KEYFRAME_START));
+    g_forward.failed_cb = NULL;
+    g_forward.cb_context = NULL;
+}
 int main(void) {
     uint8_t status[ALT_WIRE_STATUS_SIZE], hello[ALT_WIRE_HELLO_SIZE];
     int peer = install_peer(1);
@@ -72,6 +99,7 @@ int main(void) {
     tick();
     assert(g_transport.fd < 0 && altav_take_failure(3));
     close(peer);
+    paused_recovery();
     altav_shutdown();
     puts("altscreen_health_wire_test: fragmented HELLO/status, bounded drain, silent scene, stale "
          "owner, malformed record and partial EOF PASS");

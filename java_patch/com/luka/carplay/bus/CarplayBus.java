@@ -58,6 +58,7 @@ public final class CarplayBus {
     public static final int EVT_APPLINKS_ICON      = 0x0048; /* text: bundle, hash, path */
     public static final int EVT_AUDIO_FORMAT       = 0x0049; /* sticky binary: [u8 fmt 0=none 1=2.0 2=5.1 3=5.1.2] */
     public static final int EVT_DESTINATION        = 0x004A; /* non-sticky text: uid, name, lat, lon */
+    public static final int EVT_ALT_MAP_SUB        = 0x004B; /* sticky, empty: request main LVDS visibility */
 
     /* commands Java -> hook (mirror bus_protocol.h) */
     public static final int CMD_SYNC_REQ       = 0x0100;   /* replay all sticky state       */
@@ -75,6 +76,7 @@ public final class CarplayBus {
     public static final int CMD_AUDIO_CFG      = 0x011E;   /* binary: [u8 h20 0/1][u8 h51 0/1][u8 hbm512 0/1][s8 c20 r20 c51 r51 c512 r512 dB][u8 cm51][u8 cm512] */
     public static final int CMD_APPLINKS_REFRESH = 0x011F; /* [u8 1] or ASCII bundleID */
     public static final int CMD_AUDIO_TYPE_ACK   = 0x0120; /* [u8 audioType] responseUpdateMainAudioType ACK */
+    public static final int CMD_ALT_MAP_VISIBLE  = 0x0121; /* [u8 main LVDS map visible] */
 
     public interface Listener {
         void onFrame(int type, int flags, byte[] payload, int len);
@@ -265,16 +267,18 @@ public final class CarplayBus {
             PendingWrite pending = new PendingWrite();
             putBE32(packet, 4, txSeq++);
             if (writeCount == WRITE_QUEUE_CAPACITY) {
-                /* Prefer evicting the oldest non-ACK frame so CMD_AUDIO_TYPE_ACK cannot
-                 * be starved behind cursor/telemetry bursts and stall AudioStreamPrepare. */
+                /* Preserve audio ACKs first. Keep the final map report ahead of
+                 * a burst too: losing a resume can leave the cluster paused. */
                 int evictPos = 0;
+                boolean mapPending = false;
                 for (int i = 0; i < writeCount; i++) {
                     int idx = (writeHead + i) % WRITE_QUEUE_CAPACITY;
                     PendingWrite cand = writeQueue[idx];
-                    if (cand == null || cand.type != CMD_AUDIO_TYPE_ACK) {
-                        evictPos = i;
-                        break;
-                    }
+                    if (cand.type == CMD_AUDIO_TYPE_ACK) continue;
+                    if (cand.type == CMD_ALT_MAP_VISIBLE && mapPending) break; // retire the older one
+                    evictPos = i;
+                    if (cand.type != CMD_ALT_MAP_VISIBLE || type == CMD_ALT_MAP_VISIBLE) break;
+                    mapPending = true; // fallback only if every other frame is an ACK
                 }
                 int evictIdx = (writeHead + evictPos) % WRITE_QUEUE_CAPACITY;
                 PendingWrite dropped = writeQueue[evictIdx];
@@ -378,6 +382,15 @@ public final class CarplayBus {
 
     public boolean sendBinary(int type, byte[] payload) {
         return send(type, FLAG_BINARY, payload, payload == null ? 0 : payload.length);
+    }
+
+    /** A subscription belongs only to the hook that requested it. Check and
+     *  enqueue under the same lock so a replacement cannot inherit the reply. */
+    public boolean sendBinaryForGeneration(int generation, int type, byte[] payload) {
+        synchronized (lock) {
+            if (generation == 0 || generation != connectionGeneration || !running || out == null) return false;
+            return sendBinary(type, payload);
+        }
     }
 
     /* ---- text payload parser (hook -> Java "key:type:val\n" frames) ---- */

@@ -309,11 +309,35 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         return "fullscreen";
     }
 
+    /* Fct44 can arrive before the hook subscribes. Unknown is not hidden.
+     * Guard the snapshot and subsequent updates with the same lock as RGI. */
+    private static int mapVisibility = -1;
+    private static int mapSubscriberGeneration;
+
+    public static void onMapVisibility(boolean visible) {
+        synchronized (LOCK) {
+            mapVisibility = visible ? 1 : 0;
+            sendMapVisibilityLocked();
+        }
+    }
+
+    private static void sendMapVisibilityLocked() {
+        if (mapVisibility < 0 || mapSubscriberGeneration == 0) return;
+        if (!CarplayBus.getInstance().sendBinaryForGeneration(mapSubscriberGeneration,
+                CarplayBus.CMD_ALT_MAP_VISIBLE, new byte[] { (byte) mapVisibility }))
+            mapSubscriberGeneration = 0;
+    }
+
     public void onFrame(int type, int flags, byte[] payload, int len) {
         if (type == CarplayBus.EVT_HELLO) {
             com.luka.carplay.connectivity.CarPlaySettingsUi.sendAltConfigToHook();
             sendViewAreaMode("hook-hello");
             synchronized (LOCK) { sendRgiStateLocked(); }
+        } else if (type == CarplayBus.EVT_ALT_MAP_SUB && len == 0 && (flags & CarplayBus.FLAG_STICKY) != 0) {
+            synchronized (LOCK) {
+                mapSubscriberGeneration = CarplayBus.getInstance().getDispatchGeneration();
+                sendMapVisibilityLocked();
+            }
         } else if (type == CarplayBus.CMD_ALT_ZONE_ACK && payload != null && len >= 5) {
             int mode = payload[0] & 0xff;
             int status = (payload[1] & 0xff)
@@ -509,6 +533,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         }
         CarplayBus bus = CarplayBus.getInstance();
         bus.on(CarplayBus.EVT_HELLO, this);
+        bus.on(CarplayBus.EVT_ALT_MAP_SUB, this);
         bus.on(CarplayBus.CMD_ALT_ZONE_ACK, this);
         sendViewAreaMode("module-start");
 
@@ -590,6 +615,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         grace.setDaemon(true);
         grace.start();
         CarplayBus.getInstance().off(CarplayBus.EVT_HELLO);
+        CarplayBus.getInstance().off(CarplayBus.EVT_ALT_MAP_SUB);
         CarplayBus.getInstance().off(CarplayBus.CMD_ALT_ZONE_ACK);
     }
 

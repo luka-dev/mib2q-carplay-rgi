@@ -50,6 +50,9 @@ public final class AltScreenCombiBAPListener extends CombiBAPListener {
      * also covers internal supplementary visibility changes and initial Status replay,
      * which bypass the two-argument BAP request setter. */
     protected void updateMapVisibility() {
+        /* Fct44 has two independent bits. The supplementary plane can disappear
+         * between turns while the main map remains on screen. */
+        AltScreenModule.onMapVisibility(this.lvdsMapVisible);
         com.luka.carplay.cluster.ClusterLayerController.onVcVisibility(this.supplementaryMapViewVisible);
         super.updateMapVisibility();
     }

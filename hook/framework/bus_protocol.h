@@ -101,6 +101,7 @@
                                         /* 1=2.0, 2=5.1, 3=5.1.2               */
 #define EVT_DESTINATION         0x004A  /* non-sticky text: uid, name, lat,    */
                                         /* lon (iAP2 0x10DB DestinationInfo)   */
+#define EVT_ALT_MAP_SUB         0x004B  /* sticky, empty: request main LVDS visibility */
 
 /* ============================================================
  * Command types (Java -> Hook)
@@ -155,6 +156,7 @@
 #define CMD_APPLINKS_REFRESH    0x011F  /* [u8 mode=1] or ASCII bundleID icon  */
 #define CMD_AUDIO_TYPE_ACK      0x0120  /* binary [u8 dsiAudioType]: Java      */
                                         /* responseUpdateMainAudioType ACK     */
+#define CMD_ALT_MAP_VISIBLE     0x0121  /* [u8 0=hidden 1=visible] main LVDS map */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x..0x12x block).                                              */
 
