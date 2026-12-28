@@ -14,6 +14,7 @@ static ssize_t test_send(int, const void *, size_t, int);
 static int fail_alloc_at, alloc_calls;
 static int fail_send_at_byte = -1, sent_bytes, failed_send, sends_after_failure;
 static int send_calls;
+static void race_new_value(void);
 
 static void *test_malloc(size_t len) {
     if (fail_alloc_at && ++alloc_calls == fail_alloc_at) return NULL;
@@ -22,6 +23,7 @@ static void *test_malloc(size_t len) {
 
 static ssize_t test_send(int fd, const void *data, size_t len, int flags) {
     ++send_calls;
+    race_new_value();
     if (failed_send) ++sends_after_failure;
     if (fail_send_at_byte >= 0) {
         if (sent_bytes >= fail_send_at_byte) {
@@ -161,15 +163,114 @@ static void reused_descriptor(void) {
     close(pair[1]);
 }
 
+/* A SYNC_REQ snapshot is copied, then a newer value is queued. The writer must
+ * not put the newer value on the wire before the older copy. */
+static int race_pair[2];
+static pthread_t race_writer;
+static int race_armed;
+static void *race_writer_main(void *ctx) {
+    frame_t f;
+    (void)ctx;
+    pthread_mutex_lock(&g_lock);
+    assert(q_dequeue_nolock(&f));
+    pthread_mutex_unlock(&g_lock);
+    assert(send_frame(race_pair[0], g_client_gen, true, &f) == 0);
+    frame_dispose(&f);
+    return NULL;
+}
+static void race_new_value(void) {
+    if (!race_armed) return;
+    race_armed = 0;
+    assert(bus_send(EVT_COVERART, BUS_FLAG_STICKY, (const uint8_t *)"new", 3) == HOOK_OK);
+    assert(pthread_create(&race_writer, NULL, race_writer_main, NULL) == 0);
+    usleep(50 * 1000); /* without the frame lock the writer wins here */
+}
+
+static void clear_cache(uint16_t type) {
+    drain_queue();
+    frame_dispose(&g_types[type].last);
+    g_types[type].has_last = false;
+    g_types[type].replayed = false;
+}
+
+static void snapshot_never_overtaken(void) {
+    clear_cache(EVT_COVERART);
+    assert(bus_send(EVT_COVERART, BUS_FLAG_STICKY, (const uint8_t *)"old", 3) == HOOK_OK);
+    drain_queue();
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, race_pair) == 0);
+    g_client_fd = race_pair[0];
+    ++g_client_gen;
+    reset_send_fault();
+    race_armed = 1; /* fires from the first send(), after the snapshot copy */
+    assert(send_sync_snapshot(race_pair[0], g_client_gen, true) == 0);
+    assert(pthread_join(race_writer, NULL) == 0);
+    assert_wire_frame(race_pair[1], EVT_SYNC_BEGIN, NULL, 0);
+    assert_wire_frame(race_pair[1], EVT_COVERART, "old", 3);
+    assert_wire_frame(race_pair[1], EVT_SYNC_END, NULL, 0);
+    assert_wire_frame(race_pair[1], EVT_COVERART, "new", 3);
+    release_connection(race_pair[0], g_client_gen);
+    close(race_pair[1]);
+}
+
+/* Frames queued while Java was away: older whole states must not follow the
+ * snapshot, but every part of a multi-part publication must. */
+static void queued_before_snapshot(void) {
+    int pair[2];
+    frame_t f;
+    clear_cache(EVT_COVERART);
+    bus_set_sticky(EVT_APPLINKS_CATALOG, true);
+    assert(bus_send(EVT_COVERART, BUS_FLAG_STICKY, (const uint8_t *)"v1", 2) == HOOK_OK);
+    assert(bus_send(EVT_COVERART, BUS_FLAG_STICKY, (const uint8_t *)"v2", 2) == HOOK_OK);
+    assert(bus_send(EVT_APPLINKS_CATALOG, 0, (const uint8_t *)"p0", 2) == HOOK_OK);
+    assert(bus_send(EVT_APPLINKS_CATALOG, 0, (const uint8_t *)"p1", 2) == HOOK_OK);
+    assert(bus_send(EVT_APPLINKS_CATALOG, BUS_FLAG_STICKY, (const uint8_t *)"p2", 2) == HOOK_OK);
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    reset_send_fault();
+    assert(send_sync_snapshot(pair[0], 0, false) == 0);
+    g_client_fd = pair[0];
+    ++g_client_gen;
+    while (q_dequeue_nolock(&f)) {
+        assert(send_frame(pair[0], g_client_gen, true, &f) == 0);
+        frame_dispose(&f);
+    }
+    assert_wire_frame(pair[1], EVT_SYNC_BEGIN, NULL, 0);
+    assert_wire_frame(pair[1], EVT_COVERART, "v2", 2);
+    assert_wire_frame(pair[1], EVT_APPLINKS_CATALOG, "p2", 2);
+    assert_wire_frame(pair[1], EVT_SYNC_END, NULL, 0);
+    assert_wire_frame(pair[1], EVT_COVERART, "v2", 2); /* v1 is gone */
+    assert_wire_frame(pair[1], EVT_APPLINKS_CATALOG, "p0", 2);
+    assert_wire_frame(pair[1], EVT_APPLINKS_CATALOG, "p1", 2);
+    assert_wire_frame(pair[1], EVT_APPLINKS_CATALOG, "p2", 2);
+    release_connection(pair[0], g_client_gen);
+    close(pair[1]);
+    clear_cache(EVT_COVERART);
+    clear_cache(EVT_APPLINKS_CATALOG);
+    bus_set_sticky(EVT_APPLINKS_CATALOG, false);
+}
+
+/* No Java server: the timer and the reconnect backoff must not hold up exit. */
+static void shutdown_is_prompt(void) {
+    uint64_t t0;
+    assert(bus_init() == HOOK_OK);
+    usleep(100 * 1000);
+    t0 = alt_timing_now_us();
+    bus_shutdown();
+    assert(alt_timing_now_us() - t0 < 500u * 1000u);
+    assert(!g_connector_created && !g_writer_created && !g_timer_created);
+}
+
 int main(void) {
     alarm(15); /* fail a stuck reconnect test instead of hanging the suite */
     signal(SIGPIPE, SIG_IGN);
     cache_allocation_failure();
     snapshot_failure();
     reused_descriptor();
+    snapshot_never_overtaken();
+    queued_before_snapshot();
+    shutdown_is_prompt();
     frame_dispose(&g_types[EVT_COVERART].last);
     g_types[EVT_COVERART].has_last = false;
     alarm(0);
-    puts("bus_transport_test: cache OOM, short writes, failed replay, recv wakeup and reused fd PASS");
+    puts("bus_transport_test: cache OOM, short writes, failed replay, recv wakeup, reused fd, snapshot order and prompt shutdown PASS");
     return 0;
 }
