@@ -45,7 +45,7 @@ pub fn bind_receiver_identity(reply: &[u8], id: &str) -> Result<Vec<u8>, String>
     Ok(start.encode())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub name: String,
     pub manufacturer: String,
