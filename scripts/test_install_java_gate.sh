@@ -1,7 +1,8 @@
 #!/bin/sh
 # Firmware gates of the M.I.B. installer:
 #  - java_jar(): E2P region US/ER/JP -> carplay_hook.jar, CN -> carplay_hook_cn.jar, else none;
-#  - train_verified(): only the trains this release was verified on;
+#  - train_verified(): only the trains this release was verified on; the whole installer
+#    refuses any other train on every run and leaves the unit untouched;
 #  - read_train()/train_field(): the E2P train (modifyE2P r 3A0 19, bytes spaced or not)
 #    decodes to text and splits into platform/region/brand/version;
 #  - read_amp(): the amplifier coding byte (modifyE2P r FC 1) -> external / internal / unknown;
@@ -34,6 +35,25 @@ for sh in $shells; do
         [ "$got" = "$want" ] || fail "$sh" "train_verified '$train' -> '$got', want '$want'"
     done
 
+
+    # The real installer, up to the firmware gate, on a unit tree under $T/u: P4246 (issue #50),
+    # P4212 (issue #64) and an unknown region are refused three times in a row, nothing written.
+    rm -rf "$T/u" "$T/mod"
+    mkdir -p "$T/u/mnt/app/eso/hmi/lsd/jars" "$T/u/mnt/system" "$T/u/tmp" "$T/mod/carplay/root"
+    echo stock > "$T/u/mnt/app/eso/hmi/lsd/jars/stock.jar"
+    echo payload > "$T/mod/carplay/root/file"; echo ./file > "$T/mod/carplay/manifest.txt"
+    cp "$ROOT/wireless/integration/installer_wifi.sh" "$ROOT/deploy/binpatch/stock_guard.sh" "$T/mod/carplay/"
+    sed -e "s#/mnt/#$T/u/mnt/#g" -e "s#/tmp/#$T/u/tmp/#g" "$SRC" > "$T/mod/custom.sh"
+    cp -R "$T/u" "$T/u.before"
+    for train in MHI2Q_US_AUG22_P4246 MHI2Q_ER_AUG22_P4212 MHI2Q_KR_AUG22_P5000; do
+        printf '0x3a0 %s\n' "$(printf '%s' "$train" | od -An -tx1 | tr -d '\n')" > "$T/refused"
+        for attempt in 1 2 3; do
+            rc=0; E2P_READ="cat $T/refused" "$sh" "$T/mod/custom.sh" install > "$T/log" 2>&1 || rc=$?
+            [ "$rc" = 1 ] && grep -q "FAILED: FIRMWARE $train" "$T/log" || fail "$sh" "$train run $attempt not refused (rc=$rc)"
+            diff -r "$T/u.before" "$T/u" > /dev/null || fail "$sh" "$train run $attempt changed the unit"
+        done
+    done
+    rm -rf "$T/u.before"
 
     # modifyE2P output: address, then the bytes, spaced (1-2 lines) or run together
     printf '0x000003a0 4d 48 49 32 51 5f 43 4e 5f 41 55 47 32\n0x000003ad 32 5f 4b 31 30 30 34\n' > "$T/cn"

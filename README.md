@@ -285,7 +285,7 @@ Check your equipment and full software version under **Version information**. Th
 | **JP** — Japan | `MHI2Q_JP_AUG22_P1017` |
 | **CN** — China | `MHI2Q_CN_AUG22_K1004`, `MHI2Q_CN_AUG22_P1002`, `MHI2Q_CN_AUG22_P1301`, `MHI2Q_CN_AUG22_P1404` |
 
-On an unlisted Audi MHI2Q train, the first run stops with a warning. A second run before rebooting proceeds at your own risk. Binary patches still verify their targets and skip mismatched components. The installer always requires a readable Audi MHI2Q firmware ID.
+On any other train the installer refuses to run and changes nothing, however often it is started. Update the MMI to a listed train first. Binary patches still verify their targets and skip mismatched components. The installer always requires a readable Audi MHI2Q firmware ID.
 
 ### 2. Optional preparation (before installing CarPlay)
 

@@ -2,8 +2,8 @@
 # The whole M.I.B. installer (the staged mod/custom.sh) on a fake unit built from the real
 # MU1316 P5087 system files, with /mnt and /tmp redirected into a temp dir and the
 # E2P train fed through E2P_READ.  Checks: the firmware gate (only Audi MHI2Q proceeds,
-# nothing is touched otherwise, also when E2P cannot be read; an unverified train is refused once,
-# untouched, and installed on the second run), exactly one Java variant
+# nothing is touched otherwise, also when E2P cannot be read; an unverified train is refused on
+# every run), exactly one Java variant
 # stays per E2P region (the other is removed), and the 6-channel audio path stays on only
 # when the amplifier coding (E2P 0xFC, fed through E2P_AMP_READ) says external.  Needs the staged install tree
 # (scripts/prepare_install.sh) and the unpacked firmware; skips without them.
@@ -199,22 +199,15 @@ for mod in mnt/app/root/mibsi/version mnt/app/eso/lib/libmhi2qcarplaycluster.so 
     grep -q 'another CarPlay mod is installed (.*) - installing anyway' "$T/log" && grep -q DONE "$T/log" || fail "$mod" "second run did not install"
 done
 
-# an unverified train (an older US one, or KR): the first run only warns, the second installs
+# an unverified train (an older US one, or KR): every run is refused and changes nothing
 for f in old kr; do
     unit; cp -R "$U" "$T/before"
-    run "cat $T/$f" && fail $f "installer did not stop on an unverified train"
-    grep -q 'IS NOT VERIFIED WITH THIS PATCH' "$T/log" && grep -q 'RUN THE INSTALL AGAIN' "$T/log" || fail $f "no warning"
-    rm "$U/tmp/carplay_unverified_fw_ok" || fail $f "no marker"
-    diff -r "$T/before" "$U" > /dev/null || fail $f "the unit was changed"
-    rm -rf "$T/before"; : > "$U/tmp/carplay_unverified_fw_ok"
-    run "cat $T/$f" || fail $f "second run failed"
-    grep -q 'not verified - installing anyway' "$T/log" && grep -q DONE "$T/log" || fail $f "second run did not install"
-    check_decoder "$US_AIRPLAY" 0x8c694 0x8c6f4 4 || fail "$f" "matching decoder skipped on an unverified train"
-    case $f in
-    old) has carplay_hook.jar && [ ! -e "$U/$JARS/carplay_hook_cn.jar" ] || fail old "US: want carplay_hook.jar" ;;
-    kr)  [ ! -e "$U/$JARS/carplay_hook.jar" ] && [ ! -e "$U/$JARS/carplay_hook_cn.jar" ] || fail kr "a jar stayed on an unverified region"
-         grep -q 'no Java patch is installed' "$T/log" || fail kr "no Java warning" ;;
-    esac
+    for attempt in 1 2 3; do
+        run "cat $T/$f" && fail $f "run $attempt installed on an unverified train"
+        grep -q 'IS NOT VERIFIED WITH THIS PATCH' "$T/log" || fail $f "run $attempt: no refusal message"
+        diff -r "$T/before" "$U" > /dev/null || fail $f "run $attempt changed the unit"
+    done
+    rm -rf "$T/before"
 done
 
 for brand in vw po none; do
