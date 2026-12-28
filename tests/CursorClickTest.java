@@ -442,16 +442,9 @@ public class CursorClickTest {
                 if (contacts.size() != beforeVisDt + 2)
                     throw new AssertionError("double-tap release timer did not complete click: " + contacts.size());
 
-                /* #230 Part 1: Touchpad Type (Auto via KbdService, Round, Rectangular) + scaled wake threshold. */
-                if (CarPlaySettingsUi.getTouchpadType() != CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO)
-                    throw new AssertionError("Touchpad Type must default to Auto");
+                /* #230 Part 1: Automatic Touchpad geometry via KbdService (TOUCHWHEEL=5 Round vs ALLINTOUCH=6 Rectangular) + scaled wake threshold. */
                 if (gestures.isRectangularPad())
-                    throw new AssertionError("Auto with KBDTYPE_AU_TOUCHWHEEL must resolve to Round");
-                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_RECTANGULAR);
-                if (!gestures.isRectangularPad())
-                    throw new AssertionError("explicit Rectangular setting did not apply live");
-                /* On Rectangular AIT, 20 raw X units = ~49 normalized units >= 42 -> wakes cursor;
-                 * on Round, 20 raw X units < 42 -> stays hidden! */
+                    throw new AssertionError("KBDTYPE_AU_TOUCHWHEEL must resolve to Round");
                 fStockGuard.setLong(pad, 0L);
                 fVis.setBoolean(pad, false);
                 fWakePending.setBoolean(pad, false);
@@ -461,37 +454,35 @@ public class CursorClickTest {
                 clock[0] = 28030L;
                 CursorPad.touchPadPositionMoved(model, 400, 400, 420, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 28030L, 420, 400, 1));
-                if (!fVis.getBoolean(pad))
-                    throw new AssertionError("20 raw units on Rectangular AIT must wake cursor");
+                if (fVis.getBoolean(pad))
+                    throw new AssertionError("20 raw units on Round pad must NOT wake cursor");
                 clock[0] = 28050L;
                 CursorPad.touchPadReleased(model, 420, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 28050L, 420, 400, 0));
 
-                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_ROUND);
-                if (gestures.isRectangularPad())
-                    throw new AssertionError("explicit Round setting did not apply live");
-                fVis.setBoolean(pad, false);
-                fWakePending.setBoolean(pad, false);
+                /* KBDTYPE_AU_ALLINTOUCH (6) auto-detects Rectangular on fresh CursorPad;
+                 * 20 raw X units = ~49 normalized units >= 42 -> wakes cursor! */
+                kbdType[0] = KbdService.KBDTYPE_AU_ALLINTOUCH;
+                CursorPad aitPad = ctor.newInstance(fw, config, dsi);
+                com.luka.carplay.input.PadGestures aitGest =
+                    (com.luka.carplay.input.PadGestures) fGest.get(aitPad);
+                if (!aitGest.isRectangularPad())
+                    throw new AssertionError("KBDTYPE_AU_ALLINTOUCH must auto-detect Rectangular");
+                fCur.set(null, aitPad);
+                fStockGuard.setLong(aitPad, 0L);
+                fVis.setBoolean(aitPad, false);
+                fWakePending.setBoolean(aitPad, false);
                 clock[0] = 29000L;
                 CursorPad.touchPadPressed(model, 400, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 29000L, 400, 400, 1));
                 clock[0] = 29030L;
                 CursorPad.touchPadPositionMoved(model, 400, 400, 420, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 29030L, 420, 400, 1));
-                if (fVis.getBoolean(pad))
-                    throw new AssertionError("20 raw units on Round pad must NOT wake cursor");
+                if (!fVis.getBoolean(aitPad))
+                    throw new AssertionError("20 raw units on Rectangular AIT must wake cursor");
                 clock[0] = 29050L;
                 CursorPad.touchPadReleased(model, 420, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 29050L, 420, 400, 0));
-
-                /* Auto with KBDTYPE_AU_ALLINTOUCH (6) auto-detects Rectangular on fresh CursorPad! */
-                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO);
-                kbdType[0] = KbdService.KBDTYPE_AU_ALLINTOUCH;
-                CursorPad aitPad = ctor.newInstance(fw, config, dsi);
-                com.luka.carplay.input.PadGestures aitGest =
-                    (com.luka.carplay.input.PadGestures) fGest.get(aitPad);
-                if (!aitGest.isRectangularPad())
-                    throw new AssertionError("Auto with KBDTYPE_AU_ALLINTOUCH must auto-detect Rectangular");
                 kbdType[0] = KbdService.KBDTYPE_AU_TOUCHWHEEL;
 
                 /* #230 Part 2: CursorPad.backKey() keeps visible cursor awake across BACK presses! */
@@ -721,25 +712,24 @@ public class CursorClickTest {
                 int snap0 = CursorPad.snapshotKeyboardType(seqFw);
                 if (!CursorPad.start(seqFw, seqEvo, dsi, snap0) || kbdReadCount[0] != 1)
                     throw new AssertionError("0->15 start read KbdService more than once: reads=" + kbdReadCount[0]);
-                CursorPad.padTypeChanged();
+                CursorPad.backKey(dsi, true);
                 if (CursorPad.isActive())
                     throw new AssertionError("0->15 transition cached AB3 as supported instead of disabling");
 
                 /* Late KBDTYPE_UNKONWN (0) resolving to ALLINTOUCH (6) activates Rectangular cleanly! */
-                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO);
                 kbdReadCount[0] = 0;
                 kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
                 if (!CursorPad.start(scriptedFw, evoCfg, dsi) || !CursorPad.isActive() || kbdReadCount[0] != 1)
                     throw new AssertionError("pending KBDTYPE_UNKONWN start failed or read >1 times");
                 kbdScript[0] = KbdService.KBDTYPE_AU_ALLINTOUCH;
-                CursorPad.padTypeChanged();
+                CursorPad.backKey(dsi, true);
                 CursorPad lateAit = (CursorPad) fCur.get(null);
                 com.luka.carplay.input.PadGestures lateAitGest =
                     (com.luka.carplay.input.PadGestures) fGest.get(lateAit);
                 if (!lateAitGest.isRectangularPad())
                     throw new AssertionError("late KbdService resolution to ALLINTOUCH did not activate Rectangular");
 
-                /* Late AB3 (15) during held DDS_SELECT via padTypeChanged, TOUCH_PAD_MOVED_REL, and
+                /* Late AB3 (15) during held DDS_SELECT via backKey, TOUCH_PAD_MOVED_REL, and
                  * fresh TOUCH_PAD_PRESSED: MUST emit DSI up (0/...), report isActive()==false, AND
                  * swallow the matching DDS_SELECT release (plus recover cleanly if release is lost)! */
                 CarPlaySettingsUi.selectCursorPhysicalClick(1);
@@ -763,7 +753,7 @@ public class CursorClickTest {
                         throw new AssertionError("setup held knob press failed mode=" + mode);
                     kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
                     if (mode == 0 || mode == 3) {
-                        CursorPad.padTypeChanged();
+                        CursorPad.backKey(dsi, true);
                     } else if (mode == 1) {
                         CursorPad.touchPadPositionMoved(model, 0, 0, 10, 0, 0,
                             padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_REL, clock[0] + 10L, 10, 0, 1));
@@ -873,7 +863,7 @@ public class CursorClickTest {
                 if (!CursorPad.knobKey(dsi, true))
                     throw new AssertionError("R3 restart setup press failed");
                 kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
-                CursorPad.padTypeChanged();
+                CursorPad.backKey(dsi, true);
                 CursorPad.ending(dsi);
                 CursorPad.start(scriptedFw, evoCfg, dsi); /* returns false at 15 */
                 if (!CursorPad.knobKey(dsi, false))
@@ -1017,7 +1007,6 @@ public class CursorClickTest {
                 /* #230 R6 P2 #1: Resting finger after 4560 ms idle hide (real scheduled 80 ms
                  * ticks past softTimeout + IDLE_HIDE_MS) MUST still wake & move cursor without lift! */
                 kbdScript[0] = KbdService.KBDTYPE_AU_TOUCHWHEEL;
-                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO);
                 if (!CursorPad.start(scriptedFw, evoCfg, dsi))
                     throw new AssertionError("R6 idle-resume start failed");
                 CursorPad idlePad = (CursorPad) fCur.get(null);
@@ -1122,34 +1111,37 @@ public class CursorClickTest {
                 if (!CursorPad.start(scriptedFw, custom1024, dsi))
                     throw new AssertionError("custom 1024 start at UNKNOWN failed");
                 kbdScript[0] = KbdService.KBDTYPE_AU_AB3;
-                CursorPad.padTypeChanged();
+                CursorPad.backKey(dsi, true);
                 if (CursorPad.isActive())
                     throw new AssertionError("custom 1024 config cached late AB3 as supported");
 
-                /* Low #1: Hidden Round cursor wakePending must snapshot wake scale on down so a
-                 * live Round->Rectangular toggle does not phantom-wake on a stationary repeat. */
-                fCur.set(null, pad);
-                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_ROUND);
-                fVis.setBoolean(pad, false);
-                fStockGuard.setLong(pad, 0L);
+                /* Low #1: Hidden provisional (UNKNOWN=0 -> Round) wakePending must snapshot wake scale on
+                 * down so a late KbdService resolution to ALLINTOUCH (6) does not phantom-wake on a stationary repeat. */
+                kbdScript[0] = KbdService.KBDTYPE_UNKONWN;
+                if (!CursorPad.start(scriptedFw, evoCfg, dsi))
+                    throw new AssertionError("late-wake-snapshot start failed");
+                CursorPad snapPad = (CursorPad) fCur.get(null);
+                fVis.setBoolean(snapPad, false);
+                fStockGuard.setLong(snapPad, 0L);
                 clock[0] = 44000L;
                 CursorPad.touchPadPressed(model, 400, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_PRESSED, 44000L, 400, 400, 1));
                 clock[0] = 44030L;
                 CursorPad.touchPadPositionMoved(model, 400, 400, 420, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 44030L, 420, 400, 1));
-                if (fVis.getBoolean(pad))
+                if (fVis.getBoolean(snapPad))
                     throw new AssertionError("20u Round move unexpectedly woke cursor");
-                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_RECTANGULAR);
+                kbdScript[0] = KbdService.KBDTYPE_AU_ALLINTOUCH;
                 clock[0] = 44060L;
                 CursorPad.touchPadPositionMoved(model, 400, 400, 420, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_MOVED_ABS, 44060L, 420, 400, 1));
-                if (fVis.getBoolean(pad))
-                    throw new AssertionError("stationary move after live Round->Rect switch phantom-woke hidden cursor");
+                if (fVis.getBoolean(snapPad))
+                    throw new AssertionError("stationary move after late UNKNOWN->ALLINTOUCH resolution phantom-woke hidden cursor");
                 clock[0] = 44090L;
                 CursorPad.touchPadReleased(model, 420, 400, 0,
                     padTouch(de.audi.atip.hmi.event.TouchEvent.TOUCH_PAD_RELEASED, 44090L, 420, 400, 0));
-                CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_AUTO);
+                if (!((com.luka.carplay.input.PadGestures) fGest.get(snapPad)).isRectangularPad())
+                    throw new AssertionError("deferred ALLINTOUCH Rectangular geometry did not apply on lift");
                 kbdType[0] = KbdService.KBDTYPE_AU_TOUCHWHEEL;
                 fCur.set(null, pad);
 
@@ -1177,7 +1169,6 @@ public class CursorClickTest {
             CarPlaySettingsUi.selectCursorSpeed(CarPlaySettingsUi.CURSOR_SPEED_DEFAULT);
             CarPlaySettingsUi.selectCursorPhysicalClick(CarPlaySettingsUi.CURSOR_PHYSICAL_CLICK_DEFAULT);
             CarPlaySettingsUi.selectCursorDoubleTap(CarPlaySettingsUi.CURSOR_DOUBLE_TAP_DEFAULT);
-            CarPlaySettingsUi.selectTouchpadType(CarPlaySettingsUi.TOUCHPAD_TYPE_DEFAULT);
             fReady.setBoolean(nc, origReady);
         }
 

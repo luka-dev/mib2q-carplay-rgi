@@ -164,9 +164,6 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     }
 
     private boolean resolveRectangularPad() {
-        int pref = CarPlaySettingsUi.getTouchpadType();
-        if (pref == CarPlaySettingsUi.TOUCHPAD_TYPE_RECTANGULAR) return true;
-        if (pref == CarPlaySettingsUi.TOUCHPAD_TYPE_ROUND) return false;
         return detectedKbdType == KbdService.KBDTYPE_AU_ALLINTOUCH;
     }
 
@@ -195,14 +192,6 @@ public final class CursorPad implements PadGestures.Output, Runnable {
         finishClick();
         gestures.cancel();
         hideVisual();
-    }
-
-    /** Live update from MMI CarPlay Settings ("Touchpad Type": Auto / Round / Rectangular). */
-    public static synchronized void padTypeChanged() {
-        CursorPad pad = current;
-        if (pad == null || pad.failed) return;
-        if (!pad.refreshKeyboardTypeIfUnknown()) return;
-        pad.gestures.setRectangularPad(pad.resolveRectangularPad());
     }
 
     /** Live update from MMI CarPlay Settings ("Cursor Speed"). */
