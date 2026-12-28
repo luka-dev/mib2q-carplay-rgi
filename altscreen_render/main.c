@@ -456,6 +456,9 @@ static int decode_queue_frame_ex(uint32_t generation, const uint8_t *data, uint3
     if (generation != g_decode_generation || g_decode_failed)
         result = -1;
     else {
+        /* Sample before an IDR can discard a backlog. Only a genuinely idle
+         * worker gets a new watchdog interval on the first successful push. */
+        int wasIdle = !g_decode_head && !g_decode_worker_busy;
         /* Startup keeps its large buffer budget.  After a healthy, drained
          * stream an accumulating compressed queue is a LATENCY condition, not a
          * decoder fault: the picture stays on screen, the 100 ms tick reports
@@ -473,6 +476,8 @@ static int decode_queue_frame_ex(uint32_t generation, const uint8_t *data, uint3
             dropped = decode_queue_drop_frames_locked();
         result = decode_queue_push_ex_locked(DECODE_FRAME, generation, data, len, meta,
                                              owned, owned_cap);
+        if (result == 0 && wasIdle)
+            g_decode_last_progress_ms = g_decode_tail->received_ms;
         if (result == 0 && len)
             g_decode_latest_input_ms = decode_origin_ms(g_decode_tail, nowMs);
         if (backlogged && !g_decode_backlog_reported) {
@@ -483,7 +488,7 @@ static int decode_queue_frame_ex(uint32_t generation, const uint8_t *data, uint3
     }
     nowMs = decode_now_ms();
     if (result == 0 && g_decode_items > 2 && nowMs != 0 &&
-        g_decode_last_progress_ms != 0 &&
+        g_decode_last_progress_ms != 0 && nowMs >= g_decode_last_progress_ms &&
         nowMs - g_decode_last_progress_ms > 20000ULL)
         workerStuck = 1;
     pthread_mutex_unlock(&g_decode_lock);
@@ -516,7 +521,10 @@ static void decode_queue_end(uint32_t generation) {
     pthread_mutex_lock(&g_decode_lock);
     if (generation == g_decode_generation) {
         g_decode_client_fd = -1;
-        decode_queue_push_locked(DECODE_END, generation, NULL, 0);
+        /* A reconnect can start while the worker is still ending this session. */
+        int wasIdle = !g_decode_head && !g_decode_worker_busy;
+        if (decode_queue_push_locked(DECODE_END, generation, NULL, 0) == 0 && wasIdle)
+            g_decode_last_progress_ms = g_decode_tail->received_ms;
     }
     pthread_mutex_unlock(&g_decode_lock);
 }
