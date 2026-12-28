@@ -18,6 +18,7 @@ struct si_policy_phone {
 
 struct si_policy {
     int wireless_enabled; /* Default 1: allow Wireless CarPlay activation */
+    int wireless_aa_enabled; /* Default 0: allow Wireless Android Auto activation */
     int usb_enabled;      /* Default 1: allow Wired USB CarPlay (& USB preemption of Wireless) */
     int auto_connect;     /* Default 1: allow background auto-activation */
     int bt_guard;         /* Default 1: suppress non-CarPlay BT profiles for known CarPlay phones */

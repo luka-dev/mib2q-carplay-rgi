@@ -105,3 +105,17 @@ external mDNS. RCC grants and the reconstructed coding input are explicitly
 simulated; C bootstrap and hardware backends are fixture inputs. No phone media
 or HMI/AltScreen success is claimed. TCG child startup budget is 30 seconds;
 production remains 10. See the linked implementation record for exact boundaries.
+
+## Wireless Android Auto
+
+A phone can also run Android Auto (native app 1, `gal`) over Wi-Fi. It is off unless the daemon sends `SI_POL_WIRELESS_AA` with `SI_SET_POLICY`, which this repository's daemon does not do yet.
+
+| Step | What happens |
+| --- | --- |
+| `SI_UPSERT_PHONE` with `SI_FLAG_APP_GAL` and a key that starts with `aa:` | SI lists a WLAN phone whose method is GAL. A flag and a key that disagree are refused |
+| `SI_ACTIVATE` | SI connects app 1. CarPlay and Android Auto phones share one owner, and a cable still takes over |
+| SI starts `children.gal` | When it is `aa_startup.sh`, for a phone SI admitted, `AA_WIRELESS_MODE=1` is added to its environment |
+
+Every other start of `gal`, a cable session first of all, goes through unchanged and is never refused. An older adapter answers `SI_BAD_REQUEST` to the new flag, so it never starts CarPlay for an Android phone.
+
+`sh scripts/test_si_control.sh` runs the request ledger, the policy and the child environment on the host, without a stock binary.

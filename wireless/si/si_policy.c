@@ -83,6 +83,7 @@ void si_policy_load(struct si_policy *p) {
     while (fgets(line, sizeof(line), f)) {
         trim_eol(line);
         if (strncmp(line, "wireless=", 9) == 0) p->wireless_enabled = (line[9] != '0');
+        else if (strncmp(line, "wireless_aa=", 12) == 0) p->wireless_aa_enabled = (line[12] == '1');
         else if (strncmp(line, "usb=", 4) == 0) p->usb_enabled = (line[4] != '0');
         else if (strncmp(line, "auto=", 5) == 0) p->auto_connect = (line[5] != '0');
         else if (strncmp(line, "bt_guard=", 9) == 0) p->bt_guard = (line[9] != '0');
@@ -109,8 +110,8 @@ int si_policy_save(const struct si_policy *p) {
     if (fd < 0) return 0;
     char buf[2048];
     int len = snprintf(buf, sizeof(buf),
-                       "version=1\nwireless=%d\nusb=%d\nauto=%d\nbt_guard=%d\n",
-                       p->wireless_enabled ? 1 : 0,
+                       "version=1\nwireless=%d\nwireless_aa=%d\nusb=%d\nauto=%d\nbt_guard=%d\n",
+                       p->wireless_enabled ? 1 : 0, p->wireless_aa_enabled ? 1 : 0,
                        p->usb_enabled ? 1 : 0,
                        p->auto_connect ? 1 : 0,
                        p->bt_guard ? 1 : 0);
@@ -143,11 +144,14 @@ int si_policy_save(const struct si_policy *p) {
 
 void si_policy_set_flags(struct si_policy *p, uint8_t pol_flags) {
     int w = (pol_flags & SI_POL_WIRELESS) != 0;
+    int waa = (pol_flags & SI_POL_WIRELESS_AA) != 0;
     int u = (pol_flags & SI_POL_USB) != 0;
     int a = (pol_flags & SI_POL_AUTO) != 0;
     p->hfp_call_active = (pol_flags & SI_POL_HFP_ACTIVE) != 0;
-    if (p->wireless_enabled != w || p->usb_enabled != u || p->auto_connect != a) {
+    if (p->wireless_enabled != w || p->wireless_aa_enabled != waa || p->usb_enabled != u ||
+        p->auto_connect != a) {
         p->wireless_enabled = w;
+        p->wireless_aa_enabled = waa;
         p->usb_enabled = u;
         p->auto_connect = a;
         (void)si_policy_save(p);
