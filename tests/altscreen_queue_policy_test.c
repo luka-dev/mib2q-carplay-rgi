@@ -17,7 +17,8 @@ int av_sink_frame_ex(const uint8_t *b, uint32_t n, uint64_t t, const alt_frame_m
 }
 void av_sink_session_end(void) {}
 int av_sink_loader_ready(void) { return 0; }
-int av_sink_video_ready(void) { return 1; }
+static int video_status = ALT_VIDEO_READY;
+int av_sink_video_ready(void) { return video_status; }
 const char *av_sink_omx_stage(void) { return 0; }
 void av_sink_fatal_exit(int code, const char *reason) {
     /* test seam: remember the last watchdog death instead of exiting */
@@ -74,6 +75,16 @@ static void startup_origin_transition(void) {
     g_decode_worker_busy = 0;
     g_decode_busy_origin_ms = 0;
     assert((decode_presentation_state() == ALT_PRESENT_VIDEO) && g_decode_steady);
+
+    /* A silent decoder can consume all queued input without posting. Keep
+     * VIDEO_ON, request a keyframe and recover on the same connection. */
+    g_health_owner = gen;
+    video_status = ALT_VIDEO_STALLED;
+    assert(decode_presentation_state() == ALT_PRESENT_VIDEO && !g_decode_failed);
+    assert(g_health_last == 0 && !g_decode_items);
+    video_status = ALT_VIDEO_READY;
+    assert(decode_presentation_state() == ALT_PRESENT_VIDEO && g_health_last == 1);
+    g_health_owner = 0;
 
     /* Once steady, an accumulating backlog is a latency condition: the frames
      * are still queued (no generation failure, video stays ready), the tick

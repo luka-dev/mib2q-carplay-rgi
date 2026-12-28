@@ -250,6 +250,22 @@ static void presentation_latency(void) {
     }
     assert(presents == recycled);
     assert(submissions == old_submissions); /* presentation never re-feeds OMX */
+    /* OMX returns every input but never produces a picture. No queue backlog,
+     * no error callback. A sparse map and an isolated burst are both valid. */
+    {
+        static const uint8_t delta[] = {0, 0, 0, 1, 0x41, 0x80};
+        for (unsigned i = 1; i <= 6; ++i) {
+            assert(!av_sink_frame(delta, sizeof(delta), now + i * 900));
+            assert(av_sink_video_ready() == ALT_VIDEO_READY);
+        }
+        for (unsigned i = 0; i <= 20; ++i) {
+            assert(!av_sink_frame(delta, sizeof(delta), now + 10000 + i * 100));
+            assert(av_sink_video_ready() == (i < 20 ? ALT_VIDEO_READY : ALT_VIDEO_STALLED));
+        }
+        assert(!g_ss.omxError && !g_ss.presentRecoveryPending);
+        present_and_wait(&output);
+        assert(av_sink_video_ready() == ALT_VIDEO_READY);
+    }
     _DrainCallbacksAndPresenter(&g_ss);
     g_ss.callbacksClosing = 0;
     g_ss.running = 1;

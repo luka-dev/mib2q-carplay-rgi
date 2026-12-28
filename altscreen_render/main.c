@@ -577,7 +577,7 @@ static int decode_presentation_state(void) {
      * or queued END must never make a new/unconnected stream appear ready. */
     current = !g_decode_stop && !g_decode_failed && g_decode_client_fd >= 0 &&
         g_decode_active_generation == g_decode_generation;
-    ready = current && av_sink_video_ready();
+    ready = current ? av_sink_video_ready() : ALT_VIDEO_OFF;
     if (current && !ready) loader = av_sink_loader_ready();
     {
         uint64_t now = decode_now_ms();
@@ -591,7 +591,7 @@ static int decode_presentation_state(void) {
     /* STATUS 0 while backlogged makes the hook request an IDR (its recovery
      * policy, no link change); the video stays ON and the generation stays
      * valid: see decode_queue_frame_ex. */
-    decode_health_send_locked(backlogged ? 0 : ready);
+    decode_health_send_locked(!backlogged && ready == ALT_VIDEO_READY);
     pthread_mutex_unlock(&g_decode_lock);
     (void)generation;
     return ready ? ALT_PRESENT_VIDEO : (loader ? ALT_PRESENT_LOADER : ALT_PRESENT_OFF);

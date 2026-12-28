@@ -129,6 +129,8 @@ typedef struct {
     unsigned long            outputPosted;
     unsigned long            outputPostFailed;
     uint64_t                 newestInputMs; /* protected by lock; QNX is 32-bit */
+    uint64_t                 unpostedSinceMs;
+    int                      outputStalled;
     int                      presentationHealthy;
     int                      loaderReady; /* posted for this session; guarded by lock */
     int                      presentConsecutiveFails;
@@ -295,6 +297,8 @@ static int _PresentGpu(ScreenSink *me, OMX_BUFFERHEADERTYPE *b) {
                 }
             }
             me->presentationHealthy = 1;
+            me->unpostedSinceMs = 0;
+            me->outputStalled = 0;
             me->presentConsecutiveFails = 0;
             me->presentRecoveryPending = 0;
             me->presentRecoveryAttempts = 0;
@@ -1299,6 +1303,8 @@ static void _Teardown(ScreenSink *me, int destroyPresent) {
     me->bitstreamStallInFlight = 0;
     me->bitstreamStallSinceMs = 0;
     me->newestInputMs = 0;
+    me->unpostedSinceMs = 0;
+    me->outputStalled = 0;
     memset(me->trace, 0, sizeof(me->trace));
     me->trace_next = 0;
     me->trace_last_stamp = 0;
@@ -1499,7 +1505,23 @@ static int _FeedInput(ScreenSink *me, const uint8_t *data, uint32_t len, OMX_U32
     err = OMX_EmptyThisBuffer(me->decoder, b);
     if (err == OMX_ErrorNone) {
         pthread_mutex_lock(&me->lock);
-        if (received_ms > me->newestInputMs) me->newestInputMs = received_ms;
+        /* An OMX component can return every input without producing output.
+         * Count only a sustained run of accepted pictures after the last post.
+         * Socket receipt time excludes time spent draining a single burst.
+         * No wall-clock expiry: the last frame of a static scene stays valid. */
+        if (received_ms > me->newestInputMs) {
+            if (me->presentationHealthy && !me->outputStalled) {
+                if (!me->unpostedSinceMs || received_ms - me->newestInputMs > 250)
+                    me->unpostedSinceMs = received_ms;
+                if (received_ms - me->unpostedSinceMs >= 2000) {
+                    me->outputStalled = 1;
+                    fprintf(stderr, "altscreen_render[qnx]: pictures accepted for 2s without a post"
+                            " submitted=%lu filled=%lu posted=%lu\n",
+                            me->inputSubmitted + 1, me->outputFilled, me->outputPosted);
+                }
+            }
+            me->newestInputMs = received_ms;
+        }
         me->inputSubmitted++;
         if (me->bitstreamStallArmed && !(flags & OMX_BUFFERFLAG_CODECCONFIG)) {
             unsigned long long nowMs = _NowMs();
@@ -1776,6 +1798,7 @@ int av_sink_video_ready(void) {
      * published before teardown resets fields outside the callback lock. */
     ready = !g_ss.callbacksClosing && g_ss.started &&
         !g_ss.omxError && g_ss.presentationHealthy;
+    if (ready && g_ss.outputStalled) ready = ALT_VIDEO_STALLED;
     pthread_mutex_unlock(&g_ss.lock);
     return ready;
 }

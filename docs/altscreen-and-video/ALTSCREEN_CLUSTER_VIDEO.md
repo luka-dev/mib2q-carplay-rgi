@@ -111,9 +111,17 @@ a receiver-local counter on each failed IDR. **[code]**
 | Idle failure | Forwarder checks EOF/control every 100 ms while idle. QNX/Linux wait on a monotonic condition; macOS uses relative wait. Frame silence remains valid |
 | New-peer success | HELLO capability 3 must complete within its deadline; the hook ACK enables STATUS. Unnegotiated STATUS ends the link. At least 1 s of sustained actual-present readiness clears the episode |
 | Legacy-peer success | Successful transport send clears recovery when no status channel was negotiated |
+| Silent decoder | After video is visible, two seconds of accepted pictures with no successful post and no gap over 250 ms report STATUS 0. The current picture stays visible. A successful post clears the stall. |
 | Startup/UI | Stream-start and first UI request have bootstrap exceptions; later healthy UI requests are limited to one per 500 ms |
 
-These follow-up changes passed offline tests and QNX builds on 2026-10-06.
+For #250 the host fixture returns OMX input buffers while withholding output.
+It checks sparse input, continuous input and recovery on the next post. A
+separate queue fixture checks STATUS without toggling VIDEO_ON. The thresholds
+are conservative hypotheses for moving maps. Confirm the new diagnostic
+against a timed freeze on hardware before attributing the P1301 report to
+this path. Sender silence and wireless disconnects are separate cases.
+
+The original recovery changes passed offline tests and QNX builds on 2026-10-06.
 Earlier WAIT_IDR behavior was verified on the car; the new coordinator and status
 channel have no vehicle measurement yet. A reconnect still depends on the phone
 providing an IDR. See [protocol/readiness sequence](VIDEO_PIPELINE.md#negotiation-and-presentation-readiness),
