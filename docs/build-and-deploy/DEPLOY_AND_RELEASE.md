@@ -2,13 +2,14 @@
 
 ## 📦 Build and package
 
-Run `scripts/prepare_install.sh` from the repository root to build the unified release archives (USB + Wireless CarPlay, cluster renderers, APAC audio, UpMix and MMI controls). Pass `--no-build` to re-verify and repack existing build outputs without recompiling. Each run stages `build/release/{install,uninstall,logging}/mod/` and writes three flat ZIP archives with `mod/` directly at the ZIP root. [Packaging script](../../scripts/prepare_install.sh)
+Run `scripts/prepare_install.sh` from the repository root to build the unified release archives (USB + Wireless CarPlay, cluster renderers, APAC audio, UpMix and MMI controls). Pass `--no-build` to re-verify and repack existing build outputs without recompiling. Each run stages `build/release/{install,uninstall,logging}/mod/` and writes three flat ZIP archives with `mod/` directly at the ZIP root, plus the rescue card. Publish all four with every release. [Packaging script](../../scripts/prepare_install.sh)
 
 | Archive | Staged folder | Operation |
 | --- | --- | --- |
 | `build/install_<stamp>.zip` | `build/release/install/mod/` | Install or update CarPlay |
 | `build/uninstall_<stamp>.zip` | `build/release/uninstall/mod/` | Restore stock backups and remove project files |
 | `build/logging_<stamp>.zip` | `build/release/logging/mod/` | Collect logs and enable verbose logging |
+| `build/rescue_<stamp>.zip` | [`rescue_MoreIncredibleBash/`](../../rescue_MoreIncredibleBash/README.md) | Take the CarPlay jar off a unit stuck on the boot logo |
 
 ### The artifact map
 

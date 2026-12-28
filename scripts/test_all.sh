@@ -197,6 +197,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
         installer)
             run_step "test_usb_replug_bundle" bash scripts/test_usb_replug_bundle.sh
             run_step "test_usb_replug_recovery" bash scripts/test_usb_replug_recovery.sh
+            run_step "test_rescue_package" bash scripts/test_rescue_package.sh
             if [ -f "$ROOT/build/release/install/mod/custom.sh" ] || [ "${CARPLAY_REQUIRE_FIRMWARE_TESTS:-0}" = 1 ]; then
                 run_step "test_install_wireless_full" bash scripts/test_install_wireless_full.sh
             else
