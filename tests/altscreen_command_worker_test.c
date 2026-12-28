@@ -924,6 +924,22 @@ int main(void) {
         assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_ON));
         expect_show_ui_total(shown, NULL);
         assert(!g_alt_resume_gen);
+        /* A zone switch can evict a queued resume even when both modes have
+         * the same RGI URL. The URL accepted before stopUI is no longer live. */
+        for (int rejected = 0; rejected <= 1; ++rejected) {
+            uint8_t zone[3] = {rejected ? ALT_ZONE_FULLSCREEN : ALT_ZONE_SPORTSCREEN, 0, 0};
+            map_visible_on_cmd(0, 0, &off, 1, NULL);
+            expect_show_ui_total(shown, NULL);
+            assert(g_alt_stop_acked);
+            block_worker();
+            map_visible_on_cmd(0, 0, &on, 1, NULL);
+            fail_view = rejected;
+            zone_on_cmd(0, 0, zone, sizeof(zone), NULL);
+            unblock_worker();
+            assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_ON));
+            expect_show_ui_total(shown, NULL);
+            assert(!g_alt_resume_gen);
+        }
         alt_rgi_active_set(0);
         unsetenv("ALTSCREEN_PAUSE_HIDDEN");
     }

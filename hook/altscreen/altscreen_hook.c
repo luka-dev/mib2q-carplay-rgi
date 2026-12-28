@@ -188,6 +188,8 @@ static uint64_t g_alt_ui_retry_seq;
 static uint64_t g_alt_ui_intent_seq = 1;
 static void alt_command_ui_advance_watermark(uint64_t new_seq);
 static void alt_ui_flush_deferred_retry(void);
+static int alt_resume_needed(uint32_t gen);
+static void alt_resume_failed(uint32_t gen);
 
 static uint64_t alt_ui_intent_bump(void)
 {
@@ -2813,18 +2815,32 @@ static void zone_send_ack(int mode, int status)
 
 static void zone_post_ack_show_ui(uint32_t gen, int mode, int status)
 {
-    int have_ui;
+    int have_ui, pending, resume;
     const char *last_url = NULL;
-    if (status != 0 || !alt_user_enable_get() || mode != alt_zone_mode_get())
+    if (!alt_user_enable_get() || mode != alt_zone_mode_get() || status == ALT_CMD_SUPERSEDED)
         return;
 
+    resume = alt_resume_needed(gen);
+    if (status && !resume) return;
     pthread_mutex_lock(&g_alt_ui_lock);
     have_ui = (g_alt_ui_started_gen == gen);
+    pending = g_alt_ui_pending_gen == gen && g_alt_ui_pending_seq == g_alt_ui_intent_seq;
     if (g_alt_ui_pending_gen == gen && g_alt_ui_pending_url)
         last_url = g_alt_ui_pending_url;
     else if (g_alt_ui_accepted_gen == gen && g_alt_ui_accepted_url)
         last_url = g_alt_ui_accepted_url;
     pthread_mutex_unlock(&g_alt_ui_lock);
+    /* A zone change supersedes a queued resume before the worker can send
+     * it. Even if the map-only URL is identical across zones, its pre-stop
+     * acceptance cannot restore the scene. A failed resize must not strand
+     * the user on a stopped map either. */
+    if (resume) {
+        if (!pending) {
+            int rc = alt_show_ui_for_mode(gen, mode, "map-visible");
+            if (rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
+        }
+        return;
+    }
     if (!have_ui)
         return;
 
@@ -3016,7 +3032,10 @@ static void zone_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, ui
     alt_zone_mode_set(mode);
     gen = alt_generation_for_session(NULL);
     rc = zone_send_mode(gen, mode, dur, (void *)zone_cmd_done);
-    if (rc != 0 && (!gen || alt_generation_is_current(gen))) zone_send_ack(mode, rc); /* no async completion on sync failure */
+    if (rc != 0 && (!gen || alt_generation_is_current(gen))) {
+        zone_send_ack(mode, rc); /* no async completion on sync failure */
+        if (gen) zone_post_ack_show_ui(gen, mode, rc);
+    }
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -3038,6 +3057,15 @@ static void alt_cmd_done(int status, void *resp, void *ctx)
     const char *type = ctx ? (const char *)ctx : "?";
     LOG_INFO(LOG_MODULE, "session command '%s' ack: status=%d%s", type, status, ap_status(status));
 
+}
+
+static int alt_resume_needed(uint32_t gen)
+{
+    int resume;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    resume = gen && g_alt_resume_gen == gen && !g_alt_map_hidden;
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    return resume;
 }
 
 /* A queued stop is not proof the phone stopped. Suppress recovery traffic
