@@ -505,7 +505,10 @@ static void t_surface_run(const char *name, int failed_recreates, int with_warmu
     if (t_blind_draws) t_fail(name, "idle", "drew without a surface");
     if (t_blind_warmups) t_fail(name, "idle", "ran warmup without a surface");
     if (with_warmup && t_warmups_ok == 0) t_fail(name, "idle", "warmup never ran after recovery");
-    if (with_screenshot && t_read_pixels_calls == 0) t_fail(name, "idle", "screenshot lost during outage");
+    if (with_screenshot) {
+        if (t_read_pixels_calls == 0) t_fail(name, "idle", "screenshot lost during outage");
+        unlink("snap_000_outage_shot.ppm");
+    }
     t_surface_lost_at = -1; t_surface_lost = 0; t_surface_ready = 1;
     t_warmup_pending = 0;
 }
