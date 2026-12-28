@@ -202,6 +202,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
             else
                 skip_step "test_install_wireless_full" "run scripts/prepare_install.sh first"
             fi
+            run_step "test_rescue_power_cut" bash scripts/test_rescue_power_cut.sh
             ;;
     esac
 done
