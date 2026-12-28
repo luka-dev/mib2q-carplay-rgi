@@ -11,6 +11,7 @@
 // QNX 6.5 xtgmath float fmin/fmax templates recurse with GCC 8.5: use ::fminf/::fmaxf.
 namespace {
 constexpr float Height=22, Margin=5, Padding=6, Gap=5, Radius=5, Ring=1.25f;
+constexpr float Clearance=3;   // route to card, source pixels
 constexpr float ArrowScale=.62f, Units=CR_THEN_FONT_UNITS;
 constexpr double FadeSeconds=.25;
 constexpr int MaxGlyphRects=80, TextVertices=CR_THEN_TEXT_MAX*MaxGlyphRects*6;
@@ -150,10 +151,13 @@ float easing(float t) {return t*t*(3-2*t);}
 
 struct cr_then_chip {
     cr_then_t shown;
-    float from,target,w,h;
+    int placed;                  // corner from cr_then_chip_place; -1 hidden, -2 Java's
+    int compact;                 // placed without its text: the icon-only square
+    float from,target,w,h,cw,compact_dx;
     double changed;
-    Mesh fill,edge,icon,dim,label;
+    Mesh fill,edge,icon,dim,label,cfill,cedge;
     float fill_xy[CardVertices*2],edge_xy[CardVertices*2],icon_xy[IconVertices*2],dim_xy[CardVertices*2];
+    float cfill_xy[CardVertices*2],cedge_xy[CardVertices*2];
     float label_xy[TextVertices*2];
 };
 
@@ -165,6 +169,7 @@ float alpha(const cr_then_chip *c,double now) {
 }
 void compile(cr_then_chip *c) {
     c->fill.count=c->edge.count=c->icon.count=c->dim.count=c->label.count=0;
+    c->cfill.count=c->cedge.count=0;
     const cr_then_t &t=c->shown;
     if(t.kind==CR_THEN_ROUNDABOUT)roundabout(c->icon,c->dim,t.direction,t.left_hand);
     else if(t.kind==CR_THEN_ARRIVAL)flag(c->icon);
@@ -179,6 +184,10 @@ void compile(cr_then_chip *c) {
     float band=(CR_THEN_FONT_DIGIT_TOP+CR_THEN_FONT_DIGIT_BOTTOM)*.5f/Units;
     text(c->label,t.text,Padding+iw+Gap,Height*.5f-band);
     card(c->fill,c->edge,c->w,c->h);
+    /* Compact fallback: the same icon centred in the icon-only card. */
+    c->cw=::fmaxf(Height,Padding*2+iw);
+    c->compact_dx=(c->cw-iw)*.5f-ix;
+    card(c->cfill,c->cedge,c->cw,c->h);
 }
 }
 
@@ -189,6 +198,8 @@ cr_then_chip_t *cr_then_chip_create(void) {
     c->fill={c->fill_xy,0,CardVertices};c->edge={c->edge_xy,0,CardVertices};
     c->icon={c->icon_xy,0,IconVertices};c->dim={c->dim_xy,0,CardVertices};
     c->label={c->label_xy,0,TextVertices};
+    c->cfill={c->cfill_xy,0,CardVertices};c->cedge={c->cedge_xy,0,CardVertices};
+    c->placed=-2;
     return c;
 }
 void cr_then_chip_destroy(cr_then_chip_t *c) {std::free(c);}
@@ -223,22 +234,48 @@ void cr_then_chip_size(const cr_then_t *t,float *w,float *h) {
     if(w)*w=scratch->w;
     if(h)*h=scratch->h;
 }
+namespace {
+float corner_x(const cr_then_chip *c,cr_rect_t visible,int corner,int compact) {
+    float w=compact?c->cw:c->w;
+    return corner==CR_THEN_LEFT?visible.x+Margin:visible.x+visible.w-Margin-w;
+}
+}
+int cr_then_chip_place(cr_then_chip_t *c,cr_rect_t visible,cr_then_blocked_fn blocked,void *ctx) {
+    if(!c)return -1;
+    c->placed=-2;c->compact=0;
+    if(c->shown.state==CR_THEN_HIDDEN || visible.w<c->w+Margin*2 || visible.h<c->h+Margin*2)return -1;
+    if(!blocked)return c->shown.corner;
+    /* Full card in Java's corner, then the other; then the icon alone in each. */
+    const int order[2]={c->shown.corner,c->shown.corner==CR_THEN_LEFT?CR_THEN_RIGHT:CR_THEN_LEFT};
+    const int sizes=c->label.count?2:1;
+    for(int compact=0;compact<sizes;++compact)
+        for(int i=0;i<2;++i) {
+            float w=compact?c->cw:c->w,x=corner_x(c,visible,order[i],compact),y=visible.y+Margin;
+            const float r[4]={x-Clearance,y-Clearance,x+w+Clearance,y+c->h+Clearance};
+            if(!blocked(ctx,r)) {c->placed=order[i];c->compact=compact;return order[i]+2*compact;}
+        }
+    c->placed=-1;
+    return -1;
+}
 void cr_then_chip_draw(const cr_then_chip_t *c,cr_rect_t visible,double now) {
-    if(!c || c->shown.state==CR_THEN_HIDDEN)return;
+    if(!c || c->shown.state==CR_THEN_HIDDEN || c->placed==-1)return;
     float a=alpha(c,now);
     if(a<=0 || visible.w<c->w+Margin*2 || visible.h<c->h+Margin*2)return;
-    float x=c->shown.corner==CR_THEN_LEFT?visible.x+Margin:visible.x+visible.w-Margin-c->w;
+    const int compact=c->placed>=0 && c->compact;
+    float x=corner_x(c,visible,c->placed>=0?c->placed:c->shown.corner,compact);
     float y=visible.y+Margin;
     int close=c->shown.state==CR_THEN_CLOSE;
+    const Mesh &fill=compact?c->cfill:c->fill,&edge=compact?c->cedge:c->edge;
+    const float ix=x+(compact?c->compact_dx:0);
     render_begin_overlay(visible);
-    render_overlay_mesh(c->fill.xy,c->fill.count,x,y,.06f,.07f,.08f,.88f*a);
-    if(close)render_overlay_mesh(c->edge.xy,c->edge.count,x,y,0,.75f,.95f,a);
-    else render_overlay_mesh(c->edge.xy,c->edge.count,x,y,.45f,.45f,.45f,.90f*a);
-    render_overlay_mesh(c->dim.xy,c->dim.count,x,y,.50f,.50f,.50f,a);
-    if(close)render_overlay_mesh(c->icon.xy,c->icon.count,x,y,0,.75f,.95f,a);
-    else render_overlay_mesh(c->icon.xy,c->icon.count,x,y,.85f,.85f,.85f,a);
+    render_overlay_mesh(fill.xy,fill.count,x,y,.06f,.07f,.08f,.88f*a);
+    if(close)render_overlay_mesh(edge.xy,edge.count,x,y,0,.75f,.95f,a);
+    else render_overlay_mesh(edge.xy,edge.count,x,y,.45f,.45f,.45f,.90f*a);
+    render_overlay_mesh(c->dim.xy,c->dim.count,ix,y,.50f,.50f,.50f,a);
+    if(close)render_overlay_mesh(c->icon.xy,c->icon.count,ix,y,0,.75f,.95f,a);
+    else render_overlay_mesh(c->icon.xy,c->icon.count,ix,y,.85f,.85f,.85f,a);
     float g=close?.97f:.85f;
-    render_overlay_mesh(c->label.xy,c->label.count,x,y,g,g,g,a);
+    if(!compact)render_overlay_mesh(c->label.xy,c->label.count,x,y,g,g,g,a);
     render_end_overlay();
 }
 }

@@ -95,6 +95,34 @@ static cr_lane_guidance_t g_lane_guidance;
 static cr_lane_decoder_t g_lane_decoder;
 static cr_lane_panel_t *g_lane_panel;
 static cr_then_chip_t *g_then_chip;
+
+/* Following Turn placement: does the settled main route touch a card rect?
+ * One cached answer per corner; the projection reruns only when the scene,
+ * its build, the content framing or the card rect changes. */
+typedef struct {
+    const cr_scene_t *scene; unsigned builds; float frame[3], rect[4];
+    int blocked, valid;
+} then_hit_t;
+static then_hit_t g_then_hits[2];
+static float g_then_frame[3];
+static int g_then_corner = -2;
+static int then_route_blocked(void *ctx, const float rect[4]) {
+    const cr_scene_t *scene = (const cr_scene_t *)ctx;
+    const cr_scene_info_t *info = cr_scene_info(scene);
+    if (!info) return 0;                       /* no scene: keep Java's corner */
+    then_hit_t *h = &g_then_hits[rect[0] + rect[2] < CR_DEFAULT_WIDTH ? 0 : 1];
+    if (h->valid && h->scene == scene && h->builds == info->builds
+            && !memcmp(h->frame, g_then_frame, sizeof(h->frame))
+            && !memcmp(h->rect, rect, sizeof(h->rect)))
+        return h->blocked;
+    float m[16];
+    render_build_view_matrix(m, 328.f / 181, g_then_frame[2]);
+    h->blocked = cr_scene_route_overlaps(scene, m, g_then_frame[0], g_then_frame[1], rect);
+    h->scene = scene; h->builds = info->builds; h->valid = 1;
+    memcpy(h->frame, g_then_frame, sizeof(h->frame));
+    memcpy(h->rect, rect, sizeof(h->rect));
+    return h->blocked;
+}
 static cr_then_t g_then;
 
 static cr_scene_t *engine_scene(const maneuver_state_t *m) {
@@ -794,6 +822,12 @@ int main(int argc, char **argv) {
         cr_lane_panel_framing(g_lane_panel,g_engine.current_scene,
                              g_engine.has_next?g_engine.next_scene:NULL,content_frame);
         render_set_content_framing(content_frame[0],content_frame[1],content_frame[2]);
+        memcpy(g_then_frame,content_frame,sizeof(g_then_frame));
+        {
+            int corner=cr_then_chip_place(g_then_chip,panel_target,then_route_blocked,
+                                          (void *)g_engine.current_scene);
+            if(corner!=g_then_corner) {g_then_corner=corner;g_engine.dirty=1;}
+        }
         watch_stage(WATCH_IDLE);
         if (g_engine.dirty || render_is_animating() || maneuver_needs_redraw() || got_screenshot
             || cr_lane_panel_animating(g_lane_panel,progress_now)

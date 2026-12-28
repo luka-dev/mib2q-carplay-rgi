@@ -55,6 +55,11 @@ int cr_scene_is_native(const cr_scene_t *scene);
 /* Reproject retained importance/head vertices without rebuilding a scene. */
 int cr_scene_project_bounds(const cr_scene_t *scene,const float matrix[16],
                             float important[4],float exit_bounds[4]);
+/* 1 when any projected route triangle, shifted by (dx, dy) source pixels,
+ * touches rect {left, top, right, bottom}. Exact per triangle, unlike the
+ * bounding box above, so an L-shaped arrow leaves its empty corner usable. */
+int cr_scene_route_overlaps(const cr_scene_t *scene,const float matrix[16],
+                            float dx,float dy,const float rect[4]);
 /* Replay prepared pavement only; the native maneuver engine owns route/camera. */
 void cr_scene_paint(cr_scene_t *scene, float tx, float ty, float cos_r, float sin_r);
 

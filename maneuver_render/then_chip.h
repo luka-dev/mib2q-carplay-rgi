@@ -59,6 +59,15 @@ void cr_then_chip_clear(cr_then_chip_t *chip);
 int cr_then_chip_update(cr_then_chip_t *chip, const cr_then_t *then, double now);
 int cr_then_chip_animating(const cr_then_chip_t *chip, double now);
 void cr_then_chip_draw(const cr_then_chip_t *chip, cr_rect_t visible, double now);
+/* Keep the card off the main arrow (as #255 does for its badge). Tries the full
+ * card in Java's corner (away from the current turn), then in the other corner,
+ * then the icon-only card in each; with all four covered it is not drawn.
+ * blocked(ctx, rect) reports whether the route touches a card rect {left, top,
+ * right, bottom} already padded by the clearance; NULL keeps Java's corner.
+ * Returns -1 when hidden, else the corner (CR_THEN_LEFT/RIGHT) plus 2 when the
+ * text was dropped. */
+typedef int (*cr_then_blocked_fn)(void *ctx, const float rect[4]);
+int cr_then_chip_place(cr_then_chip_t *chip, cr_rect_t visible, cr_then_blocked_fn blocked, void *ctx);
 /* Chip size for a decoded command, in source pixels (tests and layout). */
 void cr_then_chip_size(const cr_then_t *then, float *w, float *h);
 

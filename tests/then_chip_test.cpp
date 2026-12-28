@@ -168,11 +168,65 @@ static void fades() {
     cr_then_chip_destroy(chip);
 }
 
+/* Fake route: blocks any rect whose left edge is left of the screen middle
+ * (left corner), the right corner, or rects wider than the icon-only card. */
+struct Blocker {bool left,right,wide;int calls;float last[4];};
+static int blocker(void *ctx,const float r[4]) {
+    Blocker *b=static_cast<Blocker *>(ctx);++b->calls;std::memcpy(b->last,r,sizeof(b->last));
+    bool left=r[0]+r[2]<328;
+    if(b->wide && r[2]-r[0]>22+6+.01f)return 1;
+    return left?b->left:b->right;
+}
+static void placement() {
+    const cr_rect_t popup={59,27,210,153};
+    cr_then_chip_t *chip=cr_then_chip_create();
+    CHECK(cr_then_chip_place(chip,popup,nullptr,nullptr)==-1);                 // nothing shown
+    cr_then_t t=make(CR_THEN_CLOSE,-2,CR_THEN_ARROW,CR_THEN_RIGHT,"0.3 mi");
+    cr_then_chip_update(chip,&t,1);
+    float w,h;cr_then_chip_size(&t,&w,&h);
+    CHECK(cr_then_chip_place(chip,popup,nullptr,nullptr)==CR_THEN_RIGHT);      // no scene: Java's
+    Blocker b={false,false,false,0,{0}};
+    CHECK(cr_then_chip_place(chip,popup,blocker,&b)==CR_THEN_RIGHT && b.calls==1);
+    CHECK(std::fabs(b.last[0]-(59+210-5-w-3))<.01f && std::fabs(b.last[1]-(27+5-3))<.01f
+          && std::fabs(b.last[2]-(59+210-5+3))<.01f && std::fabs(b.last[3]-(27+5+h+3))<.01f);
+    float lo[2],hi[2];
+    draw(chip,popup,2);bounds(lo,hi);CHECK(hi[0]>59+210-5-.01f && lo[0]>59+210-5-w-.01f);
+    b={true,false,false,0,{0}};
+    CHECK(cr_then_chip_place(chip,popup,blocker,&b)==CR_THEN_RIGHT);          // other side irrelevant
+    b={false,true,false,0,{0}};
+    CHECK(cr_then_chip_place(chip,popup,blocker,&b)==CR_THEN_LEFT && b.calls==2);
+    draw(chip,popup,2);bounds(lo,hi);CHECK(lo[0]>=59+5-.01f && hi[0]<=59+5+w+.01f);
+    b={false,false,true,0,{0}};                                                // text too wide
+    CHECK(cr_then_chip_place(chip,popup,blocker,&b)==CR_THEN_RIGHT+2 && b.calls==3);
+    draw(chip,popup,2);bounds(lo,hi);
+    CHECK(hi[0]<=59+210-5+.01f && lo[0]>=59+210-5-22-.01f);                    // square, right corner
+    int labels=0;for(int i=0;i<ncalls;++i)if(calls[i].r>.8f && calls[i].g>.8f && calls[i].b>.8f)++labels;
+    CHECK(labels==0);                                                          // no text drawn
+    b={false,true,true,0,{0}};
+    CHECK(cr_then_chip_place(chip,popup,blocker,&b)==CR_THEN_LEFT+2 && b.calls==4);
+    b={true,true,false,0,{0}};
+    CHECK(cr_then_chip_place(chip,popup,blocker,&b)==-1 && b.calls==4);       // everything covered
+    draw(chip,popup,2);CHECK(ncalls==0);
+    CHECK(cr_then_chip_place(chip,popup,nullptr,nullptr)==CR_THEN_RIGHT);
+    draw(chip,popup,2);CHECK(ncalls>0);                                        // a scene change restores it
+    cr_then_t icon=make(CR_THEN_CLOSE,0,CR_THEN_ARRIVAL,CR_THEN_RIGHT,"");
+    cr_then_chip_update(chip,&icon,3);
+    b={false,true,false,0,{0}};
+    CHECK(cr_then_chip_place(chip,popup,blocker,&b)==CR_THEN_LEFT && b.calls==2);
+    b={true,true,false,0,{0}};
+    CHECK(cr_then_chip_place(chip,popup,blocker,&b)==-1 && b.calls==2);       // no text: no second pass
+    const cr_rect_t tiny={0,0,20,20};
+    CHECK(cr_then_chip_place(chip,tiny,blocker,&b)==-1);
+    CHECK(cr_then_chip_place(nullptr,popup,blocker,&b)==-1);
+    cr_then_chip_destroy(chip);
+}
+
 int main() {
     decoding();
     font();
     geometry();
     fades();
+    placement();
     if(failures) {std::fprintf(stderr,"then_chip_test: %d failure(s)\n",failures);return 1;}
     std::printf("then_chip_test: OK\n");
     return 0;
