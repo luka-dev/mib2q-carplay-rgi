@@ -82,6 +82,17 @@ fn write(path: &std::path::Path, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// OpenSSL 3.0 writes "-outform DER" keys as PKCS#1 or SEC1; ask for PKCS#8 explicitly.
+fn pem_to_pkcs8(dir: &std::path::Path, pem: &str, der: &str) {
+    openssl(&["pkcs8", "-topk8", "-nocrypt", "-in", pem, "-outform", "DER", "-out", der], dir);
+}
+
+fn gen_key(dir: &std::path::Path, algorithm: &str, option: &str, name: &str) {
+    let pem = format!("{name}.pem");
+    openssl(&["genpkey", "-algorithm", algorithm, "-pkeyopt", option, "-out", &pem], dir);
+    pem_to_pkcs8(dir, &pem, name);
+}
+
 /// Fresh RSA-1024 key (DER PKCS#8) plus self-signed certificate (DER X.509).
 fn gen_rsa_pair(dir: &std::path::Path) -> (PathBuf, PathBuf) {
     openssl(
@@ -95,15 +106,12 @@ fn gen_rsa_pair(dir: &std::path::Path) -> (PathBuf, PathBuf) {
         ],
         dir,
     );
-    openssl(&["pkey", "-in", "rsa.pem", "-outform", "DER", "-out", "rsa_key.der"], dir);
+    pem_to_pkcs8(dir, "rsa.pem", "rsa_key.der");
     (dir.join("rsa_cert.der"), dir.join("rsa_key.der"))
 }
 
 fn gen_ec_key(dir: &std::path::Path, name: &str) -> PathBuf {
-    openssl(
-        &["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256", "-outform", "DER", "-out", name],
-        dir,
-    );
+    gen_key(dir, "EC", "ec_paramgen_curve:P-256", name);
     dir.join(name)
 }
 
@@ -227,15 +235,9 @@ fn rejects_mismatched_and_broken_pairs() {
     let key = dir.join("identity.pk8").to_str().unwrap().to_string();
     let error = FileMfi::from_files(&rsa_cert, &key).unwrap_err();
     assert!(error.contains("do not match"), "{error}");
-    openssl(
-        &["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-outform", "DER", "-out", "rsa2048.der"],
-        &work,
-    );
+    gen_key(&work, "RSA", "rsa_keygen_bits:2048", "rsa2048.der");
     assert!(FileMfi::from_files(&rsa_cert, work.join("rsa2048.der").to_str().unwrap()).is_err());
-    openssl(
-        &["genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-384", "-outform", "DER", "-out", "p384.der"],
-        &work,
-    );
+    gen_key(&work, "EC", "ec_paramgen_curve:P-384", "p384.der");
     assert!(FileMfi::from_files(&cert, work.join("p384.der").to_str().unwrap()).is_err());
     assert!(FileMfi::from_files("/no/such/cert.der", &key).is_err());
     assert!(FileMfi::from_files(&cert, "/no/such/key.der").is_err());
