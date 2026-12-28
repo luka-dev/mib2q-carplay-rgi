@@ -1052,6 +1052,469 @@ pub(crate) fn bss_stop_monitor_enabled(value: Option<&str>) -> bool {
     matches!(value.map(str::trim), Some("1" | "true" | "on"))
 }
 
+/// Park `mlan0` (`ifconfig mlan0 down`) while Wireless CarPlay is streaming
+/// so `wpa_supplicant` / ConMan cannot run off-channel 2.4 GHz client scans or
+/// station traffic on the shared Marvell SD8787 radio while `uap0` serves CarPlay.
+/// Enabled by default; opt out via `CP_PARK_MLAN0=0`.
+pub fn mlan_park_enabled(value: Option<&str>) -> bool {
+    !matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "false" | "off" | "no")
+    )
+}
+
+/// RAM marker tracking whether this daemon parked `mlan0` via `ifconfig down`.
+/// Survives daemon restarts/crashes and standby-exit cleanups so a subsequent
+/// monitor generation always restores `mlan0` once idle, while clearing on reboot.
+pub const MLAN0_PARKED_MARKER_PATH: &str = "/tmp/carplay_mlan0_parked";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MlanStatus {
+    /// Interface is administratively down (`IFF_UP` absent).
+    Down,
+    /// Interface is administratively up (`IFF_UP` set).
+    Up,
+    /// Output missing `mlan0:` header or `<...>` flags (fail-closed).
+    Unknown,
+}
+
+/// Classify `ifconfig mlan0` output from QNX `io-pkt` / `devnp-mrvl_wlan`.
+/// Only checks the exact `UP` token in the `mlan0:` flags header; fails closed
+/// to `Unknown` on missing header or error output.
+pub fn parse_mlan0_ifconfig(output: &str) -> MlanStatus {
+    let mut lines = output.lines();
+    // Skip any leading blank or stray stderr lines ahead of the mlan0 stanza.
+    let Some(header) = lines.find(|l| l.trim_start().starts_with("mlan0:")) else {
+        return MlanStatus::Unknown;
+    };
+    let Some(rest) = header.trim_start().strip_prefix("mlan0:") else {
+        return MlanStatus::Unknown;
+    };
+    let Some(open) = rest.find('<') else {
+        return MlanStatus::Unknown;
+    };
+    let Some(close_rel) = rest[open + 1..].find('>') else {
+        return MlanStatus::Unknown;
+    };
+    let flags = &rest[open + 1..open + 1 + close_rel];
+    if flags.split(',').any(|tok| tok.trim() == "UP") {
+        MlanStatus::Up
+    } else {
+        MlanStatus::Down
+    }
+}
+
+/// True only when `ifconfig mlan0` error text confirms the interface itself
+/// does not exist (e.g. `devnp-mrvl_wlan` detached).
+pub fn is_mlan0_absent_error(output: &str) -> bool {
+    let lower = output.to_ascii_lowercase();
+    lower.contains("no such device")
+        || lower.contains("does not exist")
+        || lower.contains("enxio")
+}
+
+const MLAN_PARK_SETTLE_TICKS: u64 = 2; // 1.0 s (500 ms ticks)
+const MLAN_RESTORE_SETTLE_TICKS: u64 = 12; // 6.0 s (avoids flap across brief reconnects)
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MlanParkAction {
+    None,
+    ParkIfUp,
+    RestoreIfDown,
+}
+
+/// Edge-triggered controller that parks `mlan0` once per wireless CarPlay
+/// streaming session (only when `uap0` is steady and not in standby) and restores
+/// it whenever media is idle and `uap0` is steady. Never forgets a pending park
+/// across transient errors, retries restore with bounded backoff, and honors a
+/// persisted `/tmp` marker across daemon restarts or standby exits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MlanParkController {
+    enabled: bool,
+    disabled_on_error: bool,
+    parked_by_us: bool,
+    session_handled: bool,
+    recheck_after_reset: bool,
+    media_up_ticks: u64,
+    media_down_ticks: u64,
+    restore_backoff_ticks: u64,
+    restore_failures: u8,
+}
+
+impl MlanParkController {
+    pub(crate) fn new(enabled: bool, persisted_parked: bool) -> Self {
+        Self {
+            enabled,
+            disabled_on_error: false,
+            parked_by_us: persisted_parked,
+            session_handled: false,
+            recheck_after_reset: false,
+            media_up_ticks: 0,
+            media_down_ticks: 0,
+            restore_backoff_ticks: 0,
+            restore_failures: 0,
+        }
+    }
+
+    /// Called when `PassiveUapWatcher` observes a `uap0`/driver reset or
+    /// standby wake that may have recreated `mlan0` in the `UP` state.
+    pub(crate) fn on_uap_reset(&mut self) {
+        self.session_handled = false;
+        self.media_up_ticks = 0;
+        if self.parked_by_us {
+            self.recheck_after_reset = true;
+        }
+    }
+
+    pub(crate) fn step(
+        &mut self,
+        media_active: bool,
+        standby: bool,
+        park_quiet: bool,
+        restore_quiet: bool,
+    ) -> MlanParkAction {
+        if self.disabled_on_error {
+            return MlanParkAction::None;
+        }
+        if standby {
+            self.media_up_ticks = 0;
+            self.media_down_ticks = 0;
+            if !media_active {
+                self.session_handled = false;
+            }
+            return MlanParkAction::None;
+        }
+        if media_active {
+            self.media_down_ticks = 0;
+            self.restore_backoff_ticks = 0;
+            if !self.enabled
+                || self.session_handled
+                || (self.parked_by_us && !self.recheck_after_reset)
+                || !park_quiet
+            {
+                self.media_up_ticks = 0;
+                return MlanParkAction::None;
+            }
+            self.media_up_ticks = self.media_up_ticks.saturating_add(1);
+            if self.media_up_ticks >= MLAN_PARK_SETTLE_TICKS {
+                self.media_up_ticks = 0;
+                self.session_handled = true;
+                self.recheck_after_reset = false;
+                return MlanParkAction::ParkIfUp;
+            }
+            return MlanParkAction::None;
+        }
+        self.media_up_ticks = 0;
+        self.session_handled = false;
+        self.recheck_after_reset = false;
+        // Even if `enabled` was later turned off, restore any persisted park.
+        if !self.parked_by_us || !restore_quiet {
+            self.media_down_ticks = 0;
+            return MlanParkAction::None;
+        }
+        let required_ticks = if self.restore_backoff_ticks > 0 {
+            self.restore_backoff_ticks
+        } else {
+            MLAN_RESTORE_SETTLE_TICKS
+        };
+        self.media_down_ticks = self.media_down_ticks.saturating_add(1);
+        if self.media_down_ticks >= required_ticks {
+            self.media_down_ticks = 0;
+            return MlanParkAction::RestoreIfDown;
+        }
+        MlanParkAction::None
+    }
+
+    pub(crate) fn abort_park(&mut self) {
+        self.session_handled = false;
+    }
+
+    pub(crate) fn is_parked(&self) -> bool {
+        self.parked_by_us
+    }
+
+    pub(crate) fn on_park_result(&mut self, parked: bool, timed_out: bool) {
+        if timed_out {
+            self.disabled_on_error = true;
+            return;
+        }
+        if parked {
+            self.parked_by_us = true;
+            self.restore_failures = 0;
+            self.restore_backoff_ticks = 0;
+        }
+    }
+
+    /// Record a restore attempt outcome. Uncertain failures never clear
+    /// `parked_by_us`; they schedule bounded backoff (5 s -> 15 s -> 30 s).
+    pub(crate) fn on_restore_result(&mut self, confirmed_done: bool, timed_out: bool) {
+        if timed_out {
+            self.disabled_on_error = true;
+            return;
+        }
+        if confirmed_done {
+            self.parked_by_us = false;
+            self.restore_failures = 0;
+            self.restore_backoff_ticks = 0;
+            return;
+        }
+        self.restore_failures = self.restore_failures.saturating_add(1);
+        self.restore_backoff_ticks = match self.restore_failures {
+            1 => 10, // 5 s
+            2 => 30, // 15 s
+            _ => 60, // 30 s cap
+        };
+    }
+
+    pub(crate) fn should_restore_on_shutdown(&self, standby: bool) -> bool {
+        !self.disabled_on_error && self.parked_by_us && !standby
+    }
+}
+
+#[cfg(target_os = "nto")]
+fn find_ifconfig_on_qnx() -> Option<&'static str> {
+    for path in [
+        "/usr/sbin/ifconfig",
+        "/sbin/ifconfig",
+        "/armle/sbin/ifconfig",
+        "/proc/boot/ifconfig",
+    ] {
+        if std::path::Path::new(path).exists() {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "nto")]
+fn mlan0_iface_present_on_qnx() -> bool {
+    unsafe extern "C" {
+        fn if_nametoindex(ifname: *const std::ffi::c_char) -> u32;
+    }
+    // SAFETY: static NUL-terminated ASCII interface name.
+    unsafe { if_nametoindex(c"mlan0".as_ptr()) != 0 }
+}
+
+#[cfg(target_os = "nto")]
+fn run_ifconfig_on_qnx(ifconfig: &str, args: &[&str]) -> Result<(i32, String), String> {
+    use std::ffi::{CString, c_char};
+
+    unsafe extern "C" {
+        fn mhi2q_qnx_capture(
+            path: *const c_char,
+            argv: *const *mut c_char,
+            output: *mut c_char,
+            capacity: u32,
+            incomplete: *mut i32,
+        ) -> i32;
+    }
+    let path = CString::new(ifconfig).map_err(|_| "ifconfig path contains NUL")?;
+    let mut values = Vec::with_capacity(args.len() + 1);
+    values.push(path.clone());
+    for arg in args {
+        values.push(CString::new(*arg).map_err(|_| "ifconfig argument contains NUL")?);
+    }
+    let mut argv = values
+        .iter()
+        .map(|arg| arg.as_ptr() as *mut c_char)
+        .collect::<Vec<_>>();
+    argv.push(std::ptr::null_mut());
+    let mut output = vec![0u8; 4096];
+    let lease = ControlLease::begin(std::path::Path::new("/tmp/carplay_wifi_control.pending"))?;
+    let mut incomplete = 0i32;
+    // SAFETY: all C strings and argv pointers stay valid across the call and
+    // output is writable for its reported capacity.
+    let rc = unsafe {
+        mhi2q_qnx_capture(
+            path.as_ptr(),
+            argv.as_ptr(),
+            output.as_mut_ptr().cast(),
+            output.len() as u32,
+            &mut incomplete,
+        )
+    };
+    if incomplete != 0 {
+        return Err(format!(
+            "{CONTROL_STOPPED} ifconfig {} did not complete (errno {}); pending marker retained; HU recovery required",
+            args.join(" "),
+            -rc
+        ));
+    }
+    lease.complete()?;
+    let used = if rc >= 0 {
+        (rc as usize).min(output.len())
+    } else {
+        output.iter().position(|&b| b == 0).unwrap_or(output.len())
+    };
+    let text = String::from_utf8_lossy(&output[..used]).into_owned();
+    Ok((rc, text))
+}
+
+#[cfg(target_os = "nto")]
+fn park_mlan0_if_up_on_qnx(
+    ctrl: &mut MlanParkController,
+    still_streaming: impl Fn() -> bool,
+) -> Result<(), String> {
+    let Some(ifconfig) = find_ifconfig_on_qnx() else {
+        crate::wlog!("[wifi-ie] mlan0 park skipped: ifconfig binary not found");
+        ctrl.on_park_result(false, false);
+        return Ok(());
+    };
+    let (rc, out) = match run_ifconfig_on_qnx(ifconfig, &["mlan0"]) {
+        Ok(res) => res,
+        Err(err) if err.starts_with(CONTROL_STOPPED) => {
+            ctrl.on_park_result(false, true);
+            return Err(err);
+        }
+        Err(err) => {
+            crate::wlog!("[wifi-ie] mlan0 inspect error: {err}");
+            ctrl.on_park_result(false, false);
+            return Ok(());
+        }
+    };
+    if rc < 0 {
+        ctrl.on_park_result(false, false);
+        return Ok(());
+    }
+    match parse_mlan0_ifconfig(&out) {
+        MlanStatus::Up => {
+            if !still_streaming() {
+                ctrl.abort_park();
+                return Ok(());
+            }
+            let was_parked = ctrl.is_parked();
+            if let Err(err) = std::fs::write(MLAN0_PARKED_MARKER_PATH, "1\n") {
+                crate::wlog!("[wifi-ie] mlan0 park skipped: cannot write marker: {err}");
+                ctrl.on_park_result(false, false);
+                return Ok(());
+            }
+            match run_ifconfig_on_qnx(ifconfig, &["mlan0", "down"]) {
+                Ok((down_rc, _)) if down_rc >= 0 => {
+                    crate::wlog!("[wifi-ie] parked mlan0 (ifconfig down) during wireless CarPlay");
+                    ctrl.on_park_result(true, false);
+                    Ok(())
+                }
+                Ok((down_rc, down_out)) => {
+                    if !was_parked {
+                        let _ = std::fs::remove_file(MLAN0_PARKED_MARKER_PATH);
+                    }
+                    crate::wlog!(
+                        "[wifi-ie] mlan0 park failed (errno={}): {}",
+                        -down_rc,
+                        down_out.trim()
+                    );
+                    ctrl.on_park_result(false, false);
+                    Ok(())
+                }
+                Err(err) if err.starts_with(CONTROL_STOPPED) => {
+                    // Retain the marker because an uncancelled `ifconfig down`
+                    // may complete late; next recovery generation will restore.
+                    ctrl.on_park_result(false, true);
+                    Err(err)
+                }
+                Err(err) => {
+                    if !was_parked {
+                        let _ = std::fs::remove_file(MLAN0_PARKED_MARKER_PATH);
+                    }
+                    crate::wlog!("[wifi-ie] mlan0 park error: {err}");
+                    ctrl.on_park_result(false, false);
+                    Ok(())
+                }
+            }
+        }
+        MlanStatus::Down | MlanStatus::Unknown => {
+            ctrl.on_park_result(false, false);
+            Ok(())
+        }
+    }
+}
+
+#[cfg(target_os = "nto")]
+fn restore_mlan0_if_down_on_qnx(
+    ctrl: &mut MlanParkController,
+    can_restore_now: impl Fn() -> bool,
+) -> Result<(), String> {
+    let Some(ifconfig) = find_ifconfig_on_qnx() else {
+        ctrl.on_restore_result(false, false);
+        return Ok(());
+    };
+    let (rc, out) = match run_ifconfig_on_qnx(ifconfig, &["mlan0"]) {
+        Ok(res) => res,
+        Err(err) if err.starts_with(CONTROL_STOPPED) => {
+            ctrl.on_restore_result(false, true);
+            return Err(err);
+        }
+        Err(err) => {
+            crate::wlog!("[wifi-ie] mlan0 restore inspect error (will retry): {err}");
+            ctrl.on_restore_result(false, false);
+            return Ok(());
+        }
+    };
+    if rc < 0 {
+        if !mlan0_iface_present_on_qnx() || is_mlan0_absent_error(&out) {
+            let _ = std::fs::remove_file(MLAN0_PARKED_MARKER_PATH);
+            ctrl.on_restore_result(true, false);
+        } else {
+            crate::wlog!(
+                "[wifi-ie] mlan0 inspect failed on restore (errno={}, will retry): {}",
+                -rc,
+                out.trim()
+            );
+            ctrl.on_restore_result(false, false);
+        }
+        return Ok(());
+    }
+    match parse_mlan0_ifconfig(&out) {
+        MlanStatus::Up => {
+            let _ = std::fs::remove_file(MLAN0_PARKED_MARKER_PATH);
+            crate::wlog!("[wifi-ie] mlan0 already up; skipping restore");
+            ctrl.on_restore_result(true, false);
+            Ok(())
+        }
+        MlanStatus::Unknown => {
+            crate::wlog!("[wifi-ie] mlan0 status unreadable on restore; will retry");
+            ctrl.on_restore_result(false, false);
+            Ok(())
+        }
+        MlanStatus::Down => {
+            if !can_restore_now() {
+                return Ok(());
+            }
+            match run_ifconfig_on_qnx(ifconfig, &["mlan0", "up"]) {
+                Ok((up_rc, _)) if up_rc >= 0 => {
+                    let _ = std::fs::remove_file(MLAN0_PARKED_MARKER_PATH);
+                    crate::wlog!("[wifi-ie] restored mlan0 (ifconfig up) after wireless CarPlay");
+                    ctrl.on_restore_result(true, false);
+                    Ok(())
+                }
+                Ok((up_rc, up_out)) => {
+                    if !mlan0_iface_present_on_qnx() || is_mlan0_absent_error(&up_out) {
+                        let _ = std::fs::remove_file(MLAN0_PARKED_MARKER_PATH);
+                        ctrl.on_restore_result(true, false);
+                    } else {
+                        crate::wlog!(
+                            "[wifi-ie] mlan0 restore retry pending (errno={}): {}",
+                            -up_rc,
+                            up_out.trim()
+                        );
+                        ctrl.on_restore_result(false, false);
+                    }
+                    Ok(())
+                }
+                Err(err) if err.starts_with(CONTROL_STOPPED) => {
+                    ctrl.on_restore_result(false, true);
+                    Err(err)
+                }
+                Err(err) => {
+                    crate::wlog!("[wifi-ie] mlan0 restore error (will retry): {err}");
+                    ctrl.on_restore_result(false, false);
+                    Ok(())
+                }
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "nto")]
 fn query_bss_started_on_qnx(binary: &str) -> Result<BssStatus, String> {
     classify_bss_query(run_uaputl_command(binary, &["-i", "uap0", "sys_cfg_bss_status"]))
@@ -1758,31 +2221,65 @@ pub fn monitor_on_qnx_with_signals(
     let mut internet_next_retry_tick: u64 = 0;
     let mut internet_deferred_logged = false;
     let poll_bss_stop = bss_stop_monitor_enabled(std::env::var("CP_BSS_MONITOR").ok().as_deref());
+    let persisted_mlan_parked = std::path::Path::new(MLAN0_PARKED_MARKER_PATH).exists();
+    let mut mlan_park = MlanParkController::new(
+        mlan_park_enabled(std::env::var("CP_PARK_MLAN0").ok().as_deref()),
+        persisted_mlan_parked,
+    );
+    let standby_now = || standby.is_some_and(|flag| flag.load(Ordering::Acquire));
     let mut watcher = PassiveUapWatcher::new(initial_snapshot);
     let mut ticks: u64 = 0;
-    while active.load(Ordering::Acquire) {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if !active.load(Ordering::Acquire) {
-            break;
-        }
-        ticks = ticks.wrapping_add(1);
-        // Keep /tmp/dhcp2.opts pre-WAN Option-3 guard synchronized on every tick
-        // regardless of BSS or media state (filesystem + dnsmasq SIGHUP only,
-        // zero uaputl/SD8787 ioctls).
-        if sync_wan_dhcp_guard_on_qnx() == WanDhcpGuardAction::Released
-            && current_wifi_internet_setting()
-        {
-            // Give dnsmasq a brief window to finish reloading after SIGHUP before
-            // any sta_deauth causes the iPhone to re-request DHCP.
-            std::thread::sleep(std::time::Duration::from_millis(150));
+    let res: Result<(), String> = (|| {
+        while active.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(500));
             if !active.load(Ordering::Acquire) {
                 break;
             }
-        }
-        let media_active_now = media_busy();
-        let snap = capture_passive_uap_snapshot(standby, standby_wake_epoch);
-        let mut force_bss_check = false;
-        match watcher.observe(snap, ticks, media_active_now) {
+            ticks = ticks.wrapping_add(1);
+            // Keep /tmp/dhcp2.opts pre-WAN Option-3 guard synchronized on every tick
+            // regardless of BSS or media state (filesystem + dnsmasq SIGHUP only,
+            // zero uaputl/SD8787 ioctls).
+            if sync_wan_dhcp_guard_on_qnx() == WanDhcpGuardAction::Released
+                && current_wifi_internet_setting()
+            {
+                // Give dnsmasq a brief window to finish reloading after SIGHUP before
+                // any sta_deauth causes the iPhone to re-request DHCP.
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                if !active.load(Ordering::Acquire) {
+                    break;
+                }
+            }
+            let media_active_now = media_busy();
+            let snap = capture_passive_uap_snapshot(standby, standby_wake_epoch);
+            let mut force_bss_check = false;
+            let obs = watcher.observe(snap, ticks, media_active_now);
+            if matches!(
+                obs,
+                PassiveUapAction::Pause { .. }
+                    | PassiveUapAction::DeferWhileStreaming { reason: Some(_), .. }
+                    | PassiveUapAction::Settling { reason: Some(_), .. }
+                    | PassiveUapAction::RecoverNow { reason: Some(_), .. }
+            ) {
+                mlan_park.on_uap_reset();
+            }
+            let uap_up = snap.iface.is_some_and(|iface| iface.up);
+            let steady = matches!(obs, PassiveUapAction::Steady { .. });
+            let park_quiet = uap_up && ready_flag.load(Ordering::Acquire) && !backoff.pending() && steady;
+            let restore_quiet = steady;
+            match mlan_park.step(media_active_now, snap.standby, park_quiet, restore_quiet) {
+                MlanParkAction::None => {}
+                MlanParkAction::ParkIfUp => {
+                    park_mlan0_if_up_on_qnx(&mut mlan_park, || {
+                        active.load(Ordering::Acquire) && media_busy() && !standby_now()
+                    })?;
+                }
+                MlanParkAction::RestoreIfDown => {
+                    restore_mlan0_if_down_on_qnx(&mut mlan_park, || {
+                        active.load(Ordering::Acquire) && !media_busy() && !standby_now()
+                    })?;
+                }
+            }
+            match obs {
             PassiveUapAction::Steady { cfg_updated } => {
                 if cfg_updated {
                     warn_if_hidden_ssid_on_qnx();
@@ -2070,11 +2567,21 @@ pub fn monitor_on_qnx_with_signals(
                         internet_retry_failures = 0;
                         internet_next_retry_tick = 0;
                     }
+                    }
                 }
             }
         }
+        Ok(())
+    })();
+    // Guarantee mlan0 restore on every non-CONTROL_STOPPED exit path (clean stop,
+    // mid-settle return Ok(()), or recoverable error), while preserving the /tmp
+    // marker if we cannot safely touch the driver now (standby or CONTROL_STOPPED).
+    let control_stopped = matches!(&res, Err(err) if err.starts_with(CONTROL_STOPPED));
+    let safe_to_restore_on_exit = !active.load(Ordering::Acquire) || !media_busy();
+    if !control_stopped && safe_to_restore_on_exit && mlan_park.should_restore_on_shutdown(standby_now()) {
+        let _ = restore_mlan0_if_down_on_qnx(&mut mlan_park, || !standby_now());
     }
-    Ok(())
+    res
 }
 
 #[cfg(test)]
@@ -2809,5 +3316,181 @@ MAC Address: invalid\n";
         assert!(c.should_skip_write(8, 18, 1020));
         c.invalidate();
         assert!(!c.should_skip_write(8, 18, 1020));
+    }
+
+    #[test]
+    fn mlan0_ifconfig_parser_distinguishes_up_down_and_unknown() {
+        assert!(mlan_park_enabled(None));
+        assert!(mlan_park_enabled(Some("")));
+        assert!(mlan_park_enabled(Some("1")));
+        assert!(mlan_park_enabled(Some("true")));
+        assert!(!mlan_park_enabled(Some("0")));
+        assert!(!mlan_park_enabled(Some("false")));
+        assert!(!mlan_park_enabled(Some("OFF")));
+        assert!(!mlan_park_enabled(Some("no")));
+
+        // Real QNX 6.5.0 output from P5092/MU1329 (#182 004.zip).
+        let up = "\
+mlan0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tssid \"\"
+\taddress: 74:6f:f7:d7:79:ae
+\tmedia: IEEE802.11 autoselect
+\tstatus: no network
+\tinet6 fe80::766f:f7ff:fed7:79ae%mlan0 prefixlen 64 scopeid 0x4
+";
+        assert_eq!(parse_mlan0_ifconfig(up), MlanStatus::Up);
+
+        // Any UP mlan0 (even with SSID/status/inet) is parked while CarPlay AP runs.
+        let up_with_client = "\
+mlan0: flags=8843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tssid MyHotspot
+\tstatus: active
+\tinet 192.168.43.12 netmask 0xffffff00 broadcast 192.168.43.255
+";
+        assert_eq!(parse_mlan0_ifconfig(up_with_client), MlanStatus::Up);
+
+        // Leading stray stderr line ahead of header is tolerated.
+        let with_stderr = format!("warning: stale hint\n{up}");
+        assert_eq!(parse_mlan0_ifconfig(&with_stderr), MlanStatus::Up);
+
+        // UP token must match exactly (not substring of e.g. DUPLEX).
+        let down = "\
+mlan0: flags=8842<BROADCAST,DUPLEX,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tssid \"\"
+\tstatus: no network
+";
+        assert_eq!(parse_mlan0_ifconfig(down), MlanStatus::Down);
+
+        // Missing header/flags or error output: fail closed to Unknown.
+        assert_eq!(parse_mlan0_ifconfig("mlan0: no flags here\n"), MlanStatus::Unknown);
+        assert_eq!(
+            parse_mlan0_ifconfig("ifconfig: SIOCGIFFLAGS mlan0: No such device\n"),
+            MlanStatus::Unknown
+        );
+        assert!(is_mlan0_absent_error("ifconfig: SIOCGIFFLAGS mlan0: No such device\n"));
+        assert!(is_mlan0_absent_error("ifconfig: mlan0: Device does not exist"));
+        assert!(!is_mlan0_absent_error("ifconfig: permission denied"));
+    }
+
+    #[test]
+    fn mlan_park_controller_parks_once_and_restores_safely_without_standby_or_flap_races() {
+        // Disabled controller never parks, but still restores a persisted marker.
+        let mut off = MlanParkController::new(false, false);
+        for _ in 0..10 {
+            assert_eq!(off.step(true, false, true, true), MlanParkAction::None);
+        }
+        assert!(!off.should_restore_on_shutdown(false));
+
+        let mut off_with_marker = MlanParkController::new(false, true);
+        assert!(off_with_marker.should_restore_on_shutdown(false));
+        for _ in 0..(MLAN_RESTORE_SETTLE_TICKS - 1) {
+            assert_eq!(off_with_marker.step(false, false, true, true), MlanParkAction::None);
+        }
+        assert_eq!(
+            off_with_marker.step(false, false, true, true),
+            MlanParkAction::RestoreIfDown
+        );
+        off_with_marker.on_restore_result(true, false);
+        assert!(!off_with_marker.is_parked());
+
+        let mut c = MlanParkController::new(true, false);
+        // Media active without park_quiet (e.g. uap0 settling/recovering) must not park.
+        for _ in 0..5 {
+            assert_eq!(c.step(true, false, false, false), MlanParkAction::None);
+        }
+
+        // 2 ticks (1.0 s) of media_active + park_quiet triggers one-shot ParkIfUp.
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::ParkIfUp);
+        // Abort (e.g. stream ended mid-check) re-arms for retry.
+        c.abort_park();
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::ParkIfUp);
+        c.on_park_result(true, false);
+        assert!(c.should_restore_on_shutdown(false));
+        assert!(!c.should_restore_on_shutdown(true));
+
+        // While streaming and steady, never parks again.
+        for _ in 0..5 {
+            assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        }
+
+        // Mid-stream driver reload / uap reset arms a single recheck once park_quiet returns.
+        c.on_uap_reset();
+        assert_eq!(c.step(true, false, false, false), MlanParkAction::None);
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::ParkIfUp);
+        c.on_park_result(true, false);
+
+        // Brief !media_active blip (< 6 s) does not restore.
+        for _ in 0..4 {
+            assert_eq!(c.step(false, false, true, true), MlanParkAction::None);
+        }
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        assert!(c.should_restore_on_shutdown(false));
+
+        // Standby and non-steady wake suppress restore.
+        for _ in 0..15 {
+            assert_eq!(c.step(false, true, false, false), MlanParkAction::None);
+        }
+        for _ in 0..15 {
+            assert_eq!(c.step(false, false, false, false), MlanParkAction::None);
+        }
+        // Once !media_active && !standby && restore_quiet (even if park_quiet=false
+        // due to RadioBackoff) for 12 ticks (6.0 s) -> RestoreIfDown.
+        for _ in 0..(MLAN_RESTORE_SETTLE_TICKS - 1) {
+            assert_eq!(c.step(false, false, false, true), MlanParkAction::None);
+        }
+        assert_eq!(c.step(false, false, false, true), MlanParkAction::RestoreIfDown);
+
+        // Uncertain restore failure NEVER forgets parked_by_us; retries with 5s->15s->30s backoff.
+        c.on_restore_result(false, false);
+        assert!(c.is_parked());
+        for _ in 0..9 {
+            assert_eq!(c.step(false, false, false, true), MlanParkAction::None);
+        }
+        assert_eq!(c.step(false, false, false, true), MlanParkAction::RestoreIfDown);
+        c.on_restore_result(false, false);
+        assert!(c.is_parked());
+        for _ in 0..29 {
+            assert_eq!(c.step(false, false, false, true), MlanParkAction::None);
+        }
+        assert_eq!(c.step(false, false, false, true), MlanParkAction::RestoreIfDown);
+        // Confirmed restore clears parked_by_us.
+        c.on_restore_result(true, false);
+        assert!(!c.is_parked());
+        assert!(!c.should_restore_on_shutdown(false));
+        for _ in 0..15 {
+            assert_eq!(c.step(false, false, true, true), MlanParkAction::None);
+        }
+
+        // Already-Down/Unknown skip (parked=false) does NOT retry inside the same session.
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::ParkIfUp);
+        c.on_park_result(false, false);
+        for _ in 0..6 {
+            assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        }
+        // Next session re-arms after !media_active.
+        assert_eq!(c.step(false, false, true, true), MlanParkAction::None);
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        assert_eq!(c.step(true, false, true, true), MlanParkAction::ParkIfUp);
+        // Timeout disables further commands permanently while preserving parked state if set.
+        c.on_park_result(false, true);
+        assert_eq!(c.step(false, false, true, true), MlanParkAction::None);
+        for _ in 0..15 {
+            assert_eq!(c.step(true, false, true, true), MlanParkAction::None);
+        }
+        assert!(!c.should_restore_on_shutdown(false));
+
+        // Restore timeout preserves parked_by_us (marker stays for next generation)
+        // while disabling further attempts in this stopped generation.
+        let mut t = MlanParkController::new(true, true);
+        t.on_restore_result(false, true);
+        assert!(t.is_parked());
+        assert!(!t.should_restore_on_shutdown(false));
+        for _ in 0..15 {
+            assert_eq!(t.step(false, false, true, true), MlanParkAction::None);
+        }
     }
 }
