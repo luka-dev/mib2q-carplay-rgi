@@ -103,8 +103,7 @@ static uint64_t now_ms(void) {
     return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static void publish(void) {
-    uint32_t value = device ? token : 0;
+static void publish(uint32_t value) {
     uint8_t p[] = {value >> 24, value >> 16, value >> 8, value};
     bus_send(PINCH_READY, BUS_FLAG_BINARY | BUS_FLAG_STICKY, p, sizeof(p));
 }
@@ -198,12 +197,18 @@ void cursor_pinch_prepare(void *session) {
             if (!++token) ++token;
             LOG_INFO(LOG_MODULE, "upgraded Eso_TouchScreen (%p) to 2-contact multitouch (%ld -> %zu B)",
                      device, old_len, new_len);
-            publish();
+            publish(token);
         } else {
             LOG_WARN(LOG_MODULE, "failed to upgrade Eso_TouchScreen (%p) descriptor", eso);
         }
     } else if (session && owner != session) {
+        /* A new phone may take over before the previous owner's teardown. */
+        if (owner) {
+            lift();
+            if (!++token) ++token;
+        }
         owner = session;
+        publish(token);
     }
     if (eso) api.release(eso);
     pthread_mutex_unlock(&mutex);
@@ -254,7 +259,7 @@ static void command(uint16_t type,uint8_t flags,const uint8_t *p,uint32_t len,vo
         return;
     uint32_t requested = ((uint32_t)p[0]<<24) | ((uint32_t)p[1]<<16) | ((uint32_t)p[2]<<8) | p[3];
     pthread_mutex_lock(&mutex);
-    if (device && requested == token) {
+    if (device && owner && requested == token) {
         if (p[4] == 0) lift();
         else if (p[4] == 3) { if (held) last_sample = now_ms(); }
         else if (p[4] == 1 || held) {
@@ -294,12 +299,15 @@ static void teardown(void *session,void *request,int reason) {
     (void)reason;
     if (request) return;
     pthread_mutex_lock(&mutex);
-    if (session == owner) {
+    if (session && session == owner) {
         /* Release any in-flight 2-contact pinch, but keep device + g_upgraded_dev intact:
          * Eso_TouchScreen belongs to dio_manager and keeps its 129-byte multitouch
          * descriptor across sessions, so 5->10 byte promotion must stay active. */
         lift();
         owner = NULL;
+        /* Invalidate delayed commands even if both the HID and TCP survive. */
+        if (!++token) ++token;
+        publish(0);
     }
     pthread_mutex_unlock(&mutex);
 }
@@ -324,7 +332,7 @@ done:
     if (!ready) LOG_WARN(LOG_MODULE, "MU1316 multitouch HID API unavailable");
     pthread_mutex_unlock(&mutex);
     bus_set_sticky(PINCH_READY,true);
-    publish();
+    publish(0);
     bus_on(PINCH_INPUT,command,NULL);
 }
 
@@ -339,7 +347,7 @@ static void shutdown_module(void) {
         device = NULL;
     }
     owner = NULL;
-    publish();
+    publish(0);
     if (library) { dlclose(library); library = NULL; }
     pthread_mutex_unlock(&mutex);
 }

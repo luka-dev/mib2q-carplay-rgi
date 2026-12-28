@@ -235,6 +235,44 @@ public final class CarplayBus {
         synchronized (lock) { listeners[type] = null; }
     }
 
+    /* Called only on a full ring under writeLock. A move without its press
+     * is ignored by pinch.c. Prefer losing a keepalive or an intermediate
+     * position over breaking a gesture. Audio ACKs still take precedence. */
+    private int evictionIndex(int type, byte[] payload, int len) {
+        int move = -1, ordinary = -1, press = -1, edge = -1;
+        int previousMove = -1, superseded = -1;
+        int incoming = type == CMD_PINCH_INPUT && len == 13 ? payload[4] : -1;
+        for (int i = 0; i < writeCount; i++) {
+            PendingWrite p = writeQueue[(writeHead + i) % WRITE_QUEUE_CAPACITY];
+            if (p.type == CMD_AUDIO_TYPE_ACK) continue;
+            if (p.type != CMD_PINCH_INPUT || p.packet.length != HEADER_SIZE + 13) {
+                if (ordinary < 0) ordinary = i;
+                continue;
+            }
+            int op = p.packet[HEADER_SIZE + 4];
+            if (op == 3) return i;  // redundant heartbeat
+            if (op == 2) {
+                if (move < 0) move = i;
+                if (superseded < 0) superseded = previousMove;
+                previousMove = i;
+            } else {
+                previousMove = -1;
+                if (edge < 0) edge = i;
+                press = op == 1 ? i : -1;
+            }
+        }
+        if (incoming == 3) return -1; // keep the last real position
+        if (superseded >= 0) return superseded;
+        if (incoming == 2 && previousMove >= 0) return previousMove;
+        if (ordinary >= 0) return ordinary;
+        if (move >= 0 && (incoming == 0 || type == CMD_AUDIO_TYPE_ACK)) return move;
+        // Only gesture boundaries and ACKs remain. If the entire new
+        // gesture is still pending, discard its unsent press before a lift.
+        if (incoming == 0) return press;
+        if (type == CMD_AUDIO_TYPE_ACK) return edge < 0 ? 0 : edge;
+        return -1;
+    }
+
     /* caller holds lock (and verified running && out != null) */
     private boolean enqueueLocked(int type, int flags, byte[] payload, int len, int generation) {
         byte[] packet = new byte[HEADER_SIZE + len];
@@ -265,17 +303,8 @@ public final class CarplayBus {
             PendingWrite pending = new PendingWrite();
             putBE32(packet, 4, txSeq++);
             if (writeCount == WRITE_QUEUE_CAPACITY) {
-                /* Prefer evicting the oldest non-ACK frame so CMD_AUDIO_TYPE_ACK cannot
-                 * be starved behind cursor/telemetry bursts and stall AudioStreamPrepare. */
-                int evictPos = 0;
-                for (int i = 0; i < writeCount; i++) {
-                    int idx = (writeHead + i) % WRITE_QUEUE_CAPACITY;
-                    PendingWrite cand = writeQueue[idx];
-                    if (cand == null || cand.type != CMD_AUDIO_TYPE_ACK) {
-                        evictPos = i;
-                        break;
-                    }
-                }
+                int evictPos = evictionIndex(type, payload, len);
+                if (evictPos < 0) return false;
                 int evictIdx = (writeHead + evictPos) % WRITE_QUEUE_CAPACITY;
                 PendingWrite dropped = writeQueue[evictIdx];
                 for (int i = evictPos; i > 0; i--) {
@@ -378,6 +407,15 @@ public final class CarplayBus {
 
     public boolean sendBinary(int type, byte[] payload) {
         return send(type, FLAG_BINARY, payload, payload == null ? 0 : payload.length);
+    }
+
+    /** A subscription belongs only to the hook that requested it. Check and
+     *  enqueue under the same lock so a replacement cannot inherit the reply. */
+    public boolean sendBinaryForGeneration(int generation, int type, byte[] payload) {
+        synchronized (lock) {
+            if (generation == 0 || generation != connectionGeneration || !running || out == null) return false;
+            return sendBinary(type, payload);
+        }
     }
 
     /* ---- text payload parser (hook -> Java "key:type:val\n" frames) ---- */

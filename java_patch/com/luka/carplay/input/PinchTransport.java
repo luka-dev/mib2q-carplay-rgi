@@ -9,7 +9,7 @@ final class PinchTransport implements CarplayBus.Listener {
     private static final int INPUT = 0x011c;
     private static final PinchTransport INSTANCE = new PinchTransport();
     private static boolean installed;
-    private volatile int token;
+    private int token, readyGeneration;
     private int gestureToken;
     private byte[] heartbeat;
     private boolean missingReadyLogged, sentSinceTick;
@@ -26,9 +26,11 @@ final class PinchTransport implements CarplayBus.Listener {
     }
 
     public synchronized void onFrame(int type, int flags, byte[] p, int len) {
-        if (len == 4 && p != null && (flags & CarplayBus.FLAG_BINARY) != 0) {
+        if (len == 4 && p != null && p.length >= 4 && (flags & CarplayBus.FLAG_BINARY) != 0) {
+            int generation = CarplayBus.getInstance().getDispatchGeneration();
             int next = (p[0] & 255) << 24 | (p[1] & 255) << 16 | (p[2] & 255) << 8 | p[3] & 255;
-            if (next != token) {
+            if (next != token || generation != readyGeneration) {
+                readyGeneration = generation;
                 token = next;
                 gestureToken = 0;
                 heartbeat = null;
@@ -38,7 +40,14 @@ final class PinchTransport implements CarplayBus.Listener {
         }
     }
 
-    boolean available() { return token != 0 && CarplayBus.getInstance().isConnected(); }
+    synchronized boolean available() {
+        CarplayBus bus = CarplayBus.getInstance();
+        return token != 0 && bus.isConnected() && readyGeneration == bus.getConnectionGeneration();
+    }
+
+    private boolean send(byte[] payload) {
+        return CarplayBus.getInstance().sendBinaryForGeneration(readyGeneration, INPUT, payload);
+    }
 
     synchronized void touch(int count, int x, int y, int bx, int by) {
         if (count == 0) { release(); return; }
@@ -55,7 +64,7 @@ final class PinchTransport implements CarplayBus.Listener {
         p[2] = (byte)(gestureToken >>> 8); p[3] = (byte)gestureToken;
         p[4] = (byte)(begin ? 1 : 2);
         put16(p,5,x); put16(p,7,y); put16(p,9,bx); put16(p,11,by);
-        if (CarplayBus.getInstance().sendBinary(INPUT,p)) {
+        if (send(p)) {
             if (begin) Log.i("CursorPad", "Two-contact press queued for registered HID");
             p[4] = 3;
             heartbeat = p;
@@ -67,13 +76,13 @@ final class PinchTransport implements CarplayBus.Listener {
     }
     synchronized void renew() {
         if (!sentSinceTick && heartbeat != null && gestureToken == token)
-            CarplayBus.getInstance().sendBinary(INPUT,heartbeat);
+            send(heartbeat);
         sentSinceTick = false;
     }
     synchronized void release() {
         if (heartbeat != null) {
             heartbeat[4] = 0;
-            CarplayBus.getInstance().sendBinary(INPUT,heartbeat);
+            send(heartbeat);
         }
         heartbeat = null; gestureToken = 0; sentSinceTick = false;
     }
