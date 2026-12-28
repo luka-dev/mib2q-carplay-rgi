@@ -1,0 +1,76 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    # One job per group of scripts/test_all.sh. No firmware, QNX toolchain or jxe2jar output
+    # is available here: tests that need them print SKIP, and the job summary lists them.
+    name: ${{ matrix.group }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [checks, amp, hook, renderers, java, wireless, installer]
+    env:
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # clang as cc: Ubuntu's gcc enables _FORTIFY_SOURCE by default, which rejects the hooks'
+      # deliberately ignored write() results; neither the QNX toolchain nor macOS clang does.
+      # clang 19 is the first release with the unix.BlockInCriticalSection checker name that
+      # scripts/altscreen_validation.py passes to the analyzer.
+      # ksh/mksh: the installer scripts are also checked under pdksh-like shells (QNX /bin/sh).
+      - name: Install toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-19 libclang-rt-19-dev lld-19 gcc-multilib \
+            libopus-dev libssl-dev zlib1g-dev ksh mksh
+          mkdir -p "$RUNNER_TEMP/bin"
+          for tool in cc clang; do ln -s "$(command -v clang-19)" "$RUNNER_TEMP/bin/$tool"; done
+          for tool in c++ clang++; do ln -s "$(command -v clang++-19)" "$RUNNER_TEMP/bin/$tool"; done
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "JAVA8_HOME=$JAVA_HOME_8_X64" >> "$GITHUB_ENV"
+
+      # The daemon crates use edition 2024 (Rust 1.85 or later).
+      - name: Update Rust
+        if: matrix.group == 'wireless'
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+
+      # Some checks read the jars that the build writes.
+      - name: Build the Java patch
+        if: matrix.group == 'checks' || matrix.group == 'renderers' || matrix.group == 'wireless'
+        run: bash scripts/build_java.sh
+
+      - name: Host tests
+        shell: bash
+        run: |
+          set -o pipefail
+          bash scripts/test_all.sh --fast "${{ matrix.group }}" 2>&1 | tee "$RUNNER_TEMP/tests.log"
+
+      - name: Summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### ${{ matrix.group }}"
+            echo '```'
+            grep -E '\[(PASS|FAIL|SKIP)\]|SKIP|^Summary' "$RUNNER_TEMP/tests.log" || echo "no test output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
