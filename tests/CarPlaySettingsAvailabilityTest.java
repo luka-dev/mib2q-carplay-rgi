@@ -117,7 +117,14 @@ public final class CarPlaySettingsAvailabilityTest {
         altScale.itemSelected(CarPlaySettingsUi.ALT_SCALE_COMPACT,0);
         check(CarPlaySettingsUi.getAltScale()==CarPlaySettingsUi.ALT_SCALE_COMPACT,"itemSelected(2) must set Compact");
         check(altScale.getValue()==CarPlaySettingsUi.ALT_SCALE_COMPACT,"model value must reflect Compact");
+        altScale.itemSelected(3,0);
+        check(altScale.getValue()==3 && CarPlaySettingsUi.getAltScale()==3,"wireless rate cap selection");
+        com.luka.carplay.bus.CarplayBus bus = com.luka.carplay.bus.CarplayBus.getInstance();
+        byte[][] sticky=(byte[][])field(bus.getClass(),"stickyOutbound").get(bus);
+        byte[] cfg=sticky[bus.CMD_ALT_CFG];
+        check(cfg.length==5 && cfg[4]==3,"reconnect must replay the requested profile");
         altScale.itemSelected(99,0);
+        check(sticky[bus.CMD_ALT_CFG][4]==0,"invalid choice must restore Standard on reconnect");
         check(CarPlaySettingsUi.getAltScale()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"invalid itemSelected must clamp to Standard");
         check(altScale.getValue()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"model value must clamp to Standard");
     }
@@ -172,6 +179,13 @@ public final class CarPlaySettingsAvailabilityTest {
             MenuItemController scaleRow=(MenuItemController)scaleViews[0];
             check(scaleRow.getType()==MenuItemController.TYPE_COMBO_BOX,"alt_scale must be a combo");
             check(menu.getChild(12)==scaleRow,"alt_scale must sit right after Apple Maps View under Cluster & Navigation");
+            int[] ids=scaleRow.getTextIds();
+            check(ids.length==4 && ids[2]==CarPlaySettingsUi.TEXT_ALT_SCALE_COMPACT,"keep all original choices");
+            for (String method : new String[]{"getText","getAltText"}) {
+                String label=(String)invoke(factory,method,new Class[]{int.class},ids[3]);
+                check(label.contains("15") && label.contains("Wi-Fi"),"missing wireless profile label");
+                check(((Integer)invoke(factory,method+"Status",new Class[]{int.class},ids[3]))==8,"profile status");
+            }
             check(CarPlaySettingsUi.getAltScale()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"alt_scale must default to Standard");
             HMIView[] destViews=screen.findViews(CarPlaySettingsUi.MODEL_DEST_SHARING);
             check(destViews!=null && destViews.length==1,"missing destination sharing row");
