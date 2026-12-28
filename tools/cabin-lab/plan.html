@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CarPlay • Замеры в салоне</title>
+<style>
+*{box-sizing:border-box}body{max-width:1060px;margin:0 auto;padding:24px;background:#f3f5f7;color:#142638;font:16px/1.5 system-ui,sans-serif}
+header,section{padding:22px 26px;margin:14px 0;border-radius:16px;background:white}header{background:#0d2939;color:white}
+h1,h2,p{margin:0 0 10px}h1{font-size:30px}h2{font-size:21px}small{font-size:14px}strong{color:#096957}
+header small{color:#86e9d2;letter-spacing:1px}input,textarea,button{font:inherit;padding:7px;border:1px solid #bdc9d3;border-radius:6px;max-width:100%}
+input:not([type=checkbox]),textarea{width:100%;background:#f8fafc}button{background:#106754;color:#fff;cursor:pointer;padding:10px 18px}
+label{display:block;margin:5px 0}input[type=checkbox]{width:18px;height:18px;vertical-align:middle;accent-color:#106754}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px}td,th{text-align:left;padding:8px;border-bottom:1px solid #dde3eb}
+table{border-collapse:collapse;width:100%}th{font-size:14px}td:nth-child(1){font-weight:bold;white-space:nowrap}td:last-child{width:28%}
+.box{overflow:auto}ol,ul{padding-left:20px;margin:6px 0}li{margin:5px 0}footer{padding:12px 0}output{margin-left:12px}
+@page{size:A4;margin:12mm}
+@media print{body{padding:0;font-size:9.5pt;line-height:1.27}h1{font-size:21px}h2{font-size:17px}small{font-size:9pt}
+.grid{grid-template-columns:1fr 1fr;gap:2px 12px}input,textarea{font-size:12px;padding:4px}label{margin:3px 0}
+section:nth-of-type(3){break-before:page}
+header,section{margin:0;padding:5px;color:#111;background:white}header small{color:#111}section{break-inside:avoid}footer{display:none}td,th{padding:4px}}
+</style>
+<header><small>MHI2Q  /  CARPLAY  /  J525</small><h1>Где звучит голос?</h1>
+<p>Протокол для припаркованной машины. Сравниваем исходные каналы, цифровой выход и звук у головы слушателя. Цель — отличить особенности записи от обработки и акустики салона.</p>
+<small>ОФЛАЙН-ЛИСТ • УПРАВЛЕНИЕ ЗАПИСЬЮ И ВОСПРОИЗВЕДЕНИЕМ ВЫПОЛНЯЕТСЯ ОТДЕЛЬНО</small></header>
+<section><h2>01 &nbsp; До выезда</h2>
+<div class="grid" id="meta"></div>
+<label>Трек, версия, таймкод вокальной фразы и исходные настройки
+<textarea id="source" rows="2" placeholder="Записать громкость MMI, Focus, баланс, фейдер, тембр, три профиля и Sound Check. Удобно снять экран."></textarea></label>
+<label><input type="checkbox" id="pre"> На Mac выбран USB-микрофон, проверена запись без обработки, усиление зафиксировано. Калибровка соответствует ориентации капсюля.</label>
+<label><input type="checkbox" id="path"> На стенде проверены тестовые файлы, порядок каналов и запись обеих цифровых точек. Для 5.1.2 используется совместимая конфигурация J525.</label>
+<label><input type="checkbox" id="sync"> Короткий контрольный прогон дал три читаемых файла, общие метки, верный формат и отсутствие пропусков или перегрузки.</label>
+<p><strong>Если формат не подтверждён,</strong> записать фактический формат. Многоканальный WAV и логотип в приложении сами по себе не подтверждают, что iPhone передал 5.1.2.</p></section>
+<section><h2>02 &nbsp; Три записи каждого прогона</h2>
+<ol><li><b>A · Вход.</b> Декодированный PCM потока iPhone на MMI до обработки. Сохранить реальный порядок каналов, частоту и счётчики кадров. Для 2.0 проверить, какой путь активен — буферизованный или realtime.</li>
+<li><b>B · Выход.</b> PCM после обработки модуля с учётом реально принятых QSA кадров. Отмечать частичные записи, паузы, повторы, смену формата и пропуски. На external_512 выход может оставаться восьмиканальным для всех трёх источников.</li>
+<li><b>C · Салон.</b> Непрерывная запись USB-микрофона на Mac. Начинать до воспроизведения, заканчивать после затухания. Для каждого положения сохранять отдельный дубль.</li></ol>
+<p>Первая проба на малой громкости. Машина стоит, окна закрыты, климат и посторонние источники звука выключены. Записать тишину. Одинаковые положение сидений, громкость, ориентация капсюля и расположение людей. Исходные настройки сохранить до любых изменений.</p>
+<p>Для тестовых сигналов использовать одинаковую опорную метку через один фронтальный канал в начале и конце. Оценить задержку и дрейф частот Mac и MMI. На музыке проверить совпадение фразы в нескольких окнах. Не выравнивать каждый канал отдельно до измерения разницы прихода.</p></section>
+<section><h2>03 &nbsp; Матрица прогонов</h2>
+<p>Сначала воспроизвести жалобу как есть. Затем выставить баланс и фейдер по центру, Focus All при наличии, тембр нейтральный, Spatial Audio On, Centre и Rear по 0 дБ. Открыть Sound → Sound effects → Sound processing. Проверить активный профиль после каждого переключения. Менять один параметр за раз.</p>
+<div class="box"><table><thead><tr><th>Дубль</th><th>Что меняем</th><th>Водитель</th><th>Пассажир</th><th>Формат / файл / голос</th></tr></thead><tbody id="runs"></tbody></table></div>
+<p><small>Отметка означает пригодную запись. Буквы D и P в имени файла обозначают водительское и пассажирское места. Для проверки каждой стороны головы повторить с суффиксами L и R. Повторить базовый прогон в конце и проверить воспроизводимость.</small></p></section>
+<section><h2>04 &nbsp; Как интерпретировать</h2>
+<ul><li>Для известного сигнала измерить каждый канал отдельно свипом в его рабочем диапазоне, включая LFE отдельно. Использовать один и тот же голос в C, L, R и симметрично в L+R с согласованным уровнем. В стерео C отсутствует. Сравнивать измерения только при подтверждённой раскладке.</li>
+<li>A → B. Сопоставить каналы по названиям и времени, учесть общую нормализацию, тримы и бас-менеджмент. Проверить попадание сигнала C в L/R, симметрию, потери и клиппинг.</li>
+<li>B → C. Для каждого места сравнить уровень, АЧХ и относительное время прихода. Одиночный микрофон даёт суммарный отклик. Для разделения вкладов нужны отдельные тестовые сигналы. Музыка сама по себе не доказывает распределение по динамикам.</li>
+<li>Если смещается только L+R, проверить фантомный центр. Если смещается и одиночный C при чистом B, проверить тракт после QSA, профиль усилителя и салон. Сопоставить с оценкой слушателя на обоих местах.</li></ul>
+<label>Итоги и номера повторов<textarea id="notes" rows="3"></textarea></label>
+<label><input type="checkbox" id="restore"> Исходные настройки возвращены. Диагностическая запись выключена, результаты сохранены локально.</label>
+</section>
+<footer><button id="save">Сохранить протокол JSON</button> <button id="print">Печать / PDF</button><output id="progress"></output>
+<p><small>Сохранить перед закрытием окна. Этот лист не обращается к сети, микрофону или автомобилю.</small></p></footer>
+<script>
+const by=id=>document.getElementById(id);
+const fields={vehicle:'Автомобиль, усилитель, прошивка J525',build:'Версия MMI и сборка CarPlay',iphone:'iPhone, iOS, приложение, USB / Wi-Fi',mic:'Микрофон, калибровка и ориентация',gain:'Частота, усиление микрофона, громкость MMI',position:'Положение микрофона и сидений'};
+for(const [id,title] of Object.entries(fields))by('meta').insertAdjacentHTML('beforeend','<label>'+title+'<input id="'+id+'"></label>');
+const tests=[
+['REF','Проблемная фраза с исходными настройками'],
+['A0','5.1.2 · Height bass management Off. По каналам и голос C против L+R'],
+['A1','5.1.2 · A0 с Height bass management On'],
+['A2','5.1.2 · A0 с Centre +3 дБ, бас-менеджмент Off'],
+['B0','5.1 · Высота Off, Surround минимум. По каналам и голос C против L+R'],
+['B1','5.1 · B0 с высотой 0 дБ при наличии'],
+['C0','2.0 · UpMix Off, Surround минимум. L, R и голос L+R'],
+['C1','2.0 · UpMix Normal, высота Off'],
+['C2','2.0 · UpMix Intense, высота Off'],
+['RPT','Повтор A0 без изменений']];
+by('mic').value='Dayton Audio iMM-6C · @@SERIAL@@.txt';
+for(const [id,name] of tests){
+ const cell=s=>'<td><input type="checkbox" id="'+id+'_'+s+'" aria-label="'+id+' '+s+'"></td>';
+ by('runs').insertAdjacentHTML('beforeend','<tr><td>'+id+'</td><td>'+name+'</td>'+cell('D')+cell('P')+'<td><input id="'+id+'_note" aria-label="'+id+' заметка"></td></tr>');
+}
+function refresh(){by('progress').textContent='Отмечено '+document.querySelectorAll('#runs input:checked').length+' из '+document.querySelectorAll('#runs input[type=checkbox]').length;}
+document.addEventListener('change',refresh);refresh();
+by('print').onclick=()=>window.print();
+by('save').onclick=()=>{
+ const data={created:new Date().toISOString(),fields,tests,values:{}};
+ for(const el of document.querySelectorAll('input,textarea'))data.values[el.id]=el.type==='checkbox'?el.checked:el.value;
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+ a.download='carplay-cabin-'+Date.now()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+};
+</script></html>

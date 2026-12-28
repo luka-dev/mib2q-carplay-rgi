@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data:; worker-src data:; style-src 'unsafe-inline'; media-src 'self' blob: file:">
+<title>Cabin USB · Измерение аудиосистемы</title>
+<style>
+*{box-sizing:border-box}
+body{background:#f3f4f1;color:#172f33;font:15px/1.5 system-ui,sans-serif;margin:0}
+main{max-width:1110px;margin:auto;padding:30px 25px 80px}
+header,.line{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+header{justify-content:space-between;margin-bottom:24px}
+.brand{font-weight:800;font-size:23px;letter-spacing:-.8px}
+.brand svg{vertical-align:middle;margin-right:10px}
+small,label,p,summary{font-size:14px;color:#506568}
+a{color:#00665d;font-weight:600;text-underline-offset:3px}
+h1,h2,p{margin:0 0 12px}
+h1{font-size:clamp(24px,3.2vw,38px);letter-spacing:-1px;line-height:1.18}
+h2{font-size:19px;letter-spacing:-.45px}
+.grid,.fields{display:grid;gap:16px;grid-template-columns:1fr 1fr}
+.fields{grid-template-columns:repeat(3,1fr);margin-bottom:12px}
+section{border-radius:18px;background:white;border:1px solid #dce2dd;padding:21px;margin-top:16px;min-width:0}
+label{display:block;font-weight:550}
+select,input,button,.button{min-width:0;max-width:100%;border:1px solid #c8d4d1;border-radius:9px;padding:10px 12px;color:#193337;background:white;font:inherit}
+select,input{display:block;width:100%;margin-top:4px}
+input[type=file]{font-size:13px;padding:8px;margin-bottom:10px}
+button,.button,summary{cursor:pointer;font-weight:600}
+button:hover,.button:hover{filter:brightness(.94)}
+button:disabled{cursor:default;opacity:.42}
+.primary{background:#007366;color:white;border-color:transparent}
+.stop{background:#b83230;color:white;border-color:transparent}
+#studio{background:#122f36;color:#fafaf5}
+#studio label,#studio small,#studio p{color:#c6dbdc}
+#studio a{color:#74dfcc}
+#studio select{background:#24444b;color:white;border-color:#48656a}
+#studio .line{margin-top:14px}
+#meter{background:#40565d;border-radius:4px;height:9px;margin:16px 0 0;overflow:hidden}
+#bar{background:#59deb6;width:0;height:100%}
+#timer,#peak,table{font-variant-numeric:tabular-nums}
+#timer{margin-left:auto;font-size:18px}
+#msg{margin-top:15px;font-weight:600}
+.bad{color:#ac3522}
+#notice{color:#8e4c10;white-space:pre-line}
+#graph svg{display:block;width:100%;height:auto}
+#legend span{margin-right:14px;font-weight:700}
+.scroll{overflow:auto}
+table{border-collapse:collapse;width:100%;text-align:right;margin:12px 0;font-size:14px;white-space:nowrap}
+td,th{padding:7px 8px;border-bottom:1px solid #e3e8e6}
+th{background:#f3f6f5;font-size:13px}
+td:first-child,th:first-child{text-align:left}
+details{margin-top:14px}
+details p{margin-top:10px}
+summary{color:#007366}
+[hidden]{display:none!important}
+@media(max-width:750px){.grid,.fields{grid-template-columns:1fr;gap:4px}main{padding:16px}section{padding:16px}}
+@media print{body{background:white}header,.grid,.controls,#msg,details,button,.button{display:none!important}main{padding:0}section{break-inside:avoid;padding:8px}table{font-size:11px}td,th{padding:4px}}
+</style>
+<main>
+<header><div class="brand"><svg width="40" height="34" viewBox="0 0 40 34" aria-hidden="true"><path d="M3 14v6m7-12v18M17 3v28m7-20v12m7-17v22m7-14v6" stroke="#007366" stroke-width="4" stroke-linecap="round"/></svg>Cabin <small> / MHI2Q</small></div>
+<div class="line"><a href="plan.html" target="_blank">Журнал поездки</a><a href="plan.pdf" target="_blank">План PDF</a></div></header>
+<h1>Где звучит голос?</h1>
+<p>Сравните вход CarPlay, выход MMI и звук на уровне ушей. Все данные остаются на этом компьютере.</p>
+<section>
+<div class="fields">
+<label>Место<select id="seat"><option value="D">Водитель</option><option value="P">Пассажир</option><option value="D-L">Водитель · левое ухо</option><option value="D-R">Водитель · правое ухо</option><option value="P-L">Пассажир · левое ухо</option><option value="P-R">Пассажир · правое ухо</option><option value="M">Между сиденьями</option></select></label>
+<label>Профиль из журнала<select id="profile">
+<option value="C0">C0 · UpMix Off</option><option value="C1">C1 · UpMix Normal</option><option value="C2">C2 · UpMix Intense</option>
+<option value="B0">B0 · Высота Off</option><option value="B1">B1 · Высота 0 дБ</option>
+<option value="A0">A0 · HBM Off</option><option value="A1">A1 · HBM On</option><option value="A2">A2 · Centre +3 дБ, HBM Off</option>
+<option value="RPT">RPT · Повтор A0</option><option value="REF">REF · Исходные настройки</option></select></label>
+<label>Материал<select id="mode"><option value="2">2.0 · стерео</option><option value="6">5.1 · объёмный</option><option value="8">5.1.2 · с высотой</option><option value="music">Фрагмент без меток</option></select></label>
+</div>
+<label>Условия дубля<input id="notes" placeholder="Громкость MMI, усиление микрофона, настройки, трек и таймкод"></label>
+<details><summary>Как воспроизвести сигнал</summary>
+<p>Передайте WAV на iPhone и воспроизведите через CarPlay с небольшой громкости. Профиль здесь служит меткой. Настройки в машине переключайте вручную. Для проверки входного формата нужен файл A/B. Многоканальный PCM может прийти в стерео.</p>
+<div class="line"><a download href="Signals/Cabin-2.0.wav">2.0 WAV</a><a download href="Signals/Cabin-5.1.wav">5.1 WAV</a><a download href="Signals/Cabin-5.1.2.wav">5.1.2 WAV</a>
+<button id="preview">Стереопроба на Mac</button></div></details>
+</section>
+<div class="grid">
+<section id="studio"><h2>Микрофон · C · USB</h2>
+<p>Dayton iMM-6C · @@SERIAL@@ · 48 кГц</p>
+<label>Вход Mac<select id="device" disabled><option>Сначала разрешите доступ</option></select></label>
+<div class="line"><button id="permission">Найти микрофон</button><button class="primary" disabled id="record">Запись</button><button class="stop" disabled id="stop">Стоп</button></div>
+<div id="meter"><div id="bar"></div></div>
+<div class="line"><small id="peak">Пик за дубль · — дБFS</small><span id="timer">0.0 / 60 с</span></div>
+<div class="line"><a id="saveC" hidden>Сохранить C.wav</a><small id="source"></small></div>
+</section>
+<section><h2>Сопоставление дорожек</h2>
+<label>Вместо живой записи · моно WAV 48 кГц<input type="file" id="micfile" accept=".wav"></label>
+<label>Вход A и выход B · один файл с MMI<input type="file" id="abfile" accept=".cpab"></label>
+<div class="line"><button class="primary" id="run">Анализировать</button><button id="clear">Новый дубль</button></div>
+</section>
+</div>
+<div id="msg" role="status">Начните запись до первой метки. Остановите после затухания второй.</div>
+<section id="results" hidden>
+<h2 id="headline"></h2><p id="caption"></p><p id="balance" style="font-weight:600;color:#00665d"></p><p id="notice"></p>
+<div class="line controls"><button class="primary" id="download">Скачать отчёт JSON</button><button id="print">Печать / PDF</button><button id="saveA">A.wav</button><button id="saveB">B.wav</button></div>
+<div id="sweeps"><div class="fields controls" style="margin-top:18px">
+<label>График<select id="plot"><option value="mag">АЧХ · дБ</option><option value="phase">Фаза · °</option><option value="impulse">Импульс · относит.</option></select></label>
+<label>Канал сигнала<select id="channel"></select></label>
+<label>Сравнить с отчётом JSON<input type="file" id="compare" accept=".json"></label></div>
+<div id="graph"></div><div id="legend"></div><p id="baseline"></p>
+<small>Сигнал → микрофон. Поправка капсюля применена только к АЧХ. Фаза относительно первой метки L. Задержки пиков относительно L.</small></div>
+<div id="tables" class="scroll"></div>
+<p>RMS в дБFS. Сравнивайте места при одинаковых уровнях усиления. Значения микрофона не выражены в дБ SPL. Восьмиканальные подписи условны до проверки изолированными сигналами.</p>
+</section>
+</main>
+<script>
+const SIGNALS=@@SIGNALS@@, CAL=@@CAL@@, SERIAL="@@SERIAL@@";
+@@DSP@@
+@@UI@@
+</script>
+</html>
