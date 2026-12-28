@@ -626,7 +626,7 @@ def check(directory, path, stack, train=None):
     }
 
 
-def install(directory, path, stack, train=None):
+def install(directory, path, stack, train=None, out=None):
     meta, code, state = load_resources(directory)
     if not path.endswith('/devnp-mrvl_wlan-sdiorm.so'):
         raise ValueError('unexpected Wi-Fi target filename')
@@ -657,7 +657,7 @@ def install(directory, path, stack, train=None):
     os.mkdir(lock)
     try:
         backup_once_verified(stock_src, bak)
-        write_atomic(path, patched, pinfo['sha256'])
+        write_atomic(out or path, patched, pinfo['sha256'])
     finally:
         try:
             os.rmdir(lock)
@@ -666,7 +666,7 @@ def install(directory, path, stack, train=None):
     del stock_raw, patched
     gc.collect()
     return 0, {
-        'status': 'installed-on-disk',
+        'status': 'staged' if out else 'installed-on-disk',
         'previous_sha256': cur_sha,
         'target_sha256': pinfo['sha256'],
         'code_load_va': pinfo['code_load_va'],
@@ -707,10 +707,13 @@ def main(argv):
         if len(argv) in (5, 6) and argv[1] in ('check', 'install'):
             fn = check if argv[1] == 'check' else install
             code, result = fn(argv[2], argv[3], argv[4], argv[5] if len(argv) == 6 else None)
+        elif len(argv) == 5 and argv[1] == 'stage':
+            # like install, but the patched driver goes to DRIVER.carplay-staged for the caller to rename
+            code, result = install(argv[2], argv[3], argv[4], out=argv[3] + '.carplay-staged')
         elif len(argv) == 4 and argv[1] in ('restore', 'rollback'):
             code, result = restore(argv[2], argv[3])
         else:
-            print('usage: wifi_runtime.py check|install RES DRIVER IO_PKT [TRAIN] | restore|rollback RES DRIVER')
+            print('usage: wifi_runtime.py check|install|stage RES DRIVER IO_PKT [TRAIN] | restore|rollback RES DRIVER')
             return 1
         print(json.dumps(result))
         return code

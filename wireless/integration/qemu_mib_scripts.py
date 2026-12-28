@@ -138,6 +138,7 @@ SRC=/ramdisk/scripts/install_custom.sh
     echo 'set -u'
     echo 'STOCK_TMP=/tmp'
     echo 'RUN_DIR=/ramdisk/'
+    sed -n '/^SWITCH=$/p;/^MADE=/p;/^activate()/,/^}/p;/^made()/p' "$SRC"
     sed -n '/^backup_once()/,/^}/p' "$SRC"
     sed -n '/^DIO_SENT_IDS=/p;/^DIO_RECV_IDS=/p' "$SRC"
     sed -n '/^add_ids()/,/^}/p;/^del_ids()/,/^}/p;/^add_nmea_speed()/,/^}/p;/^patch_dio()/,/^}/p' "$SRC"

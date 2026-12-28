@@ -3,11 +3,14 @@
 # QNX 6.5 /bin/sh is ksh (pdksh) - stays inside its portable subset.
 #
 # Architecture:
-#   1. Static owned files (hooks, .so, .jar, carplay.env, static startup scripts)
-#      are installed atomically from carplay/root -> "/".
-#   2. System files & firmware binaries are ALWAYS backed up once to <file>.carplay-stock
-#      and patched cleanly from that stock source into <file>.carplay-new.$$ before
-#      atomic rename. Re-running is idempotent; uninstall restores every .carplay-stock.
+#   1. Prepare: static owned files (hooks, .so, .jar, carplay.env, startup scripts) from
+#      carplay/root and every patched system file are written next to their destination as
+#      <file>.carplay-staged. System files & firmware binaries are ALWAYS backed up once to
+#      <file>.carplay-stock and patched cleanly from that stock source. A failure here removes
+#      what was prepared: the running system was not touched.
+#   2. Switch: renames and removals only, so the unit is between two versions for a moment, not
+#      for the length of the install. Re-running is idempotent; uninstall restores every
+#      .carplay-stock. (Staged install design: kamgurgul/mib2q-carplay.)
 #   3. All runtime env knobs live in /mnt/app/root/hooks/carplay.env; startup scripts
 #      are static and never mutated by the installer.
 # Copyright (c) 2026 LuKa (@LuKa_dev)
@@ -83,6 +86,61 @@ $NCM_LUA
 /mnt/system/etc/pf.ppp0.conf
 "
 
+# ---- Staged switch -----------------------------------------------------------
+# While SWITCH names a queue file, activate/remove only queue their change for switch_over.
+# MADE lists the files this run added (backups, marks), which abort_install takes away again.
+SWITCH=
+MADE=/dev/null
+activate() {
+    if [ -z "$SWITCH" ]; then mv -f "$1" "$2"; return; fi
+    mv -f "$1" "$2.carplay-staged" && echo "mv $2" >> "$SWITCH"
+}
+remove() {
+    if [ -z "$SWITCH" ]; then rm -rf "$1"; return; fi
+    echo "rm $1" >> "$SWITCH"
+}
+made() { echo "$1" >> "$MADE"; }
+# The version of a file the unit will run after the switch.
+current() {
+    if [ -n "$SWITCH" ] && [ -e "$1.carplay-staged" ]; then echo "$1.carplay-staged"; else echo "$1"; fi
+}
+
+begin_stage() {
+    SWITCH=/tmp/carplay_switch.$$; MADE=/tmp/carplay_made.$$
+    : > "$SWITCH" && : > "$MADE" || { echo "FAILED create $SWITCH"; exit 1; }
+}
+
+abort_install() {
+    clean_leftovers > /dev/null
+    while IFS= read -r f; do rm -f "$f"; done < "$MADE"
+    rm -f "$SWITCH" "$MADE" "$LIST"; sync
+    echo "FAILED (install): NOTHING WAS CHANGED, the unit runs what it ran before"
+    exit 1
+}
+
+switch_over() {
+    sync   # every prepared file is on disk before the first rename
+    if [ "$WIRELESS_ACTIVE" = 1 ]; then
+        # First, because it can fail and undoes itself. Until the files below are in place the
+        # hook in boot.sh and the block in rc.local find nothing to start.
+        set -- "$RC_LOCAL"; [ -f "$BOOT_SH" ] && set -- "$RC_LOCAL" "$BOOT_SH"
+        /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$@" ||
+            { echo "FAILED wireless autostart install ($*)"; abort_install; }
+    fi
+    echo "Switching to the prepared files..."
+    failed=0
+    while read -r op f; do
+        case $op in
+            mv) [ ! -e "$f.carplay-staged" ] || mv -f "$f.carplay-staged" "$f" || { echo "FAILED activate $f"; failed=1; } ;;
+            restore) mv -f "$f.carplay-stock" "$f" || { echo "FAILED restore $f"; failed=1; } ;;
+            rm) rm -rf "$f" || echo "  WARN could not remove $f" ;;
+        esac
+    done < "$SWITCH"
+    rm -f "$SWITCH" "$MADE"; SWITCH=; MADE=/dev/null
+    sync
+    [ "$failed" = 0 ] || { echo "FAILED (install): run the install again, or the uninstaller"; return 1; }
+}
+
 # ---- Core primitives ---------------------------------------------------------
 mode_for() {
     case $1 in
@@ -106,14 +164,14 @@ same_text() { [ -f "$1" ] && [ -f "$2" ] && [ "$(cat "$1")" = "$(cat "$2")" ]; }
 backup_once() {
     [ -e "$2" ] && return 0
     _btmp=$2.tmp.$$
-    cp -p "$1" "$_btmp" && mv -f "$_btmp" "$2" || { rm -f "$_btmp"; echo "FAILED backup $2"; return 1; }
+    cp -p "$1" "$_btmp" && made "$2" && mv -f "$_btmp" "$2" || { rm -f "$_btmp"; echo "FAILED backup $2"; return 1; }
 }
 
 install_one() {
     src=$1; dst=$2; mode=$3; dir=${dst%/*}
     mkdir -p "$dir" || { echo "FAILED mkdir $dir"; return 1; }
     tmp=$dst.carplay-new.$$
-    cp -p "$src" "$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$dst" ||
+    cp -p "$src" "$tmp" && chmod "$mode" "$tmp" && activate "$tmp" "$dst" ||
         { rm -f "$tmp"; echo "FAILED install $dst"; return 1; }
 }
 
@@ -121,7 +179,7 @@ install_one() {
 commit_patched() {
     tmp=$1; dst=$2; mode=$3
     backup_once "$dst" "$dst.carplay-stock" || { rm -f "$tmp"; return 1; }
-    chmod "$mode" "$tmp" && mv -f "$tmp" "$dst" || { rm -f "$tmp"; echo "FAILED activate $dst"; return 1; }
+    chmod "$mode" "$tmp" && activate "$tmp" "$dst" || { rm -f "$tmp"; echo "FAILED activate $dst"; return 1; }
 }
 
 # Clean stock input for text config patches: always read .carplay-stock when present.
@@ -417,7 +475,8 @@ gate_audio() {
     else
         echo "  Vehicle name (5F coding 0xF1): unreadable -> $CAR_NAME"
     fi
-    [ -f "$ENV_FILE" ] || { echo "  WARN no $ENV_FILE to update audio profile"; return 0; }
+    env_in=$(current "$ENV_FILE")
+    [ -f "$env_in" ] || { echo "  WARN no $ENV_FILE to update audio profile"; return 0; }
     tmp=$ENV_FILE.carplay-new.$$
     : > "$tmp" || { echo "FAILED create $tmp"; return 1; }
     while IFS= read -r line || [ -n "$line" ]; do
@@ -427,7 +486,7 @@ gate_audio() {
             "export CP_VEHICLE_DISPLAY_NAME="*) line="export CP_VEHICLE_DISPLAY_NAME=\"\${CP_VEHICLE_DISPLAY_NAME:-$CAR_NAME}\"" ;;
         esac
         printf '%s\n' "$line"
-    done < "$ENV_FILE" > "$tmp" || { rm -f "$tmp"; return 1; }
+    done < "$env_in" > "$tmp" || { rm -f "$tmp"; return 1; }
     [ "$(grep -c '^export AUDIO_AMP_MODE=' "$tmp")" = 1 ] ||
         { rm -f "$tmp"; echo "FAILED: missing AUDIO_AMP_MODE in $ENV_FILE"; return 1; }
     if [ "$(grep -c '^export SDS_EXT_RECOGNIZER=' "$tmp")" = 0 ]; then
@@ -436,7 +495,7 @@ gate_audio() {
     if [ "$(grep -c '^export CP_VEHICLE_DISPLAY_NAME=' "$tmp")" = 0 ]; then
         printf 'export CP_VEHICLE_DISPLAY_NAME="${CP_VEHICLE_DISPLAY_NAME:-%s}"\n' "$CAR_NAME" >> "$tmp" || { rm -f "$tmp"; return 1; }
     fi
-    chmod 644 "$tmp" && mv -f "$tmp" "$ENV_FILE" || { rm -f "$tmp"; echo "FAILED activate $ENV_FILE"; return 1; }
+    chmod 644 "$tmp" && activate "$tmp" "$ENV_FILE" || { rm -f "$tmp"; echo "FAILED activate $ENV_FILE"; return 1; }
 }
 
 # ---- Unified binary patch helper (binpatch.py) -------------------------------
@@ -504,7 +563,7 @@ backup_si_stock() {
     _btmp=$SI_BIN.carplay-stock.tmp.$$
     rm -f "$_btmp"
     "$mp" -X heapsize=32M "$RES/stock_guard.py" --make-si-stock "$SI_BIN" "$_btmp" &&
-        chmod 755 "$_btmp" && mv -f "$_btmp" "$SI_BIN.carplay-stock" || {
+        chmod 755 "$_btmp" && made "$SI_BIN.carplay-stock" && mv -f "$_btmp" "$SI_BIN.carplay-stock" || {
         rm -f "$_btmp"
         echo "FAILED backup $SI_BIN.carplay-stock"
         return 1
@@ -524,7 +583,7 @@ patch_si() {
     "$mp" -X heapsize=8M "$RES/binpatch.py" smartphone_integrator "$SI_BIN" "$SI_BIN.carplay-new" >/dev/null; rc=$?
     case $rc in
         0) backup_si_stock || { rm -f "$SI_BIN.carplay-new"; return 1; }
-           chmod 755 "$SI_BIN.carplay-new" && mv -f "$SI_BIN.carplay-new" "$SI_BIN" || {
+           chmod 755 "$SI_BIN.carplay-new" && activate "$SI_BIN.carplay-new" "$SI_BIN" || {
                rm -f "$SI_BIN.carplay-new"; echo "FAILED activate $SI_BIN"; return 1
            }
            echo "  $SI_BIN (USB reconnect fix patched in)"
@@ -623,10 +682,7 @@ patch_deva() {
                         echo "  $ACDB_FILE already patched (8-slot 5.1.2)"
                     fi
                     if [ "$rc" = 0 ]; then
-                        if ! commit_patched "$DEVA_LIB.carplay-new" "$DEVA_LIB" 755; then
-                            [ "$acdb_state" = 1 ] && [ -f "$ACDB_FILE.carplay-stock" ] && mv -f "$ACDB_FILE.carplay-stock" "$ACDB_FILE"
-                            return 1
-                        fi
+                        commit_patched "$DEVA_LIB.carplay-new" "$DEVA_LIB" 755 || return 1
                         echo "  $DEVA_LIB (8ch 5.1.2 PCM + 48kHz nav + 24kHz voice/calls patched in)"
                     else
                         rm -f "$DEVA_LIB.carplay-new"
@@ -641,7 +697,7 @@ patch_deva() {
     fi
 
     # Preflight ACDB before switching deva from 8ch to 6ch so we never leave a
-    # mixed 6ch deva + 8ch ACDB pair if the ACDB backup is missing or mv fails.
+    # mixed 6ch deva + 8ch ACDB pair if the ACDB backup is missing.
     deva_was_8=0
     acdb_was_8=0
     if find_mp 2>/dev/null; then
@@ -666,31 +722,20 @@ patch_deva() {
             fi
         fi
     fi
-    deva_prev_tmp=
-    if [ "$deva_was_8" = 1 ] && [ "$acdb_was_8" = 1 ]; then
-        deva_prev_tmp=$DEVA_LIB.carplay-prev8.$$
-        cp -p "$DEVA_LIB" "$deva_prev_tmp" || { rm -f "$deva_prev_tmp"; echo "FAILED rollback: could not snapshot $DEVA_LIB"; return 1; }
-    fi
     apply_binpatch deva "$DEVA_LIB" 755 "6ch PCM + 48kHz nav + 24kHz voice/calls" deva_512; rc=$?
     case $rc in
         0|3) DEVA_PATCHED=1; DEVA_CHANNELS=6 ;;
-        1)   [ -n "$deva_prev_tmp" ] && rm -f "$deva_prev_tmp"; return 1 ;;
+        1)   return 1 ;;
         *)
-            [ -n "$deva_prev_tmp" ] && rm -f "$deva_prev_tmp"
             if [ "$deva_was_8" = 1 ]; then
                 echo "FAILED rollback: $DEVA_LIB stays 8ch (5.1.2) while 6ch patch failed (rc=$rc)"
                 return 1
             fi ;;
     esac
     if [ "$acdb_was_8" = 1 ]; then
-        if ! mv -f "$ACDB_FILE.carplay-stock" "$ACDB_FILE"; then
-            [ -n "$deva_prev_tmp" ] && { mv -f "$deva_prev_tmp" "$DEVA_LIB" 2>/dev/null || rm -f "$deva_prev_tmp"; }
-            echo "FAILED rollback: could not restore stock $ACDB_FILE (5.1); restored prior $DEVA_LIB"
-            return 1
-        fi
-        echo "  restored $ACDB_FILE (5.1)"
+        echo "restore $ACDB_FILE" >> "$SWITCH"
+        echo "  $ACDB_FILE goes back to stock (5.1)"
     fi
-    [ -n "$deva_prev_tmp" ] && rm -f "$deva_prev_tmp"
     return 0
 }
 
@@ -777,7 +822,7 @@ ncm_lua() {
 # which the uninstaller would then restore.
 backup_from() {
     _btmp=$2.carplay-stock.tmp.$$
-    cp "$1" "$_btmp" && chmod $(mode_for "$2") "$_btmp" && sync && mv -f "$_btmp" "$2.carplay-stock" ||
+    cp "$1" "$_btmp" && chmod $(mode_for "$2") "$_btmp" && made "$2.carplay-stock" && sync && mv -f "$_btmp" "$2.carplay-stock" ||
         { rm -f "$_btmp"; echo "FAILED backup $2"; return 1; }
 }
 patch_ncm() {
@@ -795,7 +840,7 @@ patch_ncm() {
         fi
         if same_text "$dest" "$RES/ncm/payload/$n"; then echo "  $dest already fenced"; continue; fi
         tmp=$dest.carplay-new.$$
-        cp "$RES/ncm/payload/$n" "$tmp" && chmod $(mode_for "$dest") "$tmp" && mv -f "$tmp" "$dest" ||
+        cp "$RES/ncm/payload/$n" "$tmp" && chmod $(mode_for "$dest") "$tmp" && activate "$tmp" "$dest" ||
             { echo "FAILED install $dest"; rm -f "$tmp"; return 1; }
         echo "  $dest"
     done
@@ -811,7 +856,7 @@ patch_ncm() {
         grep -q 'iopkt_instance .. " $(busno)' "$dest" && src=$RES/ncm/stock/${dest##*/}
         backup_from "$src" "$dest" || { rm -f "$tmp"; return 1; }
     fi
-    chmod $(mode_for "$dest") "$tmp" && mv -f "$tmp" "$dest" || { echo "FAILED install $dest"; rm -f "$tmp"; return 1; }
+    chmod $(mode_for "$dest") "$tmp" && activate "$tmp" "$dest" || { echo "FAILED install $dest"; rm -f "$tmp"; return 1; }
     echo "  $dest (NCM commands patched)"
 }
 
@@ -947,7 +992,7 @@ patch_dio() {
         rm -f "$tmp"; echo "  dio_manager.json IDs already registered"; return 0
     fi
     backup_once "$DIO" "$DIO.carplay-stock" || { rm -f "$tmp"; return 1; }
-    chmod 644 "$tmp" && mv -f "$tmp" "$DIO" && echo "  dio_manager.json: all hook message IDs registered$nmea_note"
+    chmod 644 "$tmp" && activate "$tmp" "$DIO" && echo "  dio_manager.json: all hook message IDs registered$nmea_note"
 }
 
 # ---- lang_data.zip: CarPlay MMI labels (preserves foreign slots; idempotent) -
@@ -955,14 +1000,12 @@ patch_lang() {
     find_mp || { echo "  WARN no M.I.B. micropython - CarPlay settings rows will have NO labels"; return 0; }
     [ -f "$LANG_ZIP" ] || { echo "  WARN no $LANG_ZIP - CarPlay settings rows will have NO labels"; return 0; }
     backup_once "$LANG_ZIP" "$LANG_ZIP.carplay-stock" || return 0
-    rm -f "$LANG_ZIP.carplay-new"
-    if "$mp" -X heapsize=32M "$RES/carplay_lang.py" "$LANG_ZIP" || "$mp" "$RES/carplay_lang.py" "$LANG_ZIP"; then
-        chmod 644 "$LANG_ZIP" 2>/dev/null || true
-    else
-        rm -f "$LANG_ZIP.carplay-new"
-        chmod 644 "$LANG_ZIP" 2>/dev/null || true
-        echo "  WARN CarPlay texts not added - settings rows will have NO labels"
-    fi
+    tmp=$LANG_ZIP.carplay-new.$$
+    cp -p "$LANG_ZIP" "$tmp" &&
+        { "$mp" -X heapsize=32M "$RES/carplay_lang.py" "$tmp" || "$mp" "$RES/carplay_lang.py" "$tmp"; } &&
+        chmod 644 "$tmp" && activate "$tmp" "$LANG_ZIP" && return 0
+    rm -f "$tmp" "$tmp.carplay-new"
+    echo "  WARN CarPlay texts not added - settings rows will have NO labels"
 }
 
 # ---- Wi-Fi runtime latency patcher -------------------------------------------
@@ -971,9 +1014,13 @@ wifi_runtime_action() {
     find_mp || { echo "  FAILED no MicroPython for verified Wi-Fi operation"; return 1; }
     [ -f "$RES/wifi_runtime.py" ] || { echo "  FAILED missing verified Wi-Fi helper"; return 1; }
     "$mp" -X heapsize=16M "$RES/wifi_runtime.py" "$1" "$RES/wifi/runtime" "$WIFI_SO" "$WIFI_STACK"; rc=$?
+    [ "$1$rc" = stage0 ] && echo "mv $WIFI_SO" >> "$SWITCH"
     case $rc in 0|3|4) return 0 ;; *) echo "  FAILED verified Wi-Fi operation; file preserved"; return 1 ;; esac
 }
-patch_wifi() { wifi_runtime_action install; }
+patch_wifi() {
+    [ -e "$WIFI_SO.carplay-stock" ] || made "$WIFI_SO.carplay-stock"
+    wifi_runtime_action stage
+}
 
 # ---- Optional imported MFi identity for hub-less units (/mnt/app/root/hooks/mfi)
 MFI_LIB_PATH=/mnt/app/root/lib-target:/eso/lib:/mnt/app/usr/lib:/mnt/app/armle/lib:/mnt/app/armle/lib/dll:/mnt/app/armle/usr/lib
@@ -992,7 +1039,7 @@ probe_hardware_mfi() {
     fi
     [ "$(uname -s 2>/dev/null)" = QNX ] || return 0
     _wd=
-    for _c in /mnt/app/root/hooks/wireless-daemon "$RES/wireless/hooks/wireless-daemon"; do
+    for _c in "$(current /mnt/app/root/hooks/wireless-daemon)" "$RES/wireless/hooks/wireless-daemon"; do
         [ -x "$_c" ] && { _wd=$_c; break; }
     done
     [ -n "$_wd" ] || return 0
@@ -1010,7 +1057,7 @@ verify_mfi_pair() {
     _vcert=$1; _vkey=$2
     _chk=${CARPLAY_MFI_CHECK:-}
     if [ -z "$_chk" ] && [ "$(uname -s 2>/dev/null)" = QNX ]; then
-        for _c in /mnt/app/root/hooks/wireless-daemon "$RES/wireless/hooks/wireless-daemon"; do
+        for _c in "$(current /mnt/app/root/hooks/wireless-daemon)" "$RES/wireless/hooks/wireless-daemon"; do
             [ -x "$_c" ] && { _chk=$_c; break; }
         done
     fi
@@ -1028,8 +1075,7 @@ mfi_file_ok() {
 }
 
 install_mfi_pair() {
-    _src=$1; _had=0
-    [ -f "$MFI_DIR/certificate.p7b" ] && [ -f "$MFI_DIR/identity.pk8" ] && _had=1
+    _src=$1
     if ! mfi_file_ok "$_src/certificate.p7b" 1280 || ! mfi_file_ok "$_src/identity.pk8" 2048; then
         echo "FAILED invalid MFi file size in $_src (cert <=1280B, key <=2048B)"
         return 1
@@ -1043,10 +1089,9 @@ install_mfi_pair() {
     mkdir -p "$MFI_DIR" && chmod 700 "$MFI_DIR" &&
         cp "$_src/certificate.p7b" "$_ctmp" && chmod 600 "$_ctmp" &&
         cp "$_src/identity.pk8" "$_ktmp" && chmod 600 "$_ktmp" &&
-        mv -f "$_ctmp" "$MFI_DIR/certificate.p7b" &&
-        mv -f "$_ktmp" "$MFI_DIR/identity.pk8" || {
+        activate "$_ctmp" "$MFI_DIR/certificate.p7b" &&
+        activate "$_ktmp" "$MFI_DIR/identity.pk8" || {
         rm -f "$_ctmp" "$_ktmp"
-        [ "$_had" = 0 ] && rm -rf "$MFI_DIR"
         echo "FAILED import MFi identity from $_src"
         return 1
     }
@@ -1059,7 +1104,7 @@ install_mfi_identity() {
     probe_hardware_mfi
     if [ "$MFI_CHIP" = present ]; then
         if [ -d "$MFI_DIR" ]; then
-            rm -rf "$MFI_DIR"
+            remove "$MFI_DIR"
             echo "  MFi: hardware coprocessor detected -> removed unused file MFi identity (using stock MFi chip)"
         elif [ -e "$MFI_SRC/certificate.p7b" ] || [ -e "$MFI_SRC/identity.pk8" ]; then
             echo "  MFi: hardware coprocessor detected -> skipped $MFI_SRC (file MFi not needed)"
@@ -1101,7 +1146,7 @@ patch_wireless() {
         { echo "FAILED wireless payload verification"; return 1; }
 
     ap_profile=/tmp/airplay210.profile.$$; rm -f "$ap_profile"
-    "$mp" -X heapsize=16M "$RES/wireless_install.py" check-airplay "$AIRPLAY_LIB" "$ap_profile"; rc=$?
+    "$mp" -X heapsize=16M "$RES/wireless_install.py" check-airplay "$(current "$AIRPLAY_LIB")" "$ap_profile"; rc=$?
     case $rc in
         0) [ -s "$ap_profile" ] || { rm -f "$ap_profile"; echo "FAILED wireless AirPlay receiver profile was not written"; return 1; } ;;
         4) rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped for ${TRAIN:-unknown train} (AirPlay receiver check) - wired CarPlay active"; return 0 ;;
@@ -1114,7 +1159,7 @@ patch_wireless() {
         4) rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped (btstack layout unsupported) - wired CarPlay active"; return 0 ;;
         *) rm -f "$ap_profile"; echo "FAILED wireless btstack compatibility check"; return 1 ;;
     esac
-    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" check "$SI_BIN"; rc=$?
+    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" check "$(current "$SI_BIN")"; rc=$?
     case $rc in
         0|3) ;;
         4) rm -f "$ap_profile"; echo "  WARN wireless CarPlay skipped (smartphone_integrator layout unsupported) - wired CarPlay active"; return 0 ;;
@@ -1128,85 +1173,36 @@ patch_wireless() {
     install_one "$ap_profile" "$AIRPLAY_PROFILE" 644; rc=$?; rm -f "$ap_profile"
     [ "$rc" -eq 0 ] || return 1
 
-    # Always patch wireless btstack & SI from clean .carplay-stock backups when
-    # present, deferring backup creation until activation so a failed first-time
-    # staging never leaves .carplay-stock behind and suppresses the retry reset.
-    bt_src=$BT_BIN; [ -e "$BT_BIN.carplay-stock" ] && bt_src=$BT_BIN.carplay-stock
-    si_src=$SI_BIN; [ -e "$SI_BIN.carplay-stock" ] && si_src=$SI_BIN.carplay-stock
-    mkdir -p "$SI_WIRELESS_DIR" || { echo "FAILED mkdir $SI_WIRELESS_DIR"; return 1; }
-    rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"
+    # The backup of btstack marks a finished first install: note the pairing reset that install
+    # owes before making it, or a power cut in between would lose the reset.
+    mkdir -p "$SI_WIRELESS_DIR" "$WIRELESS_PAIRING_DIR" && chmod 700 "$WIRELESS_DIR" "$WIRELESS_PAIRING_DIR" ||
+        { echo "FAILED prepare $SI_WIRELESS_DIR and $WIRELESS_PAIRING_DIR"; return 1; }
+    if [ "$FRESH_WIRELESS" = 1 ] && [ ! -e "$PENDING_RESET_MARK" ]; then
+        made "$PENDING_RESET_MARK"; : > "$PENDING_RESET_MARK" 2>/dev/null || true
+    fi
+    backup_once "$BT_BIN" "$BT_BIN.carplay-stock" && backup_si_stock || return 1
 
-    # Stage all dependencies BEFORE activating live btstack or SI launcher.
-    "$mp" -X heapsize=32M "$RES/btstack_patcher.py" patch "$WDIR" "$bt_src" "$BT_BIN.carplay-new" ||
-        { rm -f "$BT_BIN.carplay-new"; echo "FAILED on-device btstack graft"; return 1; }
-    chmod 755 "$BT_BIN.carplay-new" || { rm -f "$BT_BIN.carplay-new"; return 1; }
-    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" patch "$si_src" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" ||
-        { rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED on-device wireless SI patch"; return 1; }
-    chmod 755 "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" &&
-        mv -f "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator" ||
-        { rm -f "$BT_BIN.carplay-new" "$SI_WIRELESS_DIR/smartphone_integrator.carplay-new"; echo "FAILED stage wireless SI"; return 1; }
-    install_one "$WDIR/si/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 ||
-        { rm -f "$BT_BIN.carplay-new"; return 1; }
+    # Always patch btstack & SI from the clean .carplay-stock backups.
+    "$mp" -X heapsize=32M "$RES/btstack_patcher.py" patch "$WDIR" "$BT_BIN.carplay-stock" "$BT_BIN.carplay-new" &&
+        chmod 755 "$BT_BIN.carplay-new" && activate "$BT_BIN.carplay-new" "$BT_BIN" ||
+        { echo "FAILED on-device btstack graft"; return 1; }
+    _wsi=$SI_WIRELESS_DIR/smartphone_integrator
+    "$mp" -X heapsize=32M "$RES/si_wireless_patcher.py" patch "$SI_BIN.carplay-stock" "$_wsi.carplay-new" &&
+        chmod 755 "$_wsi.carplay-new" && activate "$_wsi.carplay-new" "$_wsi" ||
+        { echo "FAILED on-device wireless SI patch"; return 1; }
+    install_one "$WDIR/si/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 || return 1
     for name in wireless-daemon dio_owner_exec wireless_runtime mdns_probe \
                 wireless_autoconf carplay_install_prep wireless_si_runtime.sh rc_local_manage.sh; do
-        install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 ||
-            { rm -f "$BT_BIN.carplay-new"; return 1; }
+        install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 || return 1
     done
-    mkdir -p "$WIRELESS_PAIRING_DIR" && chmod 700 "$WIRELESS_DIR" "$WIRELESS_PAIRING_DIR" ||
-        { rm -f "$BT_BIN.carplay-new"; echo "FAILED prepare $WIRELESS_PAIRING_DIR"; return 1; }
-    install_mfi_identity || { rm -f "$BT_BIN.carplay-new"; return 1; }
-    bt_had_backup=0; [ -e "$BT_BIN.carplay-stock" ] && bt_had_backup=1
-    si_had_backup=0; [ -e "$SI_BIN.carplay-stock" ] && si_had_backup=1
-    backup_once "$BT_BIN" "$BT_BIN.carplay-stock" || { rm -f "$BT_BIN.carplay-new"; return 1; }
-    backup_si_stock || {
-        [ "$bt_had_backup" = 0 ] && rm -f "$BT_BIN.carplay-stock"
-        rm -f "$BT_BIN.carplay-new"
-        return 1
-    }
-    if [ -f "$BOOT_SH" ]; then
-        /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" "$BOOT_SH" || {
-            [ "$bt_had_backup" = 0 ] && rm -f "$BT_BIN.carplay-stock"
-            [ "$si_had_backup" = 0 ] && rm -f "$SI_BIN.carplay-stock"
-            rm -f "$BT_BIN.carplay-new"
-            echo "FAILED wireless autostart install ($RC_LOCAL / $BOOT_SH)"
-            return 1
-        }
-    else
-        /bin/sh "$WDIR/hooks/rc_local_manage.sh" install "$RC_LOCAL" || {
-            [ "$bt_had_backup" = 0 ] && rm -f "$BT_BIN.carplay-stock"
-            [ "$si_had_backup" = 0 ] && rm -f "$SI_BIN.carplay-stock"
-            rm -f "$BT_BIN.carplay-new"
-            echo "FAILED wireless autostart install ($RC_LOCAL)"
-            return 1
-        }
-    fi
-    mv -f "$BT_BIN.carplay-new" "$BT_BIN" || {
-        [ "$bt_had_backup" = 0 ] && rm -f "$BT_BIN.carplay-stock"
-        [ "$si_had_backup" = 0 ] && rm -f "$SI_BIN.carplay-stock"
-        rm -f "$BT_BIN.carplay-new"
-        if [ -f "$BOOT_SH" ]; then
-            /bin/sh "$WDIR/hooks/rc_local_manage.sh" rollback "$RC_LOCAL" "$BOOT_SH" 2>/dev/null || true
-        else
-            /bin/sh "$WDIR/hooks/rc_local_manage.sh" rollback "$RC_LOCAL" 2>/dev/null || true
-        fi
-        echo "FAILED activate $BT_BIN (rolled back autostart)"
-        return 1
-    }
-    install_one "$WDIR/si_startup" "$SI_BIN" 755 || {
-        [ -e "$BT_BIN.carplay-stock" ] && cp -p "$BT_BIN.carplay-stock" "$BT_BIN" 2>/dev/null &&
-            [ "$bt_had_backup" = 0 ] && rm -f "$BT_BIN.carplay-stock"
-        [ "$si_had_backup" = 0 ] && rm -f "$SI_BIN.carplay-stock"
-        if [ -f "$BOOT_SH" ]; then
-            /bin/sh "$WDIR/hooks/rc_local_manage.sh" rollback "$RC_LOCAL" "$BOOT_SH" 2>/dev/null || true
-        else
-            /bin/sh "$WDIR/hooks/rc_local_manage.sh" rollback "$RC_LOCAL" 2>/dev/null || true
-        fi
-        echo "FAILED activate wireless SI launcher (rolled back btstack/autostart)"
-        return 1
-    }
-    rm -rf /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mhi2q_mdns_probe /mnt/app/root/hooks/pf_reload_wireless.sh
+    install_mfi_identity || return 1
+    # After the files it starts.
+    install_one "$WDIR/si_startup" "$SI_BIN" 755 || return 1
+    for name in /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mhi2q_mdns_probe /mnt/app/root/hooks/pf_reload_wireless.sh; do
+        [ ! -e "$name" ] || remove "$name"
+    done
     WIRELESS_ACTIVE=1
-    echo "  Wireless CarPlay installed (btstack + SI + daemon + rc.local autostart)"
+    echo "  Wireless CarPlay prepared (btstack + SI + daemon + rc.local autostart)"
 }
 
 uninstall_wireless() {
@@ -1486,8 +1482,13 @@ EOF
         echo "  WARN another CarPlay mod is installed ($MODS) - installing anyway (second run)"
     fi
     clean_leftovers
-    wifi_runtime_action check && record_train || { rm -f "$LIST"; exit 1; }
-    rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch
+    wifi_runtime_action check || { rm -f "$LIST"; exit 1; }
+    begin_stage
+    [ -e "$STOCK_TRAIN" ] || made "$STOCK_TRAIN"
+    record_train || abort_install
+    for f in /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch; do
+        [ ! -e "$f" ] || remove "$f"
+    done
 
     JAVA_JAR=$(java_jar)
     if [ -n "$JAVA_JAR" ]; then echo "  Java: $JAVA_JAR"; else
@@ -1501,66 +1502,57 @@ EOF
         PREV_AMP_MODE=$(sed -n 's/^export AUDIO_AMP_MODE=//p' "$ENV_FILE" 2>/dev/null | head -n 1)
     fi
 
-    # 1. Install static owned payload files (hooks, .so, .jar, carplay.env, startup scripts).
-    cd "$ROOT" || { rm -f "$LIST"; exit 1; }
+    # 1. Prepare static owned payload files (hooks, .so, .jar, carplay.env, startup scripts).
+    echo "Preparing the new files. The unit keeps running the installed ones..."
+    cd "$ROOT" || abort_install
     while IFS= read -r f; do
         dest=/${f#./}
-        case $f in */._*|*/.DS_Store) rm -f "$dest"; continue ;; esac
+        case $f in */._*|*/.DS_Store) [ ! -e "$dest" ] || remove "$dest"; continue ;; esac
         case $dest in
             */carplay_pf_dynamic.enabled|*/carplay_pf_watch)
-                rm -f "$dest"; echo "  skipped retired PF updater $dest"; continue ;;
+                echo "  skipped retired PF updater $dest"; continue ;;
             */armle/sbin/io-sdiorm-mib2-qc|*/proc/boot/io-sdiorm-mib2-qc|*/etc/pf.conf|*/etc/pf.ecm0.conf|*/etc/pf.mlan0.conf|*/etc/pf.ppp0.conf)
                 echo "  skipped excluded network replacement $dest"; continue ;;
             */armle/lib/dll/deva-ctrl-qc.so|*/eso/bin/apps/smartphone_integrator)
                 echo "  skipped legacy whole-file binary $dest (patched in place by binpatch.py)"; continue ;;
             */lsd/jars/carplay_hook.jar|*/lsd/jars/carplay_hook_cn.jar)
-                [ "${dest##*/}" = "$JAVA_JAR" ] || { rm -f "$dest"; echo "  skipped $dest (removed any copy)"; continue; } ;;
+                [ "${dest##*/}" = "$JAVA_JAR" ] || { [ ! -e "$dest" ] || remove "$dest"; echo "  skipped $dest (removed any copy)"; continue; } ;;
         esac
-        install_one "$f" "$dest" "$(mode_for "$dest")" || { rm -f "$LIST"; exit 1; }
+        install_one "$f" "$dest" "$(mode_for "$dest")" || abort_install
         echo "  $dest"
     done < "$LIST"
     rm -f "$LIST"
 
     # Remove obsolete scene_masknet_c.bin superseded by unified scene_masknet_v2.bin.
     if [ -e /mnt/app/root/hooks/scene_masknet_c.bin ]; then
-        rm -f /mnt/app/root/hooks/scene_masknet_c.bin &&
-            echo "  removed obsolete /mnt/app/root/hooks/scene_masknet_c.bin"
+        remove /mnt/app/root/hooks/scene_masknet_c.bin &&
+            echo "  removes obsolete /mnt/app/root/hooks/scene_masknet_c.bin"
     fi
 
     # Remove conflicting M.I.B. NavActiveIgnore jars (zeroes CarPlay AppState ownership).
     for j in NavActiveIgnore.jar navignore_audi.jar navignore_vw.jar; do
         j=/mnt/app/eso/hmi/lsd/jars/$j
         [ -e "$j" ] || continue
-        rm -f "$j" && echo "  removed $j (M.I.B. NavActiveIgnore conflicts with CarPlay app state)" ||
-            echo "  WARN could not remove $j"
+        remove "$j" && echo "  removes $j (M.I.B. NavActiveIgnore conflicts with CarPlay app state)"
     done
 
     # 2. Patch system binaries & configs cleanly from .carplay-stock.
-    patch_si || { sync; exit 1; }
-    patch_airplay_decoder || { sync; exit 1; }
-    patch_deva || { sync; exit 1; }
-    gate_audio || { sync; exit 1; }
-    patch_displaymanager || { sync; exit 1; }
-    patch_wifi || { sync; exit 1; }
-    patch_mcd || { sync; exit 1; }
-    patch_mcd_conf || { sync; exit 1; }
-
     PENDING_RESET_MARK="$WIRELESS_DIR/.pending-reset"
     FRESH_WIRELESS=0
     if [ ! -e "$BT_BIN.carplay-stock" ] || [ -e "$PENDING_RESET_MARK" ]; then
         FRESH_WIRELESS=1
     fi
-    patch_wireless || { sync; exit 1; }
-    if [ "$FRESH_WIRELESS" = 1 ] && [ "$WIRELESS_ACTIVE" = 1 ]; then
-        : > "$PENDING_RESET_MARK" 2>/dev/null || true
-    fi
-    patch_json || { sync; exit 1; }
-    patch_ncm || { sync; exit 1; }
-    patch_pf || { sync; exit 1; }
-    patch_dio || { sync; exit 1; }
+    for step in patch_si patch_airplay_decoder patch_deva gate_audio patch_displaymanager patch_wifi patch_mcd \
+                patch_mcd_conf patch_wireless patch_json patch_ncm patch_pf patch_dio; do
+        $step || abort_install
+    done
     patch_lang
 
-    # 3. Prepare wireless AP, optional pairing reset, and persistence flush.
+    # 3. Everything is prepared: switch.
+    switch_over || exit 1
+    [ "$WIRELESS_ACTIVE" = 1 ] && echo "  Wireless CarPlay installed (btstack + SI + daemon + rc.local autostart)"
+
+    # 4. Prepare wireless AP, optional pairing reset, and persistence flush.
     case "${CARPLAY_RESET_PAIRINGS:-auto}" in
         1|yes|true|YES|TRUE) WANT_RESET_PAIRINGS=1 ;;
         0|no|false|NO|FALSE) WANT_RESET_PAIRINGS=0 ;;

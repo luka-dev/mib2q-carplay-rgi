@@ -8,6 +8,8 @@ before each file operation and in the middle of each copy or write. For every di
   - running the install again succeeds and gives exactly the unit an undisturbed install gives,
     without any file left over from the interrupted run;
   - running the uninstaller instead gives the stock unit back, byte for byte.
+An install also has to leave every live file alone until all new files are prepared, switch
+with renames and removals only, and change nothing at all when it cannot finish preparing.
 What this cannot show: QNX file system behavior, the real binary patchers and real timing.
 The unit's limits it does keep: no directory and no rename in /tmp, and no rmdir command.
 
@@ -123,6 +125,41 @@ def check_live(state, stock, complete):
         raise Failure('state after the cut\n    ' + '\n    '.join(odd[:12]))
 
 
+def live(state):
+    return {p: v for p, v in files(state).items() if '.carplay-' not in p and not p.startswith('persist/')}
+
+
+def check_switch(name, cuts, end):
+    """Between the first and the last change to a live file there are only renames and removals."""
+    before, after = live(cuts[0][1]), live(end)
+    first = next(i for i, (_, state) in enumerate(cuts) if live(state) != before) - 1
+    last = max(i for i, (_, state) in enumerate(cuts) if live(state) != after)
+    # rc_local_manage.sh edits these two, each with its own rename, as the first step
+    slow = [what for what, _ in cuts[first:last + 1]
+            if not re.match(r'(mv|rm|sync)\b', what) and not re.search(r'rc\.local|boot\.sh', what)]
+    if slow:
+        raise Failure('%s: not only renames during the switch\n    %s' % (name, '\n    '.join(slow[:12])))
+    print('%-32s %4d operations prepare, %d switch' % (name, first, last - first + 1), flush=True)
+
+
+def check_abort(runner, start, name):
+    """The last patch refuses its file (an unknown dio_manager.json): nothing may have changed."""
+    dio = 'system/etc/eso/production/dio_manager.json'
+    state = dict(start)
+    for path in (dio, dio + '.carplay-stock'):
+        if path in state:
+            state[path] = (state[path][0], state[path][1] * 2)
+    runner.unit.write(state)
+    try:
+        runner.run('new')
+    except Failure as error:
+        if 'NOTHING WAS CHANGED' not in str(error):
+            raise
+    else:
+        raise Failure('%s: the refused file did not stop the install' % name)
+    compare(runner.unit.read(), state, '%s that cannot finish preparing' % name)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('-j', type=int, default=os.cpu_count() or 2)
@@ -160,6 +197,9 @@ def drive(workers, args):
     for card, action in (('uninstall', 'install'), ('new', 'uninstall')):
         compare(end(installed, card, action), stock, 'uninstall by the %s card' % card)
 
+    check_abort(first, stock, 'install')
+    check_abort(first, older, 'upgrade')
+
     # Complete contents a live file may have: before and after each run, the payload template of
     # carplay.env, and the wired smartphone_integrator that is live until the wireless one is.
     complete = {}
@@ -188,7 +228,10 @@ def drive(workers, args):
             continue
         first.unit.write(start)
         seen = set()
-        for what, state in first.run(*run, cuts=True, amp_512=amp_512):
+        cuts = first.run(*run, cuts=True, amp_512=amp_512)
+        if run == ('new', 'install'):
+            check_switch(name, cuts, first.unit.read())
+        for what, state in cuts:
             key = hash(frozenset((re.sub(r'\.\d+(?=/|$)', '.PID', p), v) for p, v in state.items()))
             if key not in seen and re.search(only, what):
                 seen.add(key)
