@@ -8,6 +8,7 @@ import com.luka.carplay.core.CarPlayStartModeGate.StartToken;
 import com.luka.carplay.core.CarPlayStartModeGate.WriterPermit;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
 import com.luka.carplay.input.MainScreenTrace;
+import com.luka.carplay.input.TouchpadController;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.telephony.GatedPhoneService;
@@ -4535,6 +4536,38 @@ public final class CarPlayStartModeGateTest {
             "DEVICE regained the screen and input reached DSI");
     }
 
+    private static void exerciseUi2Sources(Harness h, org.dsi.ifc.carplay.Resource[] phone) throws Exception {
+        /* Install the production callbacks without starting the native DSI tracker. */
+        Method dial = CarplayDSILifecycleController.class.getDeclaredMethod("installClusterDial");
+        dial.setAccessible(true);
+        Object keys = h.lc.getKeyEventController();
+        Method install = keys.getClass().getDeclaredMethod("installTouchpadSink");
+        install.setAccessible(true);
+        try {
+            dial.invoke(h.lc);
+            install.invoke(keys);
+            Field commands = GatedPhoneService.class.getDeclaredField("commands");
+            commands.setAccessible(true);
+            h.sentUi2.clear();
+            ((IEventListener)h.ctrl).callNumber("4101");
+            ((GatedPhoneService.Commands)commands.get(null)).dial("4102");
+            check(ConsoleKeyCarPlay.openUrl("app:fixture.private", null), "direct console request");
+            h.listener.responseModeChange(new org.dsi.ifc.carplay.Resource[]{
+                new org.dsi.ifc.carplay.Resource(2, 1)}, new AppState[0], 1);
+            h.setPendingTelUrl("tel:4103", System.currentTimeMillis());
+            h.listener.responseModeChange(phone, new AppState[0], 1);
+            check(h.sentUi2.equals(Arrays.asList("tel:4101", "tel:4102", "app:fixture.private", "tel:4103")),
+                "direct and handover targets must reach DSI exactly once");
+        } finally {
+            GatedPhoneService.setCommands(null);
+            TouchpadController.getInstance().setTouchSink(null);
+            ConsoleKeyCarPlay.setUiRequester(null);
+            ConsoleKeyCarPlay.setUrlRequester(null);
+            ConsoleKeyCarPlay.setScreenChecker(null);
+            ConsoleKeyCarPlay.setScreenResetter(null);
+        }
+    }
+
     private static void testMainScreenTrace() throws Exception {
         /* Redirect the ordinary async logger before its first write. The
          * final marker drains the queue without a sleep or a filesystem log. */
@@ -4589,16 +4622,22 @@ public final class CarPlayStartModeGateTest {
             /* A separate targeted request must never expose its parked URL. */
             h.setPendingTelUrl("tel:private", System.currentTimeMillis());
             h.ctrl.requestUI(0);
+            check(h.sentUi2.equals(Arrays.asList("tel:private")), "parked UI zero target");
             h.listener.responseModeChange(phone, new AppState[0], 1);
+            /* UI zero peeks at the target. DEVICE consumes it in a separate dispatch. */
+            check(h.sentUi2.equals(Arrays.asList("tel:private", "tel:private")), "handover replay");
             h.lc.getKeyEventController().updateRotary(1);
+            exerciseUi2Sources(h, phone);
             h.deinitController();
             Log.i("Test", "drained");
             check(drained.await(2, TimeUnit.SECONDS), "trace writer stalled");
             check(trace.equals(Arrays.asList("requestModeChange transfer=4 deferred=true", "requestUI(0)",
                 "owner=DEVICE", "first input returned", "first input returned", "owner=MAINUNIT",
                 "requestUI(0)", "owner=DEVICE", "first input returned",
-                "requestUI2", "owner=DEVICE", "first input returned")),
-                "main screen trace must be bounded and omit the parked URL: " + trace);
+                "requestUI2 source=parked", "owner=DEVICE", "requestUI2 source=handover", "first input returned",
+                "requestUI2 source=dial", "requestUI2 source=cluster-dial", "requestUI2 source=console",
+                "owner=MAINUNIT", "owner=DEVICE", "requestUI2 source=handover")),
+                "main screen trace must be bounded and omit dial numbers and URLs: " + trace);
         } finally {
             Log.setLevel(Log.W);
             file.set(null, null);

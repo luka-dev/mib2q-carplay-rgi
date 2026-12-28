@@ -31,10 +31,27 @@ public final class MainScreenTrace {
         trace("requestModeChange transfer=" + transfer + " deferred=" + deferred);
     }
 
+    /* Accept only fixed dispatch paths. The target never enters the logger. */
     public static void uiRequest(boolean targeted) {
+        traceUi(targeted ? "requestUI2 source=parked" : "requestUI(0)");
+    }
+
+    public static void dialRequest(boolean cluster) {
+        traceUi(cluster ? "requestUI2 source=cluster-dial" : "requestUI2 source=dial");
+    }
+
+    public static void handoverRequest() {
+        traceUi("requestUI2 source=handover");
+    }
+
+    public static void consoleRequest() {
+        traceUi("requestUI2 source=console");
+    }
+
+    private static void traceUi(String marker) {
         if (!Log.isInfoEnabled()) return;
         synchronized (MainScreenTrace.class) { needReport = true; }
-        trace(targeted ? "requestUI2" : "requestUI(0)");
+        trace(marker);
     }
 
     public static void report(int owner) {

@@ -125,6 +125,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         /* The same component object can be deinit/init'd; deinit clears the singleton sink. */
         ((CarplayDSILifecycleController.TerminalModeDSIKeyEventsController)this.keyEventController)
             .installTouchpadSink();
+        installClusterDial();
+    }
+
+    private void installClusterDial() {
         /* Cluster telephone tab actions -> CarPlay (GatedPhoneListener).
          * When CarPlay is in the background on the MMI (RESOURCE_MAIN_SCREEN not owned
          * by DEVICE), requestUI2("tel:...") alone is ignored by iOS and overwritten by
@@ -145,6 +149,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     listener.setPendingTelUrl(url);
                     CarPlayDisclaimerSkip.press(fwAccess, "VC dial");
                 }
+                MainScreenTrace.dialRequest(true);
                 dsi.requestUI2(url);
             }
         });
@@ -1177,6 +1182,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             Buffer buffer = new Buffer();
             buffer.append(DSI_TEL_IDENTIFIER);
             buffer.append(s);
+            MainScreenTrace.dialRequest(false);
             this.this$0.dsiCarplaySafe.requestUI2(buffer.toString());
         }
 
@@ -1405,6 +1411,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                             this.dsiCarplaySafe.postButtonEvent(2, 0);
                             this.dsiCarplaySafe.postButtonEvent(2, 1);
                         } else if (url != null) {
+                            MainScreenTrace.handoverRequest();
                             this.dsiCarplaySafe.requestUI2(url);
                         }
                     }
@@ -1959,6 +1966,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                             outer.dsiCarplaySafe.requestUI(1);
                             return;
                         }
+                        MainScreenTrace.consoleRequest();
                         outer.dsiCarplaySafe.requestUI2(url);
                     } catch (Throwable t) {
                         com.luka.carplay.framework.Log.w("ConsoleKey", "open(" + url + ") failed: " + t);
