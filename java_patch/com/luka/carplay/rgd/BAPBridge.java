@@ -1336,6 +1336,7 @@ public class BAPBridge {
                         (crIconMask | RouteGuidance.State.DIRTY_DIST_MAN)) != 0)) {
                     updateRendererProgress(s, bargraphDenominatorM);
                 }
+                updateRendererThen(s, maneuver);
             }
 
             // Enqueue failure is not a successful publication, even when a
@@ -2412,6 +2413,9 @@ public class BAPBridge {
      * lastCrVer tracks the slot version so a new maneuver with identical type/angle
      * still triggers a push animation (e.g., consecutive left turns). */
     private LaneGuidanceSnapshot lastCrLaneGuidance;
+    /* "Then" chip (#232): last chip the renderer accepted (null = unknown, resend). */
+    private NextTurnPreview lastCrThen;
+    private final NextTurnPreview.Tracker thenTracker = new NextTurnPreview.Tracker();
     private int lastCrIcon = -1;
     private int lastCrDirection = -99;
     private int lastCrExitAngle = -9999;
@@ -2479,6 +2483,7 @@ public class BAPBridge {
              * acknowledges eglSwapBuffers with FRAME_READY. */
             if (!rendererPrimed) {
                 lastCrLaneGuidance = null;
+                lastCrThen = null;
                 lastCrIcon = -1;
                 lastCrDirection = -99;
                 lastCrExitAngle = -9999;
@@ -2550,6 +2555,8 @@ public class BAPBridge {
              * its disappearance via Fct44. A route end must not clear pixels during fade-out.
              * The always-on renderer/link is reused and re-primed on the next route. */
             lastCrLaneGuidance = null;
+            lastCrThen = null;
+            thenTracker.reset();
             if (rendererClient != null && !preserveSurface) rendererClient.sendClear();
             forceGfxAvailable(false);
             customRendererStarted = false;
@@ -2559,6 +2566,34 @@ public class BAPBridge {
             Log.w(TAG, "CR stop failed: " + t.getClass().getName() + ": " + t.getMessage());
         }
     }
+
+    /**
+     * "Then" chip (#232). Runs after the maneuver and progress so a fault here can never
+     * delay or block them; any failure hides nothing and is retried on the next delta.
+     */
+    private void updateRendererThen(RouteGuidance.State s, ManeuverPresentation maneuver) {
+        try {
+            NextTurnPreview then = maneuver == ManeuverPresentation.NONE
+                ? NextTurnPreview.HIDDEN
+                : thenTracker.update(s,
+                    com.luka.carplay.connectivity.CarPlaySettingsUi.getNextTurnPreview(),
+                    com.luka.carplay.core.CarPlayApp.vehicleSpeedCms(),
+                    isMetricDistanceUnits(), ManeuverPresentation.vehicleDrivingSide());
+            if (then.same(lastCrThen)) return;
+            boolean ok = rendererClient.sendThen(then);
+            lastCrThen = ok ? then : null;
+            noteRendererSendResult(ok);
+            if (ok && (lastLoggedThen == null || lastLoggedThen.state != then.state
+                    || lastLoggedThen.kind != then.kind || lastLoggedThen.direction != then.direction)) {
+                lastLoggedThen = then;
+                Log.i(TAG, "CR " + then);
+            }
+        } catch (Throwable t) {
+            lastCrThen = null;
+            Log.w(TAG, "CR then failed: " + t.getClass().getName() + ": " + t.getMessage());
+        }
+    }
+    private NextTurnPreview lastLoggedThen;
 
     /** Refresh the screen-space overlay without changing the maneuver or blink state. */
     public boolean refreshRendererViewport() {

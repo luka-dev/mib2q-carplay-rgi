@@ -64,6 +64,9 @@ public final class CarPlayApp {
 
     public static boolean cursorVehicleMoving() { return vehicleData.moving(); }
 
+    /** Fresh vehicle speed in cm/s, or -1 when unknown (no DSI value within 1 s). */
+    public static int vehicleSpeedCms() { return vehicleData.freshSpeedCms(); }
+
     /** Current HMI framework access, or null before activate / after deactivate. */
     public static IFrameworkAccess framework() {
         FrameworkRef r = fwRef;

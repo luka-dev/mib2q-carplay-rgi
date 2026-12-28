@@ -64,6 +64,7 @@ public class RendererServer {
     private static final byte CMD_LANES_BEGIN = 0x0c;
     private static final byte CMD_LANES_LANE = 0x0d;
     private static final byte CMD_LANES_COMMIT = 0x0e;
+    private static final byte CMD_THEN = 0x0f;
     private int laneToken;
 
     /* CMD_MANEUVER flags */
@@ -599,6 +600,30 @@ public class RendererServer {
     }
     private static void putLaneShort(byte[] b, int p, int v) { b[p]=(byte)(v>>>8); b[p+1]=(byte)v; }
 
+    /** The "then" corner chip (#232): independent state, never maneuver geometry.
+     * The latest chip replaces any queued one; an old renderer ignores the command. */
+    boolean sendThen(NextTurnPreview then) {
+        return sendPacket(thenPacket(then));
+    }
+    static byte[] thenPacket(NextTurnPreview then) {
+        byte[] pkt = new byte[PKT_SIZE];
+        pkt[0] = CMD_THEN;
+        if (then == null || !then.visible()) return pkt; // state 0 = hidden
+        pkt[2] = (byte) then.state;
+        pkt[3] = (byte) then.direction;
+        pkt[4] = (byte) then.kind;
+        pkt[5] = (byte) then.corner;
+        int n = Math.min(then.text.length(), NextTurnPreview.MAX_TEXT);
+        for (int i = 0; i < n; i++) {
+            char c = then.text.charAt(i);
+            if (c > 0x7e) { n = 0; break; } // ASCII only; a stray char drops the text, not the icon
+            pkt[7 + i] = (byte) c;
+        }
+        pkt[6] = (byte) n;
+        if (n == 0) for (int i = 7; i < 7 + NextTurnPreview.MAX_TEXT; i++) pkt[i] = 0;
+        return pkt;
+    }
+
     private boolean sendManeuverPacket(int icon, int direction, int exitAngle,
                                       int drivingSide, int[] junctionAngles,
                                       int remainingLevel, int progressMode,
@@ -723,7 +748,7 @@ public class RendererServer {
                 // In particular, a lane hide must survive progress traffic.
                 // Replacing an older snapshot across CLEAR is safe: the new
                 // snapshot stays after that barrier at its original TCP order.
-                if (pkt[0] == CMD_VISIBLE_AREA || pkt[0] == CMD_LANES_BEGIN) {
+                if (pkt[0] == CMD_VISIBLE_AREA || pkt[0] == CMD_LANES_BEGIN || pkt[0] == CMD_THEN) {
                     for (int n = 0; n < writeCount; n++) {
                         if (writeQueue[(writeHead + n) % WRITE_QUEUE_CAPACITY].packet[0] != pkt[0])
                             continue;

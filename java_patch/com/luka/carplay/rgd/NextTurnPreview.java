@@ -1,0 +1,230 @@
+/*
+ * NextTurnPreview - the "then" chip for the maneuver after the current one (#232).
+ *
+ * Pure: the caller supplies route state, user mode, vehicle speed and unit system.
+ * The primary arrow, its progress and the HUD never read this; it only feeds the
+ * renderer's CMD_THEN corner chip.
+ *
+ *   gap  = DistanceBetweenManeuver of the following list entry (iAP2 0x5202 TLV 0x0005):
+ *          the road between the current maneuver and the one after it.  Apps that omit it
+ *          (Google Maps sends -1/0) get no chip: the gap is never guessed.
+ *   v    = max(route average, wheel speed), clamped to 4..31 m/s.  The route average is
+ *          the nav app's own traffic-aware DistanceRemaining / TimeRemaining.  Wheel speed
+ *          wins on a fast stretch; the route average covers standstill.
+ *   t    = (distance to the current maneuver + gap) / v
+ *   CLOSE (cyan) when t <= 60 s, otherwise FAR (grey).  Because t is measured from now,
+ *   only a tight pair can ever be CLOSE, and never long before the first turn.
+ *
+ * CLOSE latches for one (current, following) pair so ETA or speed wobble cannot make the
+ * chip blink; a new pair, route generation, source or a gap change above 20 % re-arms it.
+ *
+ * Java 1.4 / Foundation 1.1 (no generics, no autoboxing, no enhanced for).
+ */
+package com.luka.carplay.rgd;
+
+final class NextTurnPreview {
+    /* User setting (CarPlay settings -> Next Turn Preview). */
+    static final int MODE_OFF = 0, MODE_CLOSE = 1, MODE_ALWAYS = 2;
+    /* Wire state, CMD_THEN payload[0]. */
+    static final int STATE_HIDDEN = 0, STATE_FAR = 1, STATE_CLOSE = 2;
+    /* Wire glyph family, payload[2]. */
+    static final int KIND_ARROW = 0, KIND_ROUNDABOUT = 1, KIND_ARRIVAL = 2;
+    /* Wire corner, payload[3]: the chip sits in the top corner away from the current turn. */
+    static final int CORNER_LEFT = 0, CORNER_RIGHT = 1;
+
+    static final int CLOSE_SECONDS = 60;
+    static final int MIN_SPEED_CMS = 400;      /* 4 m/s, about 9 mph */
+    static final int MAX_SPEED_CMS = 3100;     /* 31 m/s, about 70 mph */
+    static final int DEFAULT_SPEED_CMS = 1389; /* 50 km/h when neither source is known */
+    static final int RELATCH_PERCENT = 20;
+    static final int MAX_TEXT = 16;
+
+    static final NextTurnPreview HIDDEN =
+        new NextTurnPreview(STATE_HIDDEN, KIND_ARROW, 0, CORNER_RIGHT, "");
+
+    final int state;
+    final int kind;
+    /** 45-degree bucket -4..4, positive = right, as the lane glyphs. */
+    final int direction;
+    final int corner;
+    final String text;
+
+    NextTurnPreview(int state, int kind, int direction, int corner, String text) {
+        this.state = state;
+        this.kind = kind;
+        this.direction = direction;
+        this.corner = corner;
+        this.text = text == null ? "" : text;
+    }
+
+    boolean visible() { return state != STATE_HIDDEN; }
+
+    boolean same(NextTurnPreview o) {
+        return o != null && o.state == state && o.kind == kind && o.direction == direction
+            && o.corner == corner && o.text.equals(text);
+    }
+
+    public String toString() {
+        if (state == STATE_HIDDEN) return "then=hidden";
+        return "then=" + (state == STATE_CLOSE ? "close" : "far") + " kind=" + kind
+            + " dir=" + direction + " corner=" + (corner == CORNER_LEFT ? "left" : "right")
+            + " text=" + text;
+    }
+
+    /* ============================================================
+     * Pure helpers
+     * ============================================================ */
+
+    /** Signed degrees -> 45-degree bucket, identical to lane_panel.cpp bucket(). */
+    static int bucket(int degrees) {
+        if (degrees < -180 || degrees > 180) return 0;
+        return degrees >= 0 ? (degrees + 22) / 45 : -((-degrees + 22) / 45);
+    }
+
+    /** Speed estimate in cm/s from the route average and the fresh wheel speed (-1 = unknown). */
+    static int speedCms(int distDestM, long timeRemainingSeconds, int vehicleSpeedCms) {
+        long route = -1;
+        if (distDestM > 0 && timeRemainingSeconds > 0)
+            route = (distDestM * 100L) / timeRemainingSeconds;
+        long v = route > vehicleSpeedCms ? route : vehicleSpeedCms;
+        if (v <= 0) return DEFAULT_SPEED_CMS;
+        if (v < MIN_SPEED_CMS) return MIN_SPEED_CMS;
+        if (v > MAX_SPEED_CMS) return MAX_SPEED_CMS;
+        return (int) v;
+    }
+
+    /** True when `meters` at `speedCms` takes at most CLOSE_SECONDS. */
+    static boolean within(int meters, int speedCms) {
+        return meters > 0 && meters * 100L <= (long) CLOSE_SECONDS * speedCms;
+    }
+
+    /**
+     * Cluster-sized distance text in the glyph set "0-9 . k m i" plus space.
+     * Metric: 10 m steps below 100 m, 50 m steps below 1 km, one decimal below 10 km.
+     * Imperial: one decimal below 10 mi (never below 0.1 mi), whole miles above.
+     */
+    static String formatDistance(int meters, boolean metric) {
+        if (meters <= 0) return "";
+        if (metric) {
+            if (meters < 95) return ((meters + 5) / 10 * 10) + " m";
+            if (meters < 975) return ((meters + 25) / 50 * 50) + " m";
+            int tenths = (meters + 50) / 100;
+            if (tenths < 100) return (tenths / 10) + "." + (tenths % 10) + " km";
+            return ((meters + 500) / 1000) + " km";
+        }
+        long tenths = (meters * 10000L + 804672L) / 1609344L;   /* 1 mi = 1609.344 m */
+        if (tenths < 1) tenths = 1;
+        if (tenths < 100) return (tenths / 10) + "." + (tenths % 10) + " mi";
+        return ((meters * 10000L + 8046720L) / 16093440L) + " mi";
+    }
+
+    /** Glyph family and direction bucket for a renderer mapping; null when not worth a chip. */
+    static int[] glyph(RendererMapper.Mapping m) {
+        if (m == null) return null;
+        int degrees = m.exitAngle / 2;
+        switch (m.icon) {
+            case RendererMapper.ICON_ARRIVED:
+                return new int[] { KIND_ARRIVAL, 0 };
+            case RendererMapper.ICON_ROUNDABOUT:
+            case RendererMapper.ICON_ROUNDABOUT_EXIT:
+                return new int[] { KIND_ROUNDABOUT, bucket(degrees) };
+            case RendererMapper.ICON_EXIT:
+            case RendererMapper.ICON_LANE_CHANGE:
+            case RendererMapper.ICON_MERGE:
+                if (m.direction != 0) return new int[] { KIND_ARROW, m.direction > 0 ? 1 : -1 };
+                return new int[] { KIND_ARROW, bucket(degrees) };
+            case RendererMapper.ICON_TURN:
+            case RendererMapper.ICON_UTURN:
+                return new int[] { KIND_ARROW, bucket(degrees) };
+            default:
+                return null; /* NONE / APPROACH: "then continue" adds nothing */
+        }
+    }
+
+    /** Side of the current turn: +1 right, -1 left, 0 straight/unknown. */
+    static int side(RendererMapper.Mapping m) {
+        if (m == null) return 0;
+        switch (m.icon) {
+            case RendererMapper.ICON_EXIT:
+            case RendererMapper.ICON_LANE_CHANGE:
+            case RendererMapper.ICON_MERGE:
+                if (m.direction != 0) return m.direction > 0 ? 1 : -1;
+                break;
+            case RendererMapper.ICON_TURN:
+            case RendererMapper.ICON_UTURN:
+            case RendererMapper.ICON_ROUNDABOUT:
+            case RendererMapper.ICON_ROUNDABOUT_EXIT:
+                break;
+            default:
+                return 0;
+        }
+        int b = bucket(m.exitAngle / 2);
+        return b > 0 ? 1 : b < 0 ? -1 : 0;
+    }
+
+    /** Away from the current turn; for a straight current maneuver, toward the next one. */
+    static int corner(int currentSide, int nextDirection) {
+        if (currentSide > 0) return CORNER_LEFT;
+        if (currentSide < 0) return CORNER_RIGHT;
+        return nextDirection < 0 ? CORNER_LEFT : CORNER_RIGHT;
+    }
+
+    /* ============================================================
+     * Stateful latch, owned by BAPBridge (one per bridge).
+     * ============================================================ */
+
+    static final class Tracker {
+        private int curSlot = -1, curVer = -1, nextSlot = -1, nextVer = -1;
+        private long generation = Long.MIN_VALUE, source = Long.MIN_VALUE;
+        private int latchedGap = -1;
+        private boolean latchedClose;
+
+        void reset() {
+            curSlot = curVer = nextSlot = nextVer = latchedGap = -1;
+            generation = source = Long.MIN_VALUE;
+            latchedClose = false;
+        }
+
+        NextTurnPreview update(RouteGuidance.State s, int mode, int vehicleSpeedCms,
+                               boolean metric, int fallbackDrivingSide) {
+            if (s == null || mode == MODE_OFF) { reset(); return HIDDEN; }
+            ManeuverPresentation current = ManeuverPresentation.resolveSlot(
+                s, ManeuverPresentation.currentSlot(s), fallbackDrivingSide);
+            int next = ManeuverPresentation.followingSlot(s);
+            if (!current.hasManeuver() || next < 0) { reset(); return HIDDEN; }
+            ManeuverPresentation following =
+                ManeuverPresentation.resolveSlot(s, next, fallbackDrivingSide);
+            if (!following.hasManeuver()) { reset(); return HIDDEN; }
+
+            RendererMapper.Mapping cur = RendererMapper.map(current, s.mJunctionAngles[current.slot]);
+            if (cur.icon == RendererMapper.ICON_ARRIVED) { reset(); return HIDDEN; }
+            int[] g = glyph(RendererMapper.map(following, s.mJunctionAngles[next]));
+            int gap = s.mDistance[next];
+            int ahead = s.distManeuverM;
+            if (g == null || gap <= 0 || ahead < 0) { reset(); return HIDDEN; }
+
+            int curV = s.mVer[current.slot], nextV = s.mVer[next];
+            boolean samePair = curSlot == current.slot && curVer == curV
+                && nextSlot == next && nextVer == nextV
+                && generation == s.routeGeneration && source == s.sourceRevision;
+            boolean gapMoved = latchedGap > 0
+                && Math.abs(gap - latchedGap) * 100L > (long) latchedGap * RELATCH_PERCENT;
+            if (!samePair || gapMoved) {
+                curSlot = current.slot; curVer = curV; nextSlot = next; nextVer = nextV;
+                generation = s.routeGeneration; source = s.sourceRevision;
+                latchedGap = gap;
+                latchedClose = false;
+            }
+            int total = ahead + gap;
+            if (!latchedClose
+                    && within(total, speedCms(s.distDestM, s.timeRemainingSeconds, vehicleSpeedCms)))
+                latchedClose = true;
+
+            int state = latchedClose ? STATE_CLOSE : STATE_FAR;
+            if (mode == MODE_CLOSE && state != STATE_CLOSE) return HIDDEN;
+            String text = formatDistance(total, metric);
+            if (text.length() > MAX_TEXT) text = "";
+            return new NextTurnPreview(state, g[0], g[1], corner(side(cur), g[1]), text);
+        }
+    }
+}

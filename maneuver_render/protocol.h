@@ -44,6 +44,18 @@
 #define CMD_LANES_LANE   0x0d
 #define CMD_LANES_COMMIT 0x0e
 
+/* "Then" chip (#232): the maneuver after the current one, in the top corner away from
+ * the current turn.  Independent of MANEUVER/LANES; the latest packet replaces the chip.
+ *   [0]  u8 state: 0 hidden, 1 far (grey), 2 close (cyan); anything else = hidden
+ *   [1]  i8 direction: 45-degree bucket -4..4, positive = right (lane glyph buckets)
+ *   [2]  u8 kind: 0 arrow, 1 roundabout, 2 arrival; anything else = hidden
+ *   [3]  u8 corner: 0 top-left, 1 top-right
+ *   [4]  u8 text length 0..16
+ *   [5..20] ASCII distance text, e.g. "0.8 mi"; a glyph outside "0-9 .kmi" drops the text
+ * Old renderers ignore the command; CLEAR and disconnect hide the chip. */
+#define CMD_THEN         0x0f
+#define CR_THEN_TEXT_MAX 16
+
 /* 48-byte command packet */
 typedef struct {
     uint8_t  cmd;               /* CMD_* */

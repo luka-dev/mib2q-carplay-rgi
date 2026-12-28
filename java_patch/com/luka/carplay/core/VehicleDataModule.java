@@ -178,6 +178,14 @@ public final class VehicleDataModule implements Module {
         }
     }
 
+    /** Fresh wheel speed in cm/s, or -1 when stopped, stale or unknown. */
+    int freshSpeedCms() {
+        synchronized (state) {
+            long age = System.currentTimeMillis() - speedAt;
+            return running && speedCms >= 0 && age >= 0 && age <= SPEED_FRESH_MS ? speedCms : -1;
+        }
+    }
+
     private void sendLoop() {
         int loggedValid = -1;
         long nextLog = 0;
