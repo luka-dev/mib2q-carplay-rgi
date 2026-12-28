@@ -439,7 +439,7 @@ Both settings require an external amplifier and active audio processing. [Sound 
 
 ### Cluster & Navigation
 
-The earlier layout below shows the guidance options. The current menu adds **Apple Maps View** and **Cluster Scale** above **Route Guidance**, plus **Apple Maps Destination** below **Preview Timing**.
+The earlier layout below shows the guidance options. The current menu adds **Apple Maps View**, **Cluster Scale** and **Speed Limit Sign** above **Route Guidance**, plus **Apple Maps Destination** below **Preview Timing**.
 
 <p align="center">
   <img src="assets/gallery/mmi_carplay_settings/cluster_navigation.png" alt="MMI CarPlay settings Cluster and Navigation options including Preview Timing" width="56%" />
@@ -451,6 +451,7 @@ The earlier layout below shows the guidance options. The current menu adds **App
 | **Maneuver Cards Position** — Left / Center / Right | Moves the phone's turn cards and ETA on the cluster map live. Available with **Maps on Cluster**. |
 | **Apple Maps View** — Complementary / Synchronized | Shows route overview on one screen and detailed view on the other (**Complementary**, default), or detailed view on both screens (**Synchronized**). Applies on the next CarPlay session. Available with **Maps on Cluster**. |
 | **Cluster Scale** — Standard / Medium / Compact | Requests a map stream of **1440 × 542** (default), **1792 × 672** or **1920 × 720**. The MMI scales it to the same 1440 × 542 display. Requires **Maps on Cluster**. Reconnect to apply. |
+| **Speed Limit Sign** — Off / On / Follow iPhone | Asks Apple Maps to draw its speed-limit sign on the cockpit map. **Off** (default) keeps the map as before; **Follow iPhone** uses the iPhone's own Maps speed-limit setting. Applies at once. This is Apple Maps' picture of the sign: the car's own speed-limit display and the HUD do not receive the number. Not yet confirmed in a car; other navigation apps may ignore it. Available with **Maps on Cluster**. |
 | **Route Guidance** — On / Off | Shows or hides the car's turn arrows in the cluster and HUD immediately. |
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own arrows. Available with **Maps on Cluster** and **Route Guidance**. |
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Controls whether distant turns show immediately, as a straight-ahead arrow, or stay hidden until near (status bar text and left steering-wheel roller keep working). Available with **Route Guidance**. |

@@ -462,6 +462,46 @@ static void cluster_url_policy(void) {
     alt_url_mode_set(ALT_URL_MODE_MAP_WHEN_RGI);
     alt_layout_set(ALT_LAYOUT_RIGHT);
     alt_zone_mode_set(ALT_ZONE_FULLSCREEN);
+
+    /* #196 Speed Limit Sign: the same four URLs with yes / user, spelled out. */
+    {
+        static const struct {
+            int value;
+            const char *full_right, *compact, *full_left, *hidden;
+        } sl[] = {
+            {ALT_SPEED_LIMIT_YES,
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=yes",
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=yes",
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=leftAligned&showSpeedLimit=yes",
+             "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=yes"},
+            {ALT_SPEED_LIMIT_USER,
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=user",
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=user",
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=leftAligned&showSpeedLimit=user",
+             "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=user"},
+            {ALT_SPEED_LIMIT_NO,
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=no",
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=no",
+             "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=leftAligned&showSpeedLimit=no",
+             "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no"}
+        };
+        for (unsigned i = 0; i < sizeof(sl) / sizeof(sl[0]); ++i) {
+            alt_speed_limit_set(sl[i].value);
+            alt_layout_set(ALT_LAYOUT_RIGHT);
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN), sl[i].full_right));
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_SPORTSCREEN), sl[i].compact));
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_CLASSICSCREEN), sl[i].compact));
+            alt_layout_set(ALT_LAYOUT_LEFT);
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN), sl[i].full_left));
+            alt_rgi_active_set(1);
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN), sl[i].hidden));
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_CLASSICSCREEN), sl[i].hidden));
+            alt_rgi_active_set(0);
+        }
+        alt_speed_limit_set(99);
+        assert(alt_speed_limit_get() == ALT_SPEED_LIMIT_NO);
+        alt_layout_set(ALT_LAYOUT_RIGHT);
+    }
 }
 
 int main(void) {
@@ -814,6 +854,44 @@ int main(void) {
         assert(!strcmp(wait_show_ui(++shown), off_right));
         assert(!strcmp(wait_show_ui(++shown), off_left));
         expect_show_ui_total(shown, NULL);
+        /* #196: a Speed Limit Sign change from the MMI re-sends the URL once; the
+         * same setting again sends nothing. The first CMD_ALT_CFG below is the
+         * initial bus sync, which never sends; the repeated cfg_yes checks the
+         * "same setting" case. */
+        alt_layout_set(ALT_LAYOUT_RIGHT);
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "layout"));
+        assert(!strcmp(wait_show_ui(++shown), off_right));
+        expect_show_ui_total(shown, NULL);
+        {
+            uint8_t cfg_left_yes[6] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_LEFT, 0, 0, ALT_SPEED_LIMIT_YES};
+            uint8_t cfg_center_user[6] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_CENTER, 0, 0, ALT_SPEED_LIMIT_USER};
+            uint8_t cfg_sync[6] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_RIGHT, 0, 0, ALT_SPEED_LIMIT_NO};
+            uint8_t cfg_yes[6]  = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_RIGHT, 0, 0, ALT_SPEED_LIMIT_YES};
+            uint8_t cfg_old[5]  = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_RIGHT, 0, 0};
+            cfg_on_cmd(CMD_ALT_CFG, 0, cfg_sync, sizeof(cfg_sync), NULL);
+            expect_show_ui_total(shown, NULL);
+            cfg_on_cmd(CMD_ALT_CFG, 0, cfg_yes, sizeof(cfg_yes), NULL);
+            assert(!strcmp(wait_show_ui(++shown),
+                           "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=yes"));
+            cfg_on_cmd(CMD_ALT_CFG, 0, cfg_yes, sizeof(cfg_yes), NULL);
+            expect_show_ui_total(shown, NULL);
+            /* #212 prime: Right with this value is already accepted, so Left goes alone */
+            cfg_on_cmd(CMD_ALT_CFG, 0, cfg_left_yes, sizeof(cfg_left_yes), NULL);
+            assert(!strcmp(wait_show_ui(++shown),
+                           "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=leftAligned&showSpeedLimit=yes"));
+            expect_show_ui_total(shown, NULL);
+            /* a new value needs a new prime: Right, then Center, both with the new value */
+            cfg_on_cmd(CMD_ALT_CFG, 0, cfg_center_user, sizeof(cfg_center_user), NULL);
+            assert(!strcmp(wait_show_ui(++shown),
+                           "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=user"));
+            assert(!strcmp(wait_show_ui(++shown),
+                           "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=user"));
+            expect_show_ui_total(shown, NULL);
+            /* a 5-byte payload from an older Java goes back to no (and to Right here) */
+            cfg_on_cmd(CMD_ALT_CFG, 0, cfg_old, sizeof(cfg_old), NULL);
+            assert(!strcmp(wait_show_ui(++shown), off_right));
+            expect_show_ui_total(shown, NULL);
+        }
     }
     /* Concurrent rapid area changes exercise real completion/state reads. */
     for (unsigned i = 0; i < 24; ++i) {
