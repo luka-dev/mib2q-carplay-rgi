@@ -782,6 +782,16 @@ int main(int argc, char **argv) {
         g_engine.dirty = 0;
 
         int rendered_this_frame = 0;
+        if (dirty && !platform_surface_ready()) {
+            /* A recreate was suppressed or failed. Drawing now would reach no
+             * context, but would still mark the masks as current. Keep the frame
+             * owed, retry the surface, and let the idle pacing below sleep. */
+            watch_stage(WATCH_WINDOW_PROBE);
+            platform_check_and_recover_window();
+            watch_stage(WATCH_IDLE);
+            g_engine.dirty = 1;
+            dirty = 0;
+        }
         if (dirty) {
             rendered_this_frame = 1;
             int clear_only = g_cleared && g_fade_alpha <= 0.0f && !render_is_debug_grid();
@@ -934,7 +944,9 @@ int main(int argc, char **argv) {
         if (timespec_elapsed_at_least(&t_start, &health_last, 5, 0)) {
             health_last = t_start;
             watch_stage(WATCH_WINDOW_PROBE);
-            platform_check_and_recover_window();
+            /* The recreated surface has no content and nothing else asks for a
+             * frame while the maneuver stays the same. */
+            if (platform_check_and_recover_window()) g_engine.dirty = 1;
             watch_stage(WATCH_IDLE);
         }
 

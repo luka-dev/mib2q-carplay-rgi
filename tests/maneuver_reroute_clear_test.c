@@ -34,6 +34,16 @@
 #define GL_UNSIGNED_BYTE 0x1401
 void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *pixels);
 
+/* Lets a case jump over the 5 s window health-check period. */
+#include <time.h>
+static long t_clock_skip_s;
+static int t_clock_gettime(clockid_t id, struct timespec *ts) {
+    int rc = clock_gettime(id, ts);
+    ts->tv_sec += t_clock_skip_s;
+    return rc;
+}
+#define clock_gettime t_clock_gettime
+
 #define main renderer_application_main
 #include "../maneuver_render/main.c"
 #undef main
@@ -76,10 +86,18 @@ static cr_scene_info_t t_scene_info;
 void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, void *pixels)
 { (void)x; (void)y; (void)w; (void)h; (void)format; (void)type; (void)pixels; }
 
+static int t_surface_lost_at = -1;      /* iteration in which the idle window is lost */
+static int t_surface_lost, t_failed_recreates;
+static int t_surface_ready = 1, t_blind_draws, t_swaps_after_loss;
+
 /* TCP server: scripted */
 int cr_server_init(int port) { (void)port; return 0; }
 void cr_server_poll(void) {
     t_cur = t_iter++; t_qpos = 0;
+    if (t_surface_lost_at >= 0 && t_cur == t_surface_lost_at) {
+        t_surface_lost = 1;
+        t_clock_skip_s += 6;
+    }
     if (t_cur < T_MAX_BATCH && t_delay_ms[t_cur] > 0) {
         struct timespec ts;
         ts.tv_sec = t_delay_ms[t_cur] / 1000;
@@ -107,14 +125,23 @@ void cr_server_wait_idle(long timeout_ns) { (void)timeout_ns; }
 
 /* platform */
 int platform_init(int w, int h) { (void)w; (void)h; return 0; }
-int platform_swap(void) { return 1; }
+int platform_swap(void) {
+    if (t_surface_lost_at >= 0 && t_cur > t_surface_lost_at) t_swaps_after_loss++;
+    return 1;
+}
+int platform_surface_ready(void) { return t_surface_ready; }
 void platform_poll(void) {}
 int platform_should_close(void) { return t_iter >= t_nb; }
 void platform_shutdown(void) {}
 void platform_get_framebuffer_size(int *w, int *h) { *w = CR_DEFAULT_WIDTH; *h = CR_DEFAULT_HEIGHT; }
 void platform_get_routing_ids(int *d, int *c, int *o) { *d = CR_DISPLAY_ID; *c = CR_CONTEXT_ID; *o = CR_DISPLAYABLE_ID; }
 void platform_ensure_focus(void) {}
-void platform_check_and_recover_window(void) {}
+int platform_check_and_recover_window(void) {
+    if (!t_surface_lost) return 0;
+    t_surface_ready = t_failed_recreates-- <= 0;
+    if (t_surface_ready) t_surface_lost = 0;
+    return 1;
+}
 void platform_release_displayable(void) {}
 int platform_key_tap(int key) { (void)key; return 0; }
 
@@ -163,6 +190,7 @@ void maneuver_commit_pushed_state(const maneuver_state_t *s) { (void)s; }
 void maneuver_draw(const maneuver_state_t *s, const maneuver_state_t *n) {
     (void)n;
     t_draws++;
+    if (!platform_surface_ready()) t_blind_draws++;
     if (s->icon == ICON_NONE && n == NULL) t_draw_icon_none++;
     t_draw_state = *s;
     t_draw_alpha = t_alpha;
@@ -438,6 +466,27 @@ static void t_cap_run(const char *name, const char *seq, int spread) {
                 name, first_bright);
 }
 
+/* The window goes away while the renderer idles on an unchanged maneuver. The new
+ * window is empty, so the maneuver must be painted again without any command, and
+ * nothing may be drawn while no surface exists. */
+static void t_surface_run(const char *name, int failed_recreates) {
+    char *argv[2];
+    memset(t_batches, 0, sizeof(t_batches));
+    memset(t_delay_ms, 0, sizeof(t_delay_ms));
+    t_op(&t_batches[0].c[0], 'A'); t_batches[0].n = 1;
+    t_nb = 40;
+    t_surface_lost_at = 25; t_failed_recreates = failed_recreates;
+    t_blind_draws = t_swaps_after_loss = 0;
+    t_iter = t_cur = t_qpos = t_draws = 0;
+    g_anim_prev_rendered = 0;
+    argv[0] = (char *)"maneuver_render"; argv[1] = NULL;
+    renderer_application_main(1, argv);
+    if (t_swaps_after_loss == 0) t_fail(name, "idle", "recreated window was never painted");
+    if (t_swaps_after_loss > 2) t_fail(name, "idle", "renderer kept repainting after recovery");
+    if (t_blind_draws) t_fail(name, "idle", "drew without a surface");
+    t_surface_lost_at = -1; t_surface_lost = 0; t_surface_ready = 1;
+}
+
 int main(void) {
     static const char *seqs[] = {
         /* identical maneuver after CLEAR, progress/blink phases around it */
@@ -472,6 +521,10 @@ int main(void) {
     t_cap_run("captured-omitted-distance-cold/first-ever", "M", 0);
     t_failures += t_cap_failures;
     runs += 6;
+
+    t_surface_run("window-lost-while-idle", 0);
+    t_surface_run("window-lost-recreate-delayed", 3);
+    runs += 2;
 
     fflush(stdout);
     if (t_failures) {

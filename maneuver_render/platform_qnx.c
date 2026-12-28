@@ -36,6 +36,20 @@ static EGLConfig  g_egl_config  = 0;          /* saved for window recreate */
 static int g_width = 0, g_height = 0;
 static volatile int g_should_close = 0;
 
+#ifndef EGL_CONTEXT_LOST
+#define EGL_CONTEXT_LOST 0x300E
+#endif
+/* A lost context takes every texture, buffer and program with it, so a new
+ * window cannot help. Leave the loop; the supervisor starts a fresh process. */
+static int g_context_lost = 0;
+
+static void note_egl_error(EGLint err) {
+    if (err != EGL_CONTEXT_LOST || g_context_lost) return;
+    fprintf(stderr, "platform_qnx: EGL context lost, exiting for a clean restart\n");
+    g_context_lost = 1;
+    g_should_close = 1;
+}
+
 /* The managed cluster window (id 98) — created / probed / recreated by the
  * shared cluster_surface primitive (screen_manage_window + MANAGER_STRING
  * watchdog live there).  We bind the EGL surface to its screen window. */
@@ -124,7 +138,9 @@ static int create_window_and_egl_surface(void) {
 
     if (g_egl_context != EGL_NO_CONTEXT) {
         if (!eglMakeCurrent(g_egl_display, g_egl_surface, g_egl_surface, g_egl_context)) {
-            fprintf(stderr, "platform_qnx: eglMakeCurrent FAILED err=0x%x\n", eglGetError());
+            EGLint err = eglGetError();
+            fprintf(stderr, "platform_qnx: eglMakeCurrent FAILED err=0x%x\n", err);
+            note_egl_error(err);
             eglDestroySurface(g_egl_display, g_egl_surface);
             g_egl_surface = EGL_NO_SURFACE;
             return -1;
@@ -184,17 +200,23 @@ static void platform_recreate_window(const char *reason) {
  * We also recover the case where a prior recreate was backoff-suppressed and left
  * the EGL surface torn down.
  */
-void platform_check_and_recover_window(void) {
-    if (!g_window_expected || !g_cs) return;
+int platform_check_and_recover_window(void) {
+    if (!g_window_expected || !g_cs || g_context_lost) return 0;
 
     /* A prior recreate was suppressed → EGL surface still down → retry. */
     if (g_egl_surface == EGL_NO_SURFACE) {
         platform_recreate_window("egl surface missing");
-        return;
+        return 1;
     }
     if (cluster_surface_lost(g_cs)) {
         platform_recreate_window("window lost/disowned");
+        return 1;
     }
+    return 0;
+}
+
+int platform_surface_ready(void) {
+    return !g_context_lost && g_egl_surface != EGL_NO_SURFACE;
 }
 
 /* Destroy our managed window so displaymanager's m_surfaceSources[98] clears
@@ -371,6 +393,8 @@ int platform_swap(void) {
     if (failure_streak == 1 || (failure_streak % 30u) == 0)
         fprintf(stderr, "platform_qnx: eglSwapBuffers failed err=0x%x streak=%u → recreate\n",
                 err, failure_streak);
+    note_egl_error(err);
+    if (g_context_lost) return 0;
     platform_recreate_window("swap-failed");
     return 0;
 }
