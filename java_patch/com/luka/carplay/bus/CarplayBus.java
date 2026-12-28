@@ -235,18 +235,62 @@ public final class CarplayBus {
         synchronized (lock) { listeners[type] = null; }
     }
 
+    private static boolean isProtectedStateCommand(int type, byte[] payload, int off, int len) {
+        if (type == CMD_CURSOR_STATE) return len >= 1 && (payload[off] & 0x01) == 0; /* HIDE */
+        return type == CMD_ALT_ZONE || type == CMD_ALT_RGI || type == CMD_ALT_CFG
+            || type == CMD_UPMIX || type == CMD_SPATIAL || type == CMD_AUDIO_CFG
+            || type == CMD_TEL;
+    }
+
+    /** Purge queued CMD_PINCH_INPUT frames from the current connection whose 4-byte
+     *  HID token no longer matches activeToken so obsolete gestures cannot starve a
+     *  replacement phone on the same socket. */
+    public void dropStalePinchInputs(int generation, int activeToken) {
+        if (generation == 0) return;
+        synchronized (writeLock) {
+            int kept = 0;
+            for (int i = 0; i < writeCount; i++) {
+                int idx = (writeHead + i) % WRITE_QUEUE_CAPACITY;
+                PendingWrite p = writeQueue[idx];
+                writeQueue[idx] = null;
+                if (p != null && p.generation == generation && p.type == CMD_PINCH_INPUT
+                        && p.packet.length == HEADER_SIZE + 13) {
+                    int tok = getBE32(p.packet, HEADER_SIZE);
+                    if (tok != activeToken) continue;
+                }
+                writeQueue[(writeHead + kept) % WRITE_QUEUE_CAPACITY] = p;
+                kept++;
+            }
+            writeCount = kept;
+            writeTail = (writeHead + kept) % WRITE_QUEUE_CAPACITY;
+        }
+    }
+
     /* Called only on a full ring under writeLock. A move without its press
-     * is ignored by pinch.c. Prefer losing a keepalive or an intermediate
-     * position over breaking a gesture. Audio ACKs still take precedence. */
+     * is ignored by pinch.c. Prefer losing a keepalive, obsolete-token pinch,
+     * intermediate position, or replaceable traffic over breaking a gesture or
+     * dropping one-shot state commands (cursor HIDE, ALT_ZONE, ALT_RGI).
+     * Audio ACKs still take highest precedence. */
     private int evictionIndex(int type, byte[] payload, int len) {
-        int move = -1, ordinary = -1, press = -1, edge = -1;
-        int previousMove = -1, superseded = -1;
+        int move = -1, replaceable = -1, protectedState = -1, press = -1, edge = -1;
+        int previousMove = -1, superseded = -1, stalePinch = -1;
         int incoming = type == CMD_PINCH_INPUT && len == 13 ? payload[4] : -1;
+        int incomingToken = incoming >= 0 ? getBE32(payload, 0) : 0;
+        boolean incomingProtected = isProtectedStateCommand(type, payload, 0, len);
         for (int i = 0; i < writeCount; i++) {
             PendingWrite p = writeQueue[(writeHead + i) % WRITE_QUEUE_CAPACITY];
+            if (p == null) return i;
             if (p.type == CMD_AUDIO_TYPE_ACK) continue;
             if (p.type != CMD_PINCH_INPUT || p.packet.length != HEADER_SIZE + 13) {
-                if (ordinary < 0) ordinary = i;
+                if (isProtectedStateCommand(p.type, p.packet, HEADER_SIZE, p.packet.length - HEADER_SIZE)) {
+                    if (protectedState < 0) protectedState = i;
+                } else if (replaceable < 0) {
+                    replaceable = i;
+                }
+                continue;
+            }
+            if (incoming >= 0 && getBE32(p.packet, HEADER_SIZE) != incomingToken) {
+                if (stalePinch < 0) stalePinch = i;
                 continue;
             }
             int op = p.packet[HEADER_SIZE + 4];
@@ -261,15 +305,20 @@ public final class CarplayBus {
                 press = op == 1 ? i : -1;
             }
         }
+        if (stalePinch >= 0) return stalePinch;
         if (incoming == 3) return -1; // keep the last real position
         if (superseded >= 0) return superseded;
         if (incoming == 2 && previousMove >= 0) return previousMove;
-        if (ordinary >= 0) return ordinary;
-        if (move >= 0 && (incoming == 0 || type == CMD_AUDIO_TYPE_ACK)) return move;
-        // Only gesture boundaries and ACKs remain. If the entire new
-        // gesture is still pending, discard its unsent press before a lift.
+        if (replaceable >= 0) return replaceable;
+        if (move >= 0 && (incoming == 0 || type == CMD_AUDIO_TYPE_ACK || incomingProtected)) return move;
+        // Only gesture boundaries, protected state commands and ACKs remain.
         if (incoming == 0) return press;
-        if (type == CMD_AUDIO_TYPE_ACK) return edge < 0 ? 0 : edge;
+        if (incomingProtected) return edge;
+        if (type == CMD_AUDIO_TYPE_ACK) {
+            if (edge >= 0) return edge;
+            if (protectedState >= 0) return protectedState;
+            return 0;
+        }
         return -1;
     }
 

@@ -559,7 +559,9 @@ HOOK_EXPORT void *AirPlayCopyServerInfo(void *session, void *qualifier, void *ma
     if (!g_real_copy_info) { LOG_ERROR(LOG_MODULE, "AirPlayCopyServerInfo real==NULL"); return 0; }
 
 #ifdef HOOK_TOUCH_CURSOR
-    cursor_pinch_prepare(session);
+    /* Descriptor promotion only: ownership binds on a successful SETUP response
+     * so a late/out-of-order /info cannot steal or resurrect a session owner. */
+    cursor_pinch_prepare(NULL);
 #endif
     info = g_real_copy_info(session, qualifier, macAddr, outErr);
 

@@ -70,8 +70,10 @@ static int post(ref d, const void *p, size_t size) {
 void bus_set_sticky(uint16_t t, bool s) { (void)t; (void)s; }
 hook_result_t bus_on(uint16_t t, bus_handler_t h, void *c) { (void)t; (void)h; (void)c; return HOOK_OK; }
 void bus_off(uint16_t t) { (void)t; }
+static int fail_bus_send;
 hook_result_t bus_send(uint16_t t, uint8_t f, const uint8_t *p, uint32_t n) {
     assert(t == PINCH_READY && f == (BUS_FLAG_BINARY | BUS_FLAG_STICKY) && n == 4 && p);
+    if (fail_bus_send) return HOOK_ERR_BUSY;
     last_ready_token = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
     ready_publishes++;
     return HOOK_OK;
@@ -109,16 +111,18 @@ int main(int argc, char **argv) {
     token = 0x01020303;
     ready = true;
 
-    /* 1. Pre-SETUP /info #1 (session == NULL!) upgrades Eso_TouchScreen in-place to 129 B! */
+    /* 1. Pre-SETUP /info #1 (session == NULL!) upgrades Eso_TouchScreen in-place to 129 B
+     *    without advertising a nonzero READY token before a session owns it. */
     cursor_pinch_prepare(NULL);
     assert(device == &fake_touch_dev && g_upgraded_dev == &fake_touch_dev);
     assert(desc_sets == 1 && retained == 1 && released == 0);
-    assert(token == 0x01020304 && last_ready_token == 0x01020304 && ready_publishes == 1);
+    assert(token == 0x01020304 && owner == NULL && last_ready_token == 0 && ready_publishes == 1);
 
     /* Calling prepare again with real session binds owner without re-upgrading descriptor. */
     int fake_session = 0;
     cursor_pinch_prepare(&fake_session);
     assert(desc_sets == 1 && owner == &fake_session && retained == 2 && released == 1);
+    assert(last_ready_token == 0x01020304 && ready_publishes == 2);
     if (argc == 2) return replay_java(argv[1]);
 
     /* 2. Stock 5-byte single-touch report on Eso_TouchScreen is promoted to 10-byte transducer-indexed report. */
@@ -198,9 +202,37 @@ int main(int argc, char **argv) {
     command(0, BUS_FLAG_BINARY, p, sizeof(p), NULL);
     assert(!held && posts == 12 && owner == &fake_session && last_ready_token == 0x01020306);
 
+    /* Failed SETUP must not steal ownership or rotate the live owner's token. */
+    int bad_session = 0;
+    hook_setup_ctx_t bad_ctx;
+    memset(&bad_ctx, 0, sizeof(bad_ctx));
+    bad_ctx.session = &bad_session;
+    bad_ctx.result = -1;
+    setup_response(&bad_ctx);
+    assert(owner == &fake_session && token == 0x01020306 && last_ready_token == 0x01020306);
+
+    /* Full native bus queue during takeover: ready_dirty retries on tick and delivers token. */
+    fail_bus_send = 1;
+    int third_session = 0;
+    hook_setup_ctx_t ok_ctx;
+    memset(&ok_ctx, 0, sizeof(ok_ctx));
+    ok_ctx.session = &third_session;
+    ok_ctx.result = 0;
+    setup_response(&ok_ctx);
+    assert(owner == &third_session && token == 0x01020307 && last_ready_token == 0x01020306 && ready_dirty);
+    fail_bus_send = 0;
+    cursor_pinch_tick();
+    assert(!ready_dirty && last_ready_token == 0x01020307);
+
+    /* Late /info (NULL session) after teardown must not resurrect owner or publish nonzero. */
+    teardown(&third_session, NULL, 0);
+    assert(owner == NULL && last_ready_token == 0);
+    cursor_pinch_prepare(NULL);
+    assert(owner == NULL && last_ready_token == 0);
+
     /* 5. Module shutdown clears upgraded hook and releases retained ref. */
     shutdown_module();
-    assert(!device && !g_upgraded_dev && retained == released && released == 5 && last_ready_token == 0);
+    assert(!device && !g_upgraded_dev && retained == released && released == 7 && last_ready_token == 0);
     puts("Pinch HID PASS (129B transducer-indexed Eso_TouchScreen upgrade on /info #1, 5->10 promotion, 2-contact pinch)");
     return 0;
 }

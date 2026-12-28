@@ -32,9 +32,13 @@ public final class PinchQueueTest implements PadGestures.Output {
         field(bus, "connectionGeneration").setInt(bus, generation);
     }
 
-    private static void notifyReady() {
+    private static void notifyReady(byte[] tok) {
         pinch.onFrame(CarplayBus.EVT_PINCH_READY, CarplayBus.FLAG_BINARY | CarplayBus.FLAG_STICKY,
-            ready, ready.length);
+            tok, tok.length);
+    }
+
+    private static void notifyReady() {
+        notifyReady(ready);
     }
 
     public boolean hasPairInput() { return pinch.available(); }
@@ -71,7 +75,7 @@ public final class PinchQueueTest implements PadGestures.Output {
         int count = field(bus, "writeCount").getInt(bus);
         check(count <= CAPACITY, "unbounded ring");
         StringBuffer ops = new StringBuffer();
-        int acks = 0;
+        int acks = 0, hides = 0, zones = 0;
         boolean ordered = true;
         byte[] move = null;
         FileOutputStream out = new FileOutputStream(path);
@@ -84,6 +88,11 @@ public final class PinchQueueTest implements PadGestures.Output {
                 if (type == CarplayBus.CMD_AUDIO_TYPE_ACK) {
                     if (p[16] != (byte)(acks % 2)) ordered = false;
                     acks++;
+                } else if (type == CarplayBus.CMD_CURSOR_STATE && p.length > CarplayBus.HEADER_SIZE
+                        && (p[CarplayBus.HEADER_SIZE] & 1) == 0) {
+                    hides++;
+                } else if (type == CarplayBus.CMD_ALT_ZONE) {
+                    zones++;
                 }
                 if (type != CarplayBus.CMD_PINCH_INPUT) continue;
                 check(p.length == 29 && p[10] == CarplayBus.FLAG_BINARY && p[15] == 13, "bad format");
@@ -102,6 +111,12 @@ public final class PinchQueueTest implements PadGestures.Output {
             check(order.length() == 0, "input displaced an ACK");
         } else if ("release".equals(name)) {
             check("0".equals(order), "queued lift lost after delivered press");
+        } else if ("state_protected".equals(name)) {
+            check(hides == 1 && zones == 1, "ALT_ZOOM evicted cursor HIDE or ALT_ZONE");
+        } else if ("state_boundaries".equals(name)) {
+            check(hides == 1 && zones == 1, "boundary-full ring rejected cursor HIDE or ALT_ZONE");
+        } else if ("continuous_switch".equals(name)) {
+            check(order.length() == 0, "continuing pinch synthesized press on replacement phone: " + order);
         } else {
             check(order.startsWith("1") && order.endsWith("0"), "lost press or lift");
             for (int i = 1; i < order.length() - 1; i++)
@@ -151,6 +166,43 @@ public final class PinchQueueTest implements PadGestures.Output {
             test.touch(2, 90, 100, 210, 200, true);
             for (int i = 0; i < 2 * CAPACITY; i++) pinch.renew();
             pinch.release();
+        } else if ("state_protected".equals(name)) {
+            for (int i = 0; i < 10; i++) {
+                pinch.touch(2, 100, 100, 200, 200);
+                pinch.touch(2, 90, 100, 210, 200);
+                pinch.release();
+            }
+            check(bus.sendBinary(CarplayBus.CMD_CURSOR_STATE, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }), "HIDE rejected");
+            check(bus.sendBinary(CarplayBus.CMD_ALT_ZONE, new byte[] { 1, 0, 0 }), "ALT_ZONE rejected");
+            for (int i = 0; i < 10; i++)
+                bus.sendBinary(CarplayBus.CMD_ALT_ZOOM, new byte[] { 1 });
+        } else if ("state_boundaries".equals(name)) {
+            for (int i = 0; i < 16; i++) {
+                pinch.touch(2, 100, 100, 200, 200);
+                pinch.release();
+            }
+            check(bus.sendBinary(CarplayBus.CMD_CURSOR_STATE, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }), "HIDE rejected on full boundaries");
+            check(bus.sendBinary(CarplayBus.CMD_ALT_ZONE, new byte[] { 2, 0, 0 }), "ALT_ZONE rejected on full boundaries");
+        } else if ("stale_token".equals(name)) {
+            for (int i = 0; i < 16; i++) {
+                pinch.touch(2, 100, 100, 200, 200);
+                pinch.release();
+            }
+            notifyReady(new byte[] { 0, 0, 0, 0 });
+            notifyReady(new byte[] { 1, 2, 3, 5 });
+            test.gesture(9);
+        } else if ("continuous_switch".equals(name)) {
+            PadGestures pad = new PadGestures(1024, 480, 1024, false, test);
+            pad.sample(2, 512, 512, 110, 0, false, 1000);
+            pad.sample(2, 512, 512, 150, 0, false, 1040);
+            pad.sample(2, 512, 512, 180, 0, false, 1080);
+            /* Phone switches mid-pinch without physical lift: old frames purged,
+             * continuing motion must NOT synthesize a fresh press on the new phone. */
+            notifyReady(new byte[] { 0, 0, 0, 0 });
+            notifyReady(new byte[] { 1, 2, 3, 5 });
+            pad.sample(2, 512, 512, 210, 0, false, 1120);
+            pad.sample(2, 512, 512, 240, 0, false, 1160);
+            pad.sample(0, 512, 512, 0, 0, false, 1200);
         } else {
             test.gesture(acks > 0 ? 42 : Integer.parseInt(name));
         }

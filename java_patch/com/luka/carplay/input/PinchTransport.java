@@ -12,7 +12,7 @@ final class PinchTransport implements CarplayBus.Listener {
     private int token, readyGeneration;
     private int gestureToken;
     private byte[] heartbeat;
-    private boolean missingReadyLogged, sentSinceTick;
+    private boolean missingReadyLogged, sentSinceTick, suppressedUntilRelease;
 
     static synchronized PinchTransport get() {
         if (!installed) {
@@ -30,11 +30,15 @@ final class PinchTransport implements CarplayBus.Listener {
             int generation = CarplayBus.getInstance().getDispatchGeneration();
             int next = (p[0] & 255) << 24 | (p[1] & 255) << 16 | (p[2] & 255) << 8 | p[3] & 255;
             if (next != token || generation != readyGeneration) {
+                /* Do not synthesize a fresh press on a replacement phone from a
+                 * physical two-finger gesture that was already in flight. */
+                if (heartbeat != null) suppressedUntilRelease = true;
                 readyGeneration = generation;
                 token = next;
                 gestureToken = 0;
                 heartbeat = null;
                 sentSinceTick = false;
+                CarplayBus.getInstance().dropStalePinchInputs(generation, next);
                 Log.i("CursorPad", "Pinch HID ready token=0x" + Integer.toHexString(next));
             }
         }
@@ -51,6 +55,7 @@ final class PinchTransport implements CarplayBus.Listener {
 
     synchronized void touch(int count, int x, int y, int bx, int by) {
         if (count == 0) { release(); return; }
+        if (suppressedUntilRelease) return;
         boolean begin = heartbeat == null;
         if (begin) gestureToken = token;
         if (gestureToken == 0 || token != gestureToken) {
@@ -84,6 +89,6 @@ final class PinchTransport implements CarplayBus.Listener {
             heartbeat[4] = 0;
             send(heartbeat);
         }
-        heartbeat = null; gestureToken = 0; sentSinceTick = false;
+        heartbeat = null; gestureToken = 0; sentSinceTick = false; suppressedUntilRelease = false;
     }
 }

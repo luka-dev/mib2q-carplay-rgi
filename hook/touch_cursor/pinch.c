@@ -92,6 +92,8 @@ static ref device, owner;
 static void *g_upgraded_dev;
 static void *library;
 static uint32_t token;
+static uint32_t desired_ready;
+static bool ready_dirty;
 static uint64_t last_sample;
 static uint8_t last_report[10];
 static uint32_t pinch_frames;
@@ -103,9 +105,10 @@ static uint64_t now_ms(void) {
     return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static void publish(uint32_t value) {
+static void publish_locked(uint32_t value) {
+    desired_ready = value;
     uint8_t p[] = {value >> 24, value >> 16, value >> 8, value};
-    bus_send(PINCH_READY, BUS_FLAG_BINARY | BUS_FLAG_STICKY, p, sizeof(p));
+    ready_dirty = (bus_send(PINCH_READY, BUS_FLAG_BINARY | BUS_FLAG_STICKY, p, sizeof(p)) != HOOK_OK);
 }
 
 static void lift(void) {
@@ -197,7 +200,7 @@ void cursor_pinch_prepare(void *session) {
             if (!++token) ++token;
             LOG_INFO(LOG_MODULE, "upgraded Eso_TouchScreen (%p) to 2-contact multitouch (%ld -> %zu B)",
                      device, old_len, new_len);
-            publish(token);
+            publish_locked(owner ? token : 0);
         } else {
             LOG_WARN(LOG_MODULE, "failed to upgrade Eso_TouchScreen (%p) descriptor", eso);
         }
@@ -208,7 +211,9 @@ void cursor_pinch_prepare(void *session) {
             if (!++token) ++token;
         }
         owner = session;
-        publish(token);
+        publish_locked(token);
+    } else if (ready_dirty) {
+        publish_locked(desired_ready);
     }
     if (eso) api.release(eso);
     pthread_mutex_unlock(&mutex);
@@ -288,11 +293,13 @@ static void command(uint16_t type,uint8_t flags,const uint8_t *p,uint32_t len,vo
 void cursor_pinch_tick(void) {
     pthread_mutex_lock(&mutex);
     if (held && now_ms() - last_sample > 500) lift();
+    if (ready_dirty) publish_locked(desired_ready);
     pthread_mutex_unlock(&mutex);
 }
 
-static void setup(hook_setup_ctx_t *setup) {
-    if (setup) cursor_pinch_prepare(setup->session);
+static void setup_response(hook_setup_ctx_t *setup) {
+    if (setup && setup->result == 0 && setup->session)
+        cursor_pinch_prepare(setup->session);
 }
 
 static void teardown(void *session,void *request,int reason) {
@@ -307,7 +314,7 @@ static void teardown(void *session,void *request,int reason) {
         owner = NULL;
         /* Invalidate delayed commands even if both the HID and TCP survive. */
         if (!++token) ++token;
-        publish(0);
+        publish_locked(0);
     }
     pthread_mutex_unlock(&mutex);
 }
@@ -332,7 +339,9 @@ done:
     if (!ready) LOG_WARN(LOG_MODULE, "MU1316 multitouch HID API unavailable");
     pthread_mutex_unlock(&mutex);
     bus_set_sticky(PINCH_READY,true);
-    publish(0);
+    pthread_mutex_lock(&mutex);
+    publish_locked(0);
+    pthread_mutex_unlock(&mutex);
     bus_on(PINCH_INPUT,command,NULL);
 }
 
@@ -347,12 +356,13 @@ static void shutdown_module(void) {
         device = NULL;
     }
     owner = NULL;
-    publish(0);
+    publish_locked(0);
+    ready_dirty = false;
     if (library) { dlclose(library); library = NULL; }
     pthread_mutex_unlock(&mutex);
 }
 
 const hook_module_def_t cursor_pinch_module = {
     .name="cursor-pinch", .priority=HOOK_PRIORITY_LOW,
-    .on_init=init, .on_shutdown=shutdown_module, .airplay={.on_setup_request=setup, .on_teardown=teardown}
+    .on_init=init, .on_shutdown=shutdown_module, .airplay={.on_setup_response=setup_response, .on_teardown=teardown}
 };

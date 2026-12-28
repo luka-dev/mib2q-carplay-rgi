@@ -11,10 +11,10 @@ cc -std=c99 -D_DEFAULT_SOURCE -DENABLE_LOGGING=0 -fsanitize=address,undefined \
     tests/cursor_pinch_test.c -o "$tmp/hid" -lpthread
 "$tmp/hid"
 failed=0
-for sample in 9 32 33 42 mixed heartbeat flood release audio reconnect; do
+for sample in 9 32 33 42 mixed heartbeat flood release audio reconnect state_protected state_boundaries stale_token continuous_switch; do
     "$JAVA8_HOME/bin/java" -cp "$tmp" com.luka.carplay.input.PinchQueueTest "$sample" "$tmp/$sample" || failed=1
     case "$sample" in
-        audio|release) ;; # No complete gesture expected at this boundary.
+        audio|release|state_protected|state_boundaries|stale_token|continuous_switch) ;; # Verified directly in PinchQueueTest or uses rotated token.
         *) "$tmp/hid" "$tmp/$sample" || failed=1 ;;
     esac
 done

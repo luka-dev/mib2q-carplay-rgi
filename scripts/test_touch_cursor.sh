@@ -16,6 +16,7 @@ cursor_cp="$jar:$root/java_stock/US_MU1316_lsd.jar:$OSGI_CP"
 cc -std=c99 -D_DEFAULT_SOURCE -DENABLE_LOGGING=0 -fsanitize=address,undefined \
     "$root/tests/cursor_pinch_test.c" -o "$tmp/pinch-test" -lpthread
 "$tmp/pinch-test"
+bash "$root/tests/test_pinch_queue.sh"
 cc -std=c99 -D_DEFAULT_SOURCE -DENABLE_LOGGING=0 -fsanitize=address,undefined \
     "$root/tests/cursor_overlay_test.c" -o "$tmp/overlay-test" -lpthread -lm
 "$tmp/overlay-test"
