@@ -146,6 +146,7 @@
                                         /* (replayed on CarplayBus connect)    */
 #define CMD_ALT_CFG             0x011B  /* binary [u8 altscreen 0/1][u8 url_mode 0/1][u8 layout 0=left 1=center 2=right][u8 map_view 0/1][u8 scale 0..2] */
                                         /* [u8 speed_limit 0=no 1=yes 2=user, optional: absent = no] */
+                                        /* [u8 traffic 0/1, optional, experimental #218: absent = 0] */
 #define CMD_PINCH_INPUT         0x011C  /* binary [u32 BE tok][u8 op][4*u16 LE] */
 #define CMD_CURSOR_STATE        0x011D  /* binary [u8 flags][u16 LE x][u16 LE y] */
                                         /* [u8 alpha][4B rsvd=0] = 10 B          */

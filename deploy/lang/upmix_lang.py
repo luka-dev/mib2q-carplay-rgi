@@ -2006,7 +2006,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1607 in HMIConnectivityEvoHigh (text ids 2501525..2501607),
+# Slots 1525..1609 in HMIConnectivityEvoHigh (text ids 2501525..2501609),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY            (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT       (2501526)
@@ -2085,6 +2085,8 @@ CM_TEXTS = {
 # 105: TEXT_SPEED_LIMIT_ON              (2501605)
 # 106: TEXT_SPEED_LIMIT_USER            (2501606)
 # 107: TEXT_SPEED_LIMIT_HINT            (2501607)
+# 108: TEXT_TRAFFIC                     (2501608)
+# 109: TEXT_TRAFFIC_HINT                (2501609)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2171,6 +2173,8 @@ CM_TEXTS_EXTRA = {
         "On",
         "Follow iPhone",
         "Show the Apple Maps speed limit on the cockpit map",
+        "Traffic (experimental)",
+        "Test: ask the map app for live traffic on the cockpit map",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2255,6 +2259,8 @@ CM_TEXTS_EXTRA = {
         "Ein",
         "Wie iPhone",
         "Tempolimit von Apple Karten im Cockpit anzeigen",
+        "Verkehr (experimentell)",
+        "Test: Live-Verkehr der Karten-App im Cockpit anfordern",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2339,6 +2345,8 @@ CM_TEXTS_EXTRA = {
         "\u0412\u043a\u043b.",
         "\u041a\u0430\u043a \u043d\u0430 iPhone",
         "\u041e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u0438\u0435 \u0441\u043a\u043e\u0440\u043e\u0441\u0442\u0438 Apple \u041a\u0430\u0440\u0442 \u043d\u0430 \u043f\u0440\u0438\u0431\u043e\u0440\u043d\u043e\u0439 \u043f\u0430\u043d\u0435\u043b\u0438",
+        "\u041f\u0440\u043e\u0431\u043a\u0438 (\u044d\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442)",
+        "\u0422\u0435\u0441\u0442: \u0437\u0430\u043f\u0440\u043e\u0441\u0438\u0442\u044c \u043f\u0440\u043e\u0431\u043a\u0438 \u0443 \u043f\u0440\u0438\u043b\u043e\u0436\u0435\u043d\u0438\u044f \u043a\u0430\u0440\u0442 \u043d\u0430 \u043f\u0430\u043d\u0435\u043b\u0438",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2423,6 +2431,8 @@ CM_TEXTS_EXTRA = {
         "\u0423\u0432\u0456\u043c\u043a.",
         "\u042f\u043a \u043d\u0430 iPhone",
         "\u041e\u0431\u043c\u0435\u0436\u0435\u043d\u043d\u044f \u0448\u0432\u0438\u0434\u043a\u043e\u0441\u0442\u0456 Apple \u041a\u0430\u0440\u0442 \u043d\u0430 \u043f\u0440\u0438\u043b\u0430\u0434\u043e\u0432\u0456\u0439 \u043f\u0430\u043d\u0435\u043b\u0456",
+        "\u0417\u0430\u0442\u043e\u0440\u0438 (\u0435\u043a\u0441\u043f\u0435\u0440\u0438\u043c\u0435\u043d\u0442)",
+        "\u0422\u0435\u0441\u0442: \u0437\u0430\u043f\u0438\u0442\u0430\u0442\u0438 \u0437\u0430\u0442\u043e\u0440\u0438 \u0432 \u0437\u0430\u0441\u0442\u043e\u0441\u0443\u043d\u043a\u0443 \u043a\u0430\u0440\u0442 \u043d\u0430 \u043f\u0430\u043d\u0435\u043b\u0456",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2507,6 +2517,8 @@ CM_TEXTS_EXTRA = {
         "\u062a\u0634\u063a\u064a\u0644",
         "\u062d\u0633\u0628 iPhone",
         "\u0639\u0631\u0636 \u062d\u062f \u0627\u0644\u0633\u0631\u0639\u0629 \u0645\u0646 \u062e\u0631\u0627\u0626\u0637 Apple \u0639\u0644\u0649 \u0644\u0648\u062d\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a",
+        "\u062d\u0631\u0643\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 (\u062a\u062c\u0631\u064a\u0628\u064a)",
+        "\u0627\u062e\u062a\u0628\u0627\u0631: \u0637\u0644\u0628 \u062d\u0631\u0643\u0629 \u0627\u0644\u0645\u0631\u0648\u0631 \u0627\u0644\u0645\u0628\u0627\u0634\u0631\u0629 \u0639\u0644\u0649 \u0644\u0648\u062d\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2591,6 +2603,8 @@ CM_TEXTS_EXTRA = {
         "Zap.",
         "Podle iPhonu",
         "Omezen\u00ed rychlosti z Map Apple v kokpitu",
+        "Doprava (experiment)",
+        "Test: po\u017e\u00e1dat mapy o aktu\u00e1ln\u00ed dopravu v kokpitu",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2675,6 +2689,8 @@ CM_TEXTS_EXTRA = {
         "Til",
         "Som iPhone",
         "Vis hastighedsgr\u00e6nse fra Apple Kort i cockpittet",
+        "Trafik (eksperimentel)",
+        "Test: bed kortappen om live trafik i cockpittet",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2759,6 +2775,8 @@ CM_TEXTS_EXTRA = {
         "\u0395\u03bd\u03b5\u03c1\u03b3\u03cc",
         "\u038c\u03c0\u03c9\u03c2 \u03c4\u03bf iPhone",
         "\u038c\u03c1\u03b9\u03bf \u03c4\u03b1\u03c7\u03cd\u03c4\u03b7\u03c4\u03b1\u03c2 \u03a7\u03b1\u03c1\u03c4\u03ce\u03bd Apple \u03c3\u03c4\u03bf\u03bd \u03c0\u03af\u03bd\u03b1\u03ba\u03b1 \u03bf\u03c1\u03b3\u03ac\u03bd\u03c9\u03bd",
+        "\u039a\u03af\u03bd\u03b7\u03c3\u03b7 (\u03c0\u03b5\u03b9\u03c1\u03b1\u03bc\u03b1\u03c4\u03b9\u03ba\u03cc)",
+        "\u0394\u03bf\u03ba\u03b9\u03bc\u03ae: \u03b6\u03c9\u03bd\u03c4\u03b1\u03bd\u03ae \u03ba\u03af\u03bd\u03b7\u03c3\u03b7 \u03c4\u03b7\u03c2 \u03b5\u03c6\u03b1\u03c1\u03bc\u03bf\u03b3\u03ae\u03c2 \u03c7\u03b1\u03c1\u03c4\u03ce\u03bd \u03c3\u03c4\u03bf\u03bd \u03c0\u03af\u03bd\u03b1\u03ba\u03b1",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2843,6 +2861,8 @@ CM_TEXTS_EXTRA = {
         "Activado",
         "Seg\u00fan iPhone",
         "L\u00edmite de velocidad de Mapas en el cuadro",
+        "Tr\u00e1fico (experimental)",
+        "Prueba: pedir tr\u00e1fico en vivo a la app de mapas",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2927,6 +2947,8 @@ CM_TEXTS_EXTRA = {
         "P\u00e4\u00e4ll\u00e4",
         "Kuten iPhone",
         "Apple Karttojen nopeusrajoitus mittaristossa",
+        "Liikenne (kokeellinen)",
+        "Testi: pyyd\u00e4 karttasovellukselta liikennetiedot",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -3011,6 +3033,8 @@ CM_TEXTS_EXTRA = {
         "Activ\u00e9",
         "Selon l'iPhone",
         "Limite de vitesse de Plans sur le combin\u00e9",
+        "Trafic (exp\u00e9rimental)",
+        "Test : demander le trafic en direct \u00e0 l'app de cartes",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -3095,6 +3119,8 @@ CM_TEXTS_EXTRA = {
         "Be",
         "iPhone szerint",
         "Apple T\u00e9rk\u00e9pek sebess\u00e9gkorl\u00e1t a m\u0171szerfalon",
+        "Forgalom (k\u00eds\u00e9rleti)",
+        "Teszt: \u00e9l\u0151 forgalom k\u00e9r\u00e9se a t\u00e9rk\u00e9palkalmaz\u00e1st\u00f3l",
     ],
     "it": [
         "CarPlay wireless",
@@ -3179,6 +3205,8 @@ CM_TEXTS_EXTRA = {
         "On",
         "Come iPhone",
         "Limite di velocit\u00e0 di Mappe nel cruscotto",
+        "Traffico (sperimentale)",
+        "Test: chiedi il traffico in tempo reale all'app mappe",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -3263,6 +3291,8 @@ CM_TEXTS_EXTRA = {
         "\u30aa\u30f3",
         "iPhone\u306b\u5f93\u3046",
         "Apple\u30de\u30c3\u30d7\u306e\u5236\u9650\u901f\u5ea6\u3092\u30e1\u30fc\u30bf\u30fc\u306b\u8868\u793a",
+        "\u4ea4\u901a\u60c5\u5831(\u8a66\u9a13\u7684)",
+        "\u30c6\u30b9\u30c8:\u5730\u56f3\u30a2\u30d7\u30ea\u306b\u30e1\u30fc\u30bf\u30fc\u7528\u306e\u4ea4\u901a\u60c5\u5831\u3092\u8981\u6c42",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3347,6 +3377,8 @@ CM_TEXTS_EXTRA = {
         "Hidup",
         "Ikut iPhone",
         "Tunjukkan had laju Peta Apple pada kokpit",
+        "Trafik (percubaan)",
+        "Ujian: minta trafik langsung daripada apl peta",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3431,6 +3463,8 @@ CM_TEXTS_EXTRA = {
         "P\u00e5",
         "Som iPhone",
         "Vis fartsgrense fra Apple Kart i cockpiten",
+        "Trafikk (eksperimentell)",
+        "Test: be kartappen om sanntidstrafikk i cockpiten",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3515,6 +3549,8 @@ CM_TEXTS_EXTRA = {
         "Aan",
         "Zoals iPhone",
         "Snelheidslimiet van Apple Kaarten in de cockpit",
+        "Verkeer (experimenteel)",
+        "Test: vraag de kaartapp om live verkeer in de cockpit",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3599,6 +3635,8 @@ CM_TEXTS_EXTRA = {
         "W\u0142.",
         "Jak w iPhonie",
         "Ograniczenie pr\u0119dko\u015bci z Map Apple w kokpicie",
+        "Ruch (eksperyment)",
+        "Test: popro\u015b aplikacj\u0119 map o ruch na \u017cywo w kokpicie",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3683,6 +3721,8 @@ CM_TEXTS_EXTRA = {
         "Ligado",
         "Como no iPhone",
         "Limite de velocidade do Mapas no painel",
+        "Tr\u00e2nsito (experimental)",
+        "Teste: pedir tr\u00e2nsito ao vivo \u00e0 app de mapas",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3767,6 +3807,8 @@ CM_TEXTS_EXTRA = {
         "Activat",
         "Ca pe iPhone",
         "Limita de vitez\u0103 din H\u0103r\u021bi Apple \u00een bord",
+        "Trafic (experimental)",
+        "Test: cere aplica\u021biei de h\u0103r\u021bi trafic \u00een timp real",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3851,6 +3893,8 @@ CM_TEXTS_EXTRA = {
         "Vklop",
         "Kot iPhone",
         "Omejitev hitrosti Zemljevidov Apple v armaturi",
+        "Promet (poskusno)",
+        "Preizkus: zahtevaj promet v \u017eivo od aplikacije zemljevidov",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3935,6 +3979,8 @@ CM_TEXTS_EXTRA = {
         "P\u00e5",
         "Som iPhone",
         "Visa hastighetsgr\u00e4ns fr\u00e5n Apple Kartor i m\u00e4taren",
+        "Trafik (experimentell)",
+        "Test: be kartappen om trafik i realtid i m\u00e4taren",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -4019,6 +4065,8 @@ CM_TEXTS_EXTRA = {
         "A\u00e7\u0131k",
         "iPhone'a g\u00f6re",
         "Apple Haritalar h\u0131z s\u0131n\u0131r\u0131n\u0131 g\u00f6stergede g\u00f6ster",
+        "Trafik (deneysel)",
+        "Test: harita uygulamas\u0131ndan canl\u0131 trafik iste",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -4103,6 +4151,8 @@ CM_TEXTS_EXTRA = {
         "\u5f00",
         "\u8ddf\u968f iPhone",
         "\u5728\u4eea\u8868\u4e0a\u663e\u793a Apple \u5730\u56fe\u9650\u901f",
+        "\u8def\u51b5(\u5b9e\u9a8c)",
+        "\u6d4b\u8bd5:\u8bf7\u6c42\u5730\u56fe\u5e94\u7528\u5728\u4eea\u8868\u4e0a\u663e\u793a\u5b9e\u65f6\u8def\u51b5",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -4187,6 +4237,8 @@ CM_TEXTS_EXTRA = {
         "\u958b",
         "\u8ddf\u96a8 iPhone",
         "\u5728\u5100\u9336\u4e0a\u986f\u793a Apple \u5730\u5716\u901f\u9650",
+        "\u8def\u6cc1(\u5be6\u9a57)",
+        "\u6e2c\u8a66:\u8981\u6c42\u5730\u5716\u61c9\u7528\u7a0b\u5f0f\u5728\u5100\u9336\u4e0a\u986f\u793a\u5373\u6642\u8def\u6cc1",
     ],
 }
 

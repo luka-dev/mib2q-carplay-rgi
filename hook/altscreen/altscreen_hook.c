@@ -1147,12 +1147,22 @@ enum {
     ALT_SPEED_LIMIT_USER = 2    /* showSpeedLimit=user: the iPhone's Maps preference */
 };
 
+/* Experimental live-traffic request (#218): the MMI "Traffic (experimental)" row. No
+ * cluster URL key for traffic is known; On appends a guessed one (ALT_CLUSTER_URL_TRAFFIC).
+ * DashBoard is expected to ignore keys it does not parse, so the guess should leave the
+ * scene as it is; this has not been confirmed on a device. */
+enum {
+    ALT_TRAFFIC_OFF = 0,        /* URL unchanged (default) */
+    ALT_TRAFFIC_ON  = 1
+};
+
 static volatile int g_alt_user_enable = 1;
 static volatile int g_alt_url_mode = ALT_URL_MODE_MAP_WHEN_RGI;
 static volatile int g_alt_layout = ALT_LAYOUT_RIGHT;
 static volatile int g_alt_map_view = ALT_MAP_VIEW_COMPLEMENTARY;
 static volatile int g_alt_scale = ALT_SCALE_STANDARD;
 static volatile int g_alt_speed_limit = ALT_SPEED_LIMIT_NO;
+static volatile int g_alt_traffic = ALT_TRAFFIC_OFF;
 
 static pthread_mutex_t g_alt_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  g_alt_cfg_cond = PTHREAD_COND_INITIALIZER;
@@ -1191,6 +1201,12 @@ static void alt_speed_limit_set(int v)
      * showUI built with the old value is superseded. */
     if (__atomic_exchange_n(&g_alt_speed_limit, v, __ATOMIC_ACQ_REL) != v)
         (void)alt_ui_intent_bump();
+}
+static int alt_traffic_get(void) { return __atomic_load_n(&g_alt_traffic, __ATOMIC_ACQUIRE); }
+static void alt_traffic_set(int v)
+{
+    __atomic_store_n(&g_alt_traffic, v == ALT_TRAFFIC_ON ? ALT_TRAFFIC_ON : ALT_TRAFFIC_OFF,
+                     __ATOMIC_RELEASE);
 }
 static int alt_scale_get(void) { return __atomic_load_n(&g_alt_scale, __ATOMIC_ACQUIRE); }
 static void alt_scale_set(int v)
@@ -3534,9 +3550,13 @@ static void alt_kick_viewarea(uint32_t gen)
  *              drawing its turn card + ETA there even with showETA=no (seen 2026-09-19);
  *              maneuvers and ETA come from BAP/KDK.
  * showSpeedLimit follows the MMI "Speed Limit Sign" row (#196, CMD_ALT_CFG byte 5):
- * no (default, the only value before #196) / yes / user. Every URL is a string literal
- * from the table below, so g_alt_ui_accepted_url, g_alt_ui_pending_url and the showUI
- * ring can keep the pointer without a copy; they compare URLs with strcmp. */
+ * no (default, the only value before #196) / yes / user. The experimental "Traffic" row
+ * (#218, CMD_ALT_CFG byte 6) appends ALT_CLUSTER_URL_TRAFFIC, a guessed key named like
+ * showETA / showSpeedLimit / showCompass; no traffic key has been found in DashBoard.
+ * Every URL is a string literal from the table below, so g_alt_ui_accepted_url,
+ * g_alt_ui_pending_url and the showUI ring can keep the pointer without a copy; they
+ * compare URLs with strcmp. */
+#define ALT_CLUSTER_URL_TRAFFIC "&showTraffic=yes"
 #define ALT_CLUSTER_URL_CARDS(layout) \
     "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=" layout "&showSpeedLimit="
 #define ALT_CLUSTER_URL_MAP \
@@ -3550,16 +3570,24 @@ enum {
     ALT_CLUSTER_URL_COUNT
 };
 
-#define ALT_CLUSTER_URL_ROW(v) {                    \
-    ALT_CLUSTER_URL_CARDS("leftAligned") v,         \
-    ALT_CLUSTER_URL_CARDS("topAligned") v,          \
-    ALT_CLUSTER_URL_CARDS("rightAligned") v,        \
-    ALT_CLUSTER_URL_MAP v }
+#define ALT_CLUSTER_URL_ROW(v, t) {                  \
+    ALT_CLUSTER_URL_CARDS("leftAligned") v t,       \
+    ALT_CLUSTER_URL_CARDS("topAligned") v t,        \
+    ALT_CLUSTER_URL_CARDS("rightAligned") v t,      \
+    ALT_CLUSTER_URL_MAP v t }
 
-static const char *const k_alt_cluster_urls[3][ALT_CLUSTER_URL_COUNT] = {
-    ALT_CLUSTER_URL_ROW("no"),      /* ALT_SPEED_LIMIT_NO */
-    ALT_CLUSTER_URL_ROW("yes"),     /* ALT_SPEED_LIMIT_YES */
-    ALT_CLUSTER_URL_ROW("user")     /* ALT_SPEED_LIMIT_USER */
+/* [traffic][speed_limit][kind] */
+static const char *const k_alt_cluster_urls[2][3][ALT_CLUSTER_URL_COUNT] = {
+    {   /* ALT_TRAFFIC_OFF */
+        ALT_CLUSTER_URL_ROW("no", ""),      /* ALT_SPEED_LIMIT_NO */
+        ALT_CLUSTER_URL_ROW("yes", ""),     /* ALT_SPEED_LIMIT_YES */
+        ALT_CLUSTER_URL_ROW("user", "")     /* ALT_SPEED_LIMIT_USER */
+    },
+    {   /* ALT_TRAFFIC_ON */
+        ALT_CLUSTER_URL_ROW("no", ALT_CLUSTER_URL_TRAFFIC),
+        ALT_CLUSTER_URL_ROW("yes", ALT_CLUSTER_URL_TRAFFIC),
+        ALT_CLUSTER_URL_ROW("user", ALT_CLUSTER_URL_TRAFFIC)
+    }
 };
 
 static int alt_cluster_url_kind(int mode)
@@ -3582,14 +3610,14 @@ static int alt_cluster_url_kind(int mode)
 
 static const char *alt_cluster_url_for_mode(int mode)
 {
-    return k_alt_cluster_urls[alt_speed_limit_get()][alt_cluster_url_kind(mode)];
+    return k_alt_cluster_urls[alt_traffic_get()][alt_speed_limit_get()][alt_cluster_url_kind(mode)];
 }
 
-/* The "Right" cards URL with the current Speed Limit Sign value: the automatic
- * layout #212 primes before a fullscreen Left or Center URL. */
+/* The "Right" cards URL with the current Speed Limit Sign and Traffic values: the
+ * automatic layout #212 primes before a fullscreen Left or Center URL. */
 static const char *alt_cluster_url_auto_prime(void)
 {
-    return k_alt_cluster_urls[alt_speed_limit_get()][ALT_CLUSTER_URL_RGI_OFF_RIGHT];
+    return k_alt_cluster_urls[alt_traffic_get()][alt_speed_limit_get()][ALT_CLUSTER_URL_RGI_OFF_RIGHT];
 }
 
 static int alt_show_ui_needs_auto_prime(int mode, const char *url)
@@ -3598,14 +3626,16 @@ static int alt_show_ui_needs_auto_prime(int mode, const char *url)
      * Left (2) and Center (1) differ from automatic, so priming Right first
      * ensures iOS mutates the automatic layout object (keeping showETAWithTurnCard=1)
      * instead of replacing it via initWithLayout: (flag 0) (#212).
-     * Any Speed Limit Sign value counts (#196). */
-    unsigned v;
+     * Any Speed Limit Sign (#196) or Traffic (#218) value counts. */
+    unsigned t, v;
     if (mode != ALT_ZONE_FULLSCREEN || !url)
         return 0;
-    for (v = 0; v < sizeof(k_alt_cluster_urls) / sizeof(k_alt_cluster_urls[0]); ++v) {
-        if (strcmp(url, k_alt_cluster_urls[v][ALT_CLUSTER_URL_RGI_OFF_LEFT]) == 0 ||
-            strcmp(url, k_alt_cluster_urls[v][ALT_CLUSTER_URL_RGI_OFF_CENTER]) == 0)
-            return 1;
+    for (t = 0; t < sizeof(k_alt_cluster_urls) / sizeof(k_alt_cluster_urls[0]); ++t) {
+        for (v = 0; v < sizeof(k_alt_cluster_urls[0]) / sizeof(k_alt_cluster_urls[0][0]); ++v) {
+            if (strcmp(url, k_alt_cluster_urls[t][v][ALT_CLUSTER_URL_RGI_OFF_LEFT]) == 0 ||
+                strcmp(url, k_alt_cluster_urls[t][v][ALT_CLUSTER_URL_RGI_OFF_CENTER]) == 0)
+                return 1;
+        }
     }
     return 0;
 }
@@ -3701,7 +3731,7 @@ static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
 
 static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
-    int en, url_mode, layout, map_view, scale, speed_limit;
+    int en, url_mode, layout, map_view, scale, speed_limit, traffic;
     int url_changed, was_received;
     (void)type; (void)flags; (void)ctx;
     if (!payload || len < 5) {
@@ -3715,14 +3745,17 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     scale = (payload[4] <= ALT_SCALE_COMPACT) ? (int)payload[4] : ALT_SCALE_STANDARD;
     /* Byte 5 (#196) is optional: a 5-byte payload from an older Java keeps showSpeedLimit=no. */
     speed_limit = (len >= 6 && payload[5] <= ALT_SPEED_LIMIT_USER) ? (int)payload[5] : ALT_SPEED_LIMIT_NO;
+    /* Byte 6 (#218, experimental) is optional too: absent or not 1 means Off. */
+    traffic = (len >= 7 && payload[6] == ALT_TRAFFIC_ON) ? ALT_TRAFFIC_ON : ALT_TRAFFIC_OFF;
     url_changed = (url_mode != alt_url_mode_get()) || (layout != alt_layout_get()) ||
-                  (speed_limit != alt_speed_limit_get());
+                  (speed_limit != alt_speed_limit_get()) || (traffic != alt_traffic_get());
     alt_user_enable_set(en);
     alt_url_mode_set(url_mode);
     alt_layout_set(layout);
     alt_map_view_set(map_view);
     alt_scale_set(scale);
     alt_speed_limit_set(speed_limit);
+    alt_traffic_set(traffic);
     pthread_mutex_lock(&g_alt_cfg_lock);
     was_received = g_alt_cfg_received;
     __atomic_store_n(&g_alt_cfg_received, 1, __ATOMIC_RELEASE);
@@ -3731,11 +3764,11 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     if (was_received && url_changed && en) {
         int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "cfg-change");
         (void)rc;
-        LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d scale=%d speed_limit=%d -> cluster url %s rc=%d%s",
-                 en, url_mode, layout, map_view, scale, speed_limit, alt_cluster_url(), rc, ap_status(rc));
+        LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d scale=%d speed_limit=%d traffic=%d -> cluster url %s rc=%d%s",
+                 en, url_mode, layout, map_view, scale, speed_limit, traffic, alt_cluster_url(), rc, ap_status(rc));
     } else {
-        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d scale=%d speed_limit=%d%s",
-                 en, url_mode, layout, map_view, scale, speed_limit, was_received ? "" : " (initial bus sync)");
+        LOG_INFO(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d scale=%d speed_limit=%d traffic=%d%s",
+                 en, url_mode, layout, map_view, scale, speed_limit, traffic, was_received ? "" : " (initial bus sync)");
     }
 }
 

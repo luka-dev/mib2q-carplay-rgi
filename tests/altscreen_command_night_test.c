@@ -1066,6 +1066,27 @@ static void test_cluster_dict_and_modernize(void)
         assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN),
                        "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=no"));
     }
+
+    /* #218: experimental Traffic (optional 7th byte of CMD_ALT_CFG: 1 = append the
+     * guessed showTraffic=yes).  Absent, 0 or any other value means Off. */
+    {
+        uint8_t cfg_on[7]    = { 1, 0, 2, 0, 0, ALT_SPEED_LIMIT_YES, ALT_TRAFFIC_ON };
+        uint8_t cfg_odd[7]   = { 1, 0, 2, 0, 0, ALT_SPEED_LIMIT_YES, 2 };
+        uint8_t cfg_six[6]   = { 1, 0, 2, 0, 0, ALT_SPEED_LIMIT_YES };
+
+        assert(alt_traffic_get() == ALT_TRAFFIC_OFF);
+        assert(strstr(alt_cluster_url(), "showTraffic") == NULL);
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_on, sizeof(cfg_on), NULL);
+        assert(alt_traffic_get() == ALT_TRAFFIC_ON && alt_speed_limit_get() == ALT_SPEED_LIMIT_YES);
+        assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN),
+                       "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=yes&showTraffic=yes"));
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_six, sizeof(cfg_six), NULL);
+        assert(alt_traffic_get() == ALT_TRAFFIC_OFF && alt_speed_limit_get() == ALT_SPEED_LIMIT_YES);
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_on, sizeof(cfg_on), NULL);
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_odd, sizeof(cfg_odd), NULL);
+        assert(alt_traffic_get() == ALT_TRAFFIC_OFF);
+        alt_speed_limit_set(ALT_SPEED_LIMIT_NO);
+    }
 }
 
 static void test_set_bool_fallbacks(void)

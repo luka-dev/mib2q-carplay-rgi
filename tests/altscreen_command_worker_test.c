@@ -498,6 +498,23 @@ static void cluster_url_policy(void) {
             assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_CLASSICSCREEN), sl[i].hidden));
             alt_rgi_active_set(0);
         }
+        /* #218 experimental Traffic: the guessed key goes last on every URL. */
+        alt_traffic_set(ALT_TRAFFIC_ON);
+        for (unsigned i = 0; i < sizeof(sl) / sizeof(sl[0]); ++i) {
+            char want[160];
+            alt_speed_limit_set(sl[i].value);
+            alt_layout_set(ALT_LAYOUT_LEFT);
+            snprintf(want, sizeof want, "%s&showTraffic=yes", sl[i].full_left);
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN), want));
+            snprintf(want, sizeof want, "%s&showTraffic=yes", sl[i].compact);
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_SPORTSCREEN), want));
+            alt_rgi_active_set(1);
+            snprintf(want, sizeof want, "%s&showTraffic=yes", sl[i].hidden);
+            assert(!strcmp(alt_cluster_url_for_mode(ALT_ZONE_CLASSICSCREEN), want));
+            alt_rgi_active_set(0);
+        }
+        alt_traffic_set(5);
+        assert(alt_traffic_get() == ALT_TRAFFIC_OFF);
         alt_speed_limit_set(99);
         assert(alt_speed_limit_get() == ALT_SPEED_LIMIT_NO);
         alt_layout_set(ALT_LAYOUT_RIGHT);
@@ -888,6 +905,17 @@ int main(void) {
                            "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=yes"));
             cfg_on_cmd(CMD_ALT_CFG, 0, cfg_yes, sizeof(cfg_yes), NULL);
             expect_show_ui_total(shown, NULL);
+            /* #218: the experimental Traffic flag re-sends the URL with the guessed key */
+            {
+                uint8_t cfg_traffic[7] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_RIGHT, 0, 0,
+                                          ALT_SPEED_LIMIT_YES, ALT_TRAFFIC_ON};
+                cfg_on_cmd(CMD_ALT_CFG, 0, cfg_traffic, sizeof(cfg_traffic), NULL);
+                assert(!strcmp(wait_show_ui(++shown),
+                               "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=yes&showTraffic=yes"));
+                cfg_on_cmd(CMD_ALT_CFG, 0, cfg_yes, sizeof(cfg_yes), NULL);
+                assert(!strcmp(wait_show_ui(++shown),
+                               "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=yes"));
+            }
             /* #212 prime: Right with this value is already accepted, so Left goes alone */
             cfg_on_cmd(CMD_ALT_CFG, 0, cfg_left_yes, sizeof(cfg_left_yes), NULL);
             assert(!strcmp(wait_show_ui(++shown),
@@ -900,7 +928,19 @@ int main(void) {
             assert(!strcmp(wait_show_ui(++shown),
                            "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=user"));
             expect_show_ui_total(shown, NULL);
-            /* a 5-byte payload from an older Java goes back to no (and to Right here) */
+            /* #218 + #212: Traffic On with a fullscreen Center layout primes Right with the
+             * same Speed Limit Sign and Traffic values, then sends Center */
+            {
+                uint8_t cfg_center_traffic[7] = {1, ALT_URL_MODE_MAP_WHEN_RGI, ALT_LAYOUT_CENTER, 0, 0,
+                                                 ALT_SPEED_LIMIT_USER, ALT_TRAFFIC_ON};
+                cfg_on_cmd(CMD_ALT_CFG, 0, cfg_center_traffic, sizeof(cfg_center_traffic), NULL);
+                assert(!strcmp(wait_show_ui(++shown),
+                               "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=rightAligned&showSpeedLimit=user&showTraffic=yes"));
+                assert(!strcmp(wait_show_ui(++shown),
+                               "maps:/car/instrumentcluster?showETA=yes&maneuverLayout=topAligned&showSpeedLimit=user&showTraffic=yes"));
+                expect_show_ui_total(shown, NULL);
+            }
+            /* a 5-byte payload from an older Java goes back to no, Traffic Off (and to Right here) */
             cfg_on_cmd(CMD_ALT_CFG, 0, cfg_old, sizeof(cfg_old), NULL);
             assert(!strcmp(wait_show_ui(++shown), off_right));
             expect_show_ui_total(shown, NULL);
