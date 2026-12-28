@@ -23,7 +23,7 @@ state = hook[hook.index('static struct {'):hook.index('/* Forward declarations *
 reset_start = hook.index('static void rgd_maneuver_map_reset(void) {')
 reset = hook[reset_start:hook.index('static const uint64_t RGD_UPD_WRITE_MASK', reset_start)]
 alloc_start = hook.index('static int rgd_lane_slot_for_iap_index(uint16_t idx, bool create) {')
-alloc = hook[alloc_start:hook.index('static void rgd_update_session_active(void) {', alloc_start)]
+alloc = hook[alloc_start:hook.index('static void rgd_update_session_active_locked(void) {', alloc_start)]
 
 c = r'''
 #include "routeguidance/rgd_tlv.h"
