@@ -1,6 +1,7 @@
 package de.audi.tghu.navi.app.cluster;
 
 import com.luka.carplay.core.AltScreenModule;
+import com.luka.carplay.bus.CarplayBus;
 
 import de.audi.atip.log.LogChannel;
 import de.audi.atip.mmicombi.IViewSizeManager;
@@ -50,6 +51,11 @@ public final class AltScreenCombiBAPListener extends CombiBAPListener {
      * also covers internal supplementary visibility changes and initial Status replay,
      * which bypass the two-argument BAP request setter. */
     protected void updateMapVisibility() {
+        /* Fct44 has two independent bits. The supplementary plane can disappear
+         * between turns while the main map remains on screen. Replay the last
+         * accepted LVDS state if dio reconnects without another tab change. */
+        CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_ALT_MAP_VISIBLE,
+            new byte[] { (byte) (this.lvdsMapVisible ? 1 : 0) });
         com.luka.carplay.cluster.ClusterLayerController.onVcVisibility(this.supplementaryMapViewVisible);
         super.updateMapVisibility();
     }

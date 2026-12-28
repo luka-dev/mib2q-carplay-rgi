@@ -20,7 +20,7 @@ static fake_cf_t fake_bool_true, fake_bool_false;
 static uint64_t test_night_seq;
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_cond = PTHREAD_COND_INITIALIZER;
-static int hold, entered, fail_view, fail_show_ui;
+static int hold, entered, fail_view, fail_show_ui, reject_stop_ui;
 static struct {
     char type[48], url[128];
     int value, session;
@@ -169,8 +169,7 @@ static int dict_integer(void *dict, const void *key, int64_t value) {
 }
 int altav_keyframe_permit(uint32_t gen, unsigned kind) {
     (void)gen;
-    (void)kind;
-    return 0;
+    return kind == ALT_KEYFRAME_UI;
 }
 hook_result_t bus_send(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len) {
     (void)flags;
@@ -201,7 +200,7 @@ static int send_command(void *session, void *command, void *completion, void *ct
     sent[n].session = s->session;
     sent[n].time = alt_timing_now_us();
     if (!strcmp(c->type, "changeMapZoomLevel") || !strcmp(c->type, "forceKeyFrame") ||
-        !strcmp(c->type, "showUI") || !strcmp(c->type, "setNightMode"))
+        !strcmp(c->type, "showUI") || !strcmp(c->type, "stopUI") || !strcmp(c->type, "setNightMode"))
         assert(c->params && !strcmp(c->params->uuid, CLUSTER_DISPLAY_UUID));
     if (!strcmp(c->type, "hold")) {
         entered = 1;
@@ -220,8 +219,10 @@ static int send_command(void *session, void *command, void *completion, void *ct
     }
     pthread_cond_broadcast(&test_cond);
     pthread_mutex_unlock(&test_lock);
-    if (!result && completion)
-        ((void (*)(int, void *, void *))completion)(0, NULL, ctx);
+    if (!result && completion) {
+        int status = !strcmp(c->type, "stopUI") && reject_stop_ui ? -6700 : 0;
+        ((void (*)(int, void *, void *))completion)(status, NULL, ctx);
+    }
     return result;
 }
 static void publish_owner(fake_cf_t *session, uint32_t gen) {
@@ -815,6 +816,117 @@ int main(void) {
         assert(!strcmp(wait_show_ui(++shown), off_left));
         expect_show_ui_total(shown, NULL);
     }
+    /* Fct44 pauses only the cluster. A layout change must neither evict a
+     * queued stop nor re-open the map while the other tab is visible. */
+    {
+        uint8_t off = 0, on = 1, bad = 2;
+        unsigned shown, start;
+        expect_show_ui_total(0, &shown);
+        start = sent_count;
+        setenv("ALTSCREEN_PAUSE_HIDDEN", "0", 1);
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        setenv("ALTSCREEN_PAUSE_HIDDEN", "1", 1);
+        map_visible_on_cmd(0, 0, &bad, 1, NULL);
+        map_visible_on_cmd(0, 0, &off, 0, NULL);
+        assert(!g_alt_map_hidden);
+        block_worker();
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "suggestUI"));
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        alt_rgi_active_set(1);
+        alt_kick_show_ui(1);
+        assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "suggestUI"));
+        assert(!g_alt_stop_acked);
+        unblock_worker();
+        pthread_mutex_lock(&test_lock);
+        while (entered) pthread_cond_wait(&test_cond, &test_lock);
+        pthread_mutex_unlock(&test_lock);
+        expect_show_ui_total(shown, NULL);
+        unsigned stops = 0;
+        for (unsigned i = start; i < sent_count; ++i)
+            if (!strcmp(sent[i].type, "stopUI")) ++stops;
+        assert(stops == 1);
+        assert(g_alt_stop_acked);
+        assert(alt_send_cluster_idr_raw(1, "coordinated-recovery") == ALT_CMD_SUPERSEDED);
+        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_ON));
+        expect_show_ui_total(shown, NULL);
+        assert(!g_alt_resume_gen);
+        unsigned idrs = 0;
+        for (unsigned i = start; i < sent_count; ++i)
+            if (!strcmp(sent[i].type, "forceKeyFrame")) ++idrs;
+        assert(idrs == 1);
+        /* Leaving and returning while the SDK is busy retires the queued
+         * stop. Refuse the first resume and expect one bounded retry. */
+        block_worker();
+        start = sent_count;
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        fail_show_ui = 1;
+        unblock_worker();
+        shown += 2;
+        assert(!strcmp(wait_show_ui(shown), ALT_CLUSTER_URL_RGI_ON));
+        expect_show_ui_total(shown, NULL);
+        assert(!g_alt_resume_gen && g_alt_resume_retried);
+        for (unsigned i = start; i < sent_count; ++i)
+            assert(strcmp(sent[i].type, "stopUI"));
+
+        /* A rejected stop must not suppress recovery or block a new report.
+         * A stale ACK cannot confirm a later pause. */
+        reject_stop_ui = 1;
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        expect_show_ui_total(shown, NULL);
+        uint32_t rejected = g_alt_stop_token;
+        assert(!g_alt_stop_gen && !g_alt_stop_acked);
+        assert(!alt_send_cluster_idr_raw(1, "coordinated-recovery"));
+        reject_stop_ui = 0;
+        block_worker();
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        alt_stopui_done(0, NULL, (void *)(uintptr_t)rejected);
+        assert(!g_alt_stop_acked);
+        unblock_worker();
+        pthread_mutex_lock(&test_lock);
+        while (entered) pthread_cond_wait(&test_cond, &test_lock);
+        pthread_mutex_unlock(&test_lock);
+        expect_show_ui_total(shown, NULL);
+        assert(g_alt_stop_acked);
+        /* A failed builder never receives a completion. After one bounded
+         * retry an identical LVDS Status can safely wake the map. */
+        fail_string = "url";
+        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        assert(g_alt_resume_failed);
+        fail_string = NULL;
+        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_ON));
+        expect_show_ui_total(shown, NULL);
+        assert(!g_alt_resume_gen);
+        /* Saturate all urgent slots after a successful stop. A single
+         * visible report must suffice once the SDK starts draining. */
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        expect_show_ui_total(shown, NULL);
+        block_worker();
+        fake_cf_t *busy = make_object();
+        snprintf(busy->type, sizeof(busy->type), "busy");
+        pthread_mutex_lock(&g_alt_cmd_lock);
+        for (unsigned i = 0; i < ALT_COMMAND_CAPACITY; ++i) {
+            alt_cmd_item_t item = { .gen = 1, .cmd = retain_object(busy), .key = ALT_COMMAND_IDR };
+            alt_cmd_item_t replaced;
+            int replaced_any;
+            assert(!alt_command_offer(&g_alt_commands, item, &replaced, &replaced_any));
+            assert(!replaced_any);
+        }
+        pthread_mutex_unlock(&g_alt_cmd_lock);
+        release_object(busy);
+        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        assert(g_alt_resume_deferred);
+        unblock_worker();
+        assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_ON));
+        expect_show_ui_total(shown, NULL);
+        assert(!g_alt_resume_gen);
+        alt_rgi_active_set(0);
+        unsetenv("ALTSCREEN_PAUSE_HIDDEN");
+    }
     /* Concurrent rapid area changes exercise real completion/state reads. */
     for (unsigned i = 0; i < 24; ++i) {
         uint8_t area[3] = {(uint8_t)(i % 3), 0, 0};
@@ -835,6 +947,35 @@ int main(void) {
     pthread_mutex_unlock(&test_lock);
     unblock_worker();
     wait_zooms(before + 1);
+    {
+        /* A tab report can precede a session. A hidden start must use the
+         * new generation, even when the previous generation was paused. */
+        uint8_t off = 0, on = 1;
+        unsigned shown, start;
+        expect_show_ui_total(0, &shown);
+        start = sent_count;
+        setenv("ALTSCREEN_PAUSE_HIDDEN", "1", 1);
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        expect_show_ui_total(shown, NULL);
+        assert(!strcmp(sent[start].type, "stopUI") && sent[start].session == 2);
+        publish_owner(NULL, 0);
+        alt_command_revoke(2);
+        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        map_visible_on_cmd(0, 0, &off, 1, NULL);
+        publish_owner(two, 3);
+        start = sent_count;
+        alt_kick_show_ui(3);
+        expect_show_ui_total(shown, NULL);
+        assert(!strcmp(sent[start].type, "stopUI") && g_alt_stop_gen == 3);
+        alt_layout_set(ALT_LAYOUT_RIGHT);
+        /* Last rapid area change selected classic. Its cards stay centered
+         * regardless of the fullscreen preference. */
+        assert(alt_zone_mode_get() == ALT_ZONE_CLASSICSCREEN);
+        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_OFF_CENTER));
+        expect_show_ui_total(shown, NULL);
+        unsetenv("ALTSCREEN_PAUSE_HIDDEN");
+    }
     alt_command_worker_shutdown();
     pthread_mutex_lock(&test_lock);
     for (unsigned i = boundary; i < sent_count; ++i)

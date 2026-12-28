@@ -13,7 +13,8 @@ enum {
     ALT_COMMAND_IDR,
     ALT_COMMAND_SHOW_UI,
     ALT_COMMAND_VIEW_AREA,
-    ALT_COMMAND_NIGHT_MODE
+    ALT_COMMAND_NIGHT_MODE,
+    ALT_COMMAND_STOP_UI
 };
 enum { ALT_COMMAND_NONE = -1, ALT_COMMAND_ZOOM = -2 };
 typedef struct {
@@ -44,7 +45,8 @@ static inline void alt_command_init(alt_command_policy_t *q) {
 }
 static inline unsigned alt_command_priority(unsigned key) {
     return key == ALT_COMMAND_IDR                                         ? 0u
-           : (key == ALT_COMMAND_SHOW_UI || key == ALT_COMMAND_VIEW_AREA) ? 1u
+           : (key == ALT_COMMAND_SHOW_UI || key == ALT_COMMAND_VIEW_AREA ||
+              key == ALT_COMMAND_STOP_UI) ? 1u
                                                                           : 2u;
 }
 static inline int alt_command_replaceable(unsigned key) {

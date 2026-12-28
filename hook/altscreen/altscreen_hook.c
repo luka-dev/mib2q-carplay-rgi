@@ -3040,6 +3040,57 @@ static void alt_cmd_done(int status, void *resp, void *ctx)
 
 }
 
+/* A queued stop is not proof the phone stopped. Suppress recovery traffic
+ * only after its ACK. A late reply cannot affect a subsequent tab switch. */
+static void alt_stopui_done(int status, void *resp, void *ctx)
+{
+    uint32_t token = (uint32_t)(uintptr_t)ctx;
+    (void)resp;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (g_alt_map_hidden && g_alt_stop_gen && g_alt_stop_token == token) {
+        g_alt_stop_acked = status == 0;
+        if (status) g_alt_stop_gen = 0;
+    }
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    LOG_INFO(LOG_MODULE, "alt: stopUI token=%u status=%d%s", token, status, ap_status(status));
+}
+
+/* Preserve one wake-up if the queue was full when the driver returned.
+ * The worker calls this after retiring an item. Also try on the producer
+ * in case the worker already drained the queue before we armed the retry. */
+static void alt_resume_flush(void)
+{
+    uint32_t gen = 0;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (g_alt_resume_deferred && g_alt_commands.count < ALT_COMMAND_CAPACITY) {
+        gen = g_alt_resume_gen;
+        g_alt_resume_deferred = 0;
+    }
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    if (gen && alt_generation_is_current(gen)) {
+        int rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), "map-visible");
+        if (rc && rc != ALT_CMD_SUPERSEDED) {
+            pthread_mutex_lock(&g_alt_cmd_lock);
+            if (gen == g_alt_resume_gen) g_alt_resume_failed = 1;
+            pthread_mutex_unlock(&g_alt_cmd_lock);
+        }
+    }
+}
+
+static void alt_resume_failed(uint32_t gen)
+{
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (gen && gen == g_alt_resume_gen) {
+        if (!g_alt_resume_retried) {
+            g_alt_resume_retried = g_alt_resume_deferred = 1;
+        } else {
+            g_alt_resume_failed = 1; /* allow the next explicit LVDS report */
+        }
+    }
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    alt_resume_flush();
+}
+
 /* showUI passes a ring token in ctx (heap-free, full 32-bit gen + 64-bit intent_seq).
  * Accepted state is recorded ONLY on status==0 here (queue admission is tracked
  * separately in pending_*). When chain_followup is set (Step 1 primed automatic
@@ -3081,6 +3132,26 @@ static void alt_showui_done(int status, void *resp, void *ctx)
     }
     LOG_INFO(LOG_MODULE, "session command 'showUI' ack: gen=%u chain=%d status=%d%s",
              (unsigned)info.gen, info.chain_followup, status, ap_status(status));
+    if (valid && info.gen && status != ALT_CMD_SUPERSEDED) {
+        int resumed = 0, retry = 0;
+        pthread_mutex_lock(&g_alt_cmd_lock);
+        if (!g_alt_map_hidden && g_alt_resume_gen == info.gen &&
+            info.intent_seq == g_alt_cmd_ui_seq) {
+            if (status == 0) {
+                g_alt_resume_gen = 0;
+                g_alt_resume_deferred = g_alt_resume_failed = 0;
+                resumed = 1;
+            } else if (!info.chain_followup) {
+                /* The ETA prime already has its own fallback below. Bound an
+                 * ordinary resume retry to one per visible edge. */
+                retry = 1;
+            }
+        }
+        pthread_mutex_unlock(&g_alt_cmd_lock);
+        if (resumed && alt_generation_is_current(info.gen))
+            (void)alt_request_cluster_idr(info.gen, "showUI-accepted");
+        if (retry) alt_resume_failed(info.gen);
+    }
     if (!valid || !info.chain_followup || status == ALT_CMD_SUPERSEDED)
         return;
     if (!info.gen || !alt_generation_is_current(info.gen) ||
@@ -3106,6 +3177,7 @@ static void alt_showui_done(int status, void *resp, void *ctx)
 
 static void alt_ui_flush_deferred_retry(void)
 {
+    alt_resume_flush();
     uint32_t gen = 0;
     uint64_t seq = 0;
     pthread_mutex_lock(&g_alt_ui_lock);
@@ -3215,9 +3287,12 @@ static int alt_ship_seq(uint32_t gen, const char *type, void *params, uint64_t s
         if (!pk) goto done;
         cf_dictset(cmd, pk, params);
         unsigned key = !strcmp(type, "showUI")         ? ALT_COMMAND_SHOW_UI
+                       : !strcmp(type, "stopUI")       ? ALT_COMMAND_STOP_UI
                        : !strcmp(type, "setNightMode") ? ALT_COMMAND_NIGHT_MODE
                                                        : ALT_COMMAND_GENERIC;
-        if (!strcmp(type, "showUI"))
+        if (key == ALT_COMMAND_STOP_UI)
+            rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_stopui_done, NULL, key, seq);
+        else if (!strcmp(type, "showUI"))
             rc = alt_send_async_for_gen_key_seq(gen, cmd, (void *)alt_showui_done,
                                                 NULL, key, seq);
         else
@@ -3591,6 +3666,15 @@ static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
     uint64_t intent_seq = alt_ui_intent_get();
     const char *want_url = alt_cluster_url_for_mode(mode);
     if (!gen) gen = alt_generation_for_session(NULL);
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    int hidden = g_alt_map_hidden;
+    int stopped = g_alt_stop_gen == gen;
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    if (hidden) {
+        /* Also reached on first IDR when the session starts on another tab. */
+        if (!gen || stopped) return 0;
+        return alt_ship(gen, "stopUI", alt_params_new(1));
+    }
     if (alt_show_ui_needs_auto_prime(mode, want_url)) {
         int already_accepted_auto, prime_in_flight;
         pthread_mutex_lock(&g_alt_ui_lock);
@@ -3601,7 +3685,8 @@ static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
         pthread_mutex_unlock(&g_alt_ui_lock);
         int force_reprime = reason &&
                             (strcmp(reason, "viewArea-ack") == 0 ||
-                             strcmp(reason, "suggestUI") == 0);
+                             strcmp(reason, "suggestUI") == 0 ||
+                             strcmp(reason, "map-visible") == 0);
         if (prime_in_flight) {
             return 0;
         }
@@ -3621,6 +3706,38 @@ static int alt_show_ui_for_mode(uint32_t gen, int mode, const char *reason)
 static void alt_kick_show_ui(uint32_t gen)
 {
     alt_show_ui_for_mode(gen, alt_zone_mode_get(), "first-IDR");
+}
+
+/* Preserve the stream, decoder and guidance. Only the phone's cluster scene
+ * is stopped. Unknown state and an unconfigured hook default to showing it. */
+static void map_visible_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload,
+                               uint32_t len, void *ctx)
+{
+    int hidden, rc;
+    uint32_t gen;
+    (void)type; (void)flags; (void)ctx;
+    if (!payload || len != 1 || payload[0] > 1 || !env_on("ALTSCREEN_PAUSE_HIDDEN")) return;
+    hidden = !payload[0];
+    gen = alt_generation_for_session(NULL);
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (hidden == g_alt_map_hidden &&
+        !(gen && (hidden ? g_alt_stop_gen != gen : g_alt_resume_failed))) {
+        pthread_mutex_unlock(&g_alt_cmd_lock);
+        return;
+    }
+    g_alt_map_hidden = hidden;
+    g_alt_resume_gen = hidden ? 0 : gen;
+    g_alt_resume_retried = g_alt_resume_deferred = g_alt_resume_failed = 0;
+    g_alt_stop_gen = 0;
+    g_alt_stop_acked = 0;
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    (void)alt_ui_intent_bump();
+    if (!gen) return;
+    rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), hidden ? "map-hidden" : "map-visible");
+    if (!hidden && rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
+    LOG_WARN(LOG_MODULE, "alt: LVDS map hidden=%d gen=%u queue rc=%d%s",
+             hidden, (unsigned)gen, rc, ap_status(rc));
+    (void)rc;
 }
 
 /* Java's confirmed RGI presentation edge.  Cached like the zone mode so a
@@ -3760,6 +3877,7 @@ static void altscreen_init(void)
     bus_on(CMD_ALT_ZONE, zone_on_cmd, NULL);
     bus_on(CMD_ALT_RGI, rgi_on_cmd, NULL);
     bus_on(CMD_ALT_CFG, cfg_on_cmd, NULL);
+    bus_on(CMD_ALT_MAP_VISIBLE, map_visible_on_cmd, NULL);
     LOG_INFO(LOG_MODULE, "AltScreen injector loaded (control negotiation + self-contained stream 111; cluster ZOOM/ZONE/RGI registered; NIGHT mirrored from stock /info + SetNightMode)");
 }
 

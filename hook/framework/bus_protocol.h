@@ -155,6 +155,7 @@
 #define CMD_APPLINKS_REFRESH    0x011F  /* [u8 mode=1] or ASCII bundleID icon  */
 #define CMD_AUDIO_TYPE_ACK      0x0120  /* binary [u8 dsiAudioType]: Java      */
                                         /* responseUpdateMainAudioType ACK     */
+#define CMD_ALT_MAP_VISIBLE     0x0121  /* sticky [u8 0=hidden 1=visible] main LVDS map */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x..0x12x block).                                              */
 

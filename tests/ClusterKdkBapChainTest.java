@@ -1,4 +1,5 @@
 import com.luka.carplay.cluster.ClusterLayerController;
+import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.AltScreenModule;
 import com.luka.carplay.rgd.GatedCombiService;
 import com.luka.carplay.framework.Log;
@@ -16,6 +17,7 @@ public final class ClusterKdkBapChainTest {
     public static final class Service extends ClusterService {
         Service() { super(null,null,null,null,null,null); }
         public void setSupplementaryMap(int view, boolean visible) { }
+        public void showKombiMap(boolean visible) { }
     }
     static void set(Object object,String name,Object value) throws Exception {
         for(Class c=object.getClass();c!=null;c=c.getSuperclass()) {
@@ -36,10 +38,16 @@ public final class ClusterKdkBapChainTest {
         ClusterLayerController.bind(dm,1);
         ClusterLayerController.apply(dm,1,null,false,0,true);
         final int[] acknowledgements={0,0};
+        Field sticky=CarplayBus.class.getDeclaredField("stickyOutbound");sticky.setAccessible(true);
+        final byte[][] commands=(byte[][])sticky.get(CarplayBus.getInstance());
+        ClusterKdkSyncTest.check(commands[CarplayBus.CMD_ALT_MAP_VISIBLE]==null,"unknown map must stay unreported");
         CombiBAPServiceNavi sink=(CombiBAPServiceNavi)Proxy.newProxyInstance(
             ClusterKdkBapChainTest.class.getClassLoader(),new Class[]{CombiBAPServiceNavi.class},new InvocationHandler(){
                 public Object invoke(Object p,Method m,Object[] a) {
                     if(m.getName().equals("updateMapVisibility")) {
+                        byte[] map=commands[CarplayBus.CMD_ALT_MAP_VISIBLE];
+                        ClusterKdkSyncTest.check(map!=null && map.length==1 &&
+                            map[0]==(((Boolean)a[0]).booleanValue()?1:0),"main LVDS state must match stock Status");
                         boolean visible=((Boolean)a[1]).booleanValue();
                         ClusterKdkSyncTest.check(capture.opacity(98)==(visible?100:0),"Status sent before layer visibility applied");
                         acknowledgements[0]++;
@@ -70,7 +78,9 @@ public final class ClusterKdkBapChainTest {
         // Internal stock changes bypass setMapVisibility(boolean, boolean).
         listener.setSupplementaryMapVisibility(false,true);capture.visible(0,0,0);
         listener.setMapVisibility(false,true,true);capture.visible(100,100,0);
-        ClusterKdkSyncTest.check(acknowledgements[0]==6 && acknowledgements[1]==2,"stock Status acknowledgements lost through RG gate");
+        listener.setMapVisibility(true,false);capture.visible(0,0,0);
+        listener.setMapVisibility(true,true);capture.visible(100,100,0);
+        ClusterKdkSyncTest.check(acknowledgements[0]==8 && acknowledgements[1]==2,"stock Status acknowledgements lost through RG gate");
         System.out.println("ClusterKdkBapChainTest: stock listener + RG gate, apply-before-Status, duplicate requests PASS");
     }
 }

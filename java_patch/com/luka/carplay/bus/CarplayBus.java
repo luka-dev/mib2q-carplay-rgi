@@ -75,6 +75,7 @@ public final class CarplayBus {
     public static final int CMD_AUDIO_CFG      = 0x011E;   /* binary: [u8 h20 0/1][u8 h51 0/1][u8 hbm512 0/1][s8 c20 r20 c51 r51 c512 r512 dB][u8 cm51][u8 cm512] */
     public static final int CMD_APPLINKS_REFRESH = 0x011F; /* [u8 1] or ASCII bundleID */
     public static final int CMD_AUDIO_TYPE_ACK   = 0x0120; /* [u8 audioType] responseUpdateMainAudioType ACK */
+    public static final int CMD_ALT_MAP_VISIBLE  = 0x0121; /* sticky [u8 main LVDS map visible] */
 
     public interface Listener {
         void onFrame(int type, int flags, byte[] payload, int len);
@@ -100,7 +101,7 @@ public final class CarplayBus {
      * Valid only for the connection it came on (a new hook = a new session). */
     private final Object[][] unheard = new Object[MAX_TYPES][];
     /* Latest payload for server-to-hook sticky commands (CMD_UPMIX, CMD_SPATIAL,
-     * CMD_ALT_CFG): replayed automatically to every new hook connection in acceptOne
+     * CMD_ALT_CFG, CMD_ALT_MAP_VISIBLE): replayed automatically to every new hook connection in acceptOne
      * so libcarplay_hook.so never reads /tmp/carplay_settings. */
     private final byte[][] stickyOutbound = new byte[MAX_TYPES][];
     private static final int WRITE_QUEUE_CAPACITY = 32;
