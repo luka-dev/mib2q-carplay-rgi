@@ -4,6 +4,8 @@
  */
 package com.luka.carplay.rgd;
 
+import com.luka.carplay.core.TrafficSpeed;
+
 public final class NextTurnPreviewTest {
     private static int checks;
 
@@ -41,7 +43,7 @@ public final class NextTurnPreviewTest {
 
     private static NextTurnPreview run(NextTurnPreview.Tracker t, RouteGuidance.State s, int mode,
                                        int speedCms, boolean metric) {
-        return t.update(s, mode, speedCms, metric, ManeuverMapper.DRIVING_SIDE_RIGHT);
+        return t.update(s, mode, speedCms, -1, 0L, metric, ManeuverMapper.DRIVING_SIDE_RIGHT);
     }
 
     private static NextTurnPreview run(RouteGuidance.State s, int mode) {
@@ -82,13 +84,19 @@ public final class NextTurnPreviewTest {
                      {158, 4}, {180, 4}, {-23, -1}, {-90, -2}, {-180, -4}, {1000, 0}, {-1000, 0}};
         for (int i = 0; i < b.length; i++) eq("bucket " + b[i][0], b[i][1], NextTurnPreview.bucket(b[i][0]));
 
-        eq("route average", 2000, NextTurnPreview.speedCms(50000, 2500, -1));
-        eq("wheel speed wins when faster", 2500, NextTurnPreview.speedCms(50000, 2500, 2500));
-        eq("route covers standstill", 2000, NextTurnPreview.speedCms(50000, 2500, 0));
-        eq("slow clamp", NextTurnPreview.MIN_SPEED_CMS, NextTurnPreview.speedCms(1000, 2500, -1));
-        eq("fast clamp", NextTurnPreview.MAX_SPEED_CMS, NextTurnPreview.speedCms(500000, 2500, -1));
-        eq("nothing known", NextTurnPreview.DEFAULT_SPEED_CMS, NextTurnPreview.speedCms(-1, -1, -1));
-        eq("zero time", NextTurnPreview.DEFAULT_SPEED_CMS, NextTurnPreview.speedCms(5000, 0, -1));
+        eq("route average", 2000, NextTurnPreview.speedCms(50000, 2500, -1, -1));
+        eq("wheel speed wins when faster", 2500, NextTurnPreview.speedCms(50000, 2500, 2500, -1));
+        eq("route covers standstill before traffic data", 2000, NextTurnPreview.speedCms(50000, 2500, 0, -1));
+        eq("traffic speed replaces the route average", 900, NextTurnPreview.speedCms(50000, 2500, 0, 900));
+        eq("live speed wins when faster than traffic", 1500, NextTurnPreview.speedCms(50000, 2500, 1500, 900));
+        eq("traffic stopped for 90 s: crawl clamp, not the default", NextTurnPreview.MIN_SPEED_CMS,
+            NextTurnPreview.speedCms(50000, 2500, 0, 0));
+        eq("stopped, nothing else known: crawl clamp", NextTurnPreview.MIN_SPEED_CMS,
+            NextTurnPreview.speedCms(-1, -1, 0, -1));
+        eq("slow clamp", NextTurnPreview.MIN_SPEED_CMS, NextTurnPreview.speedCms(1000, 2500, -1, -1));
+        eq("fast clamp", NextTurnPreview.MAX_SPEED_CMS, NextTurnPreview.speedCms(500000, 2500, -1, 5000));
+        eq("nothing known", NextTurnPreview.DEFAULT_SPEED_CMS, NextTurnPreview.speedCms(-1, -1, -1, -1));
+        eq("zero time", NextTurnPreview.DEFAULT_SPEED_CMS, NextTurnPreview.speedCms(5000, 0, -1, -1));
 
         check(NextTurnPreview.within(1200, 2000), "60 s exactly is close");
         check(!NextTurnPreview.within(1201, 2000), "past 60 s is far");
@@ -150,10 +158,10 @@ public final class NextTurnPreviewTest {
         eq("roundabout glyph", NextTurnPreview.KIND_ROUNDABOUT, run(ring, NextTurnPreview.MODE_ALWAYS).kind);
         eq("right-hand traffic circulates anticlockwise", 0, run(ring, NextTurnPreview.MODE_ALWAYS).leftHand);
         eq("left-hand traffic circulates clockwise", 1, new NextTurnPreview.Tracker().update(ring,
-            NextTurnPreview.MODE_ALWAYS, -1, true, ManeuverMapper.DRIVING_SIDE_LEFT).leftHand);
+            NextTurnPreview.MODE_ALWAYS, -1, -1, 0L, true, ManeuverMapper.DRIVING_SIDE_LEFT).leftHand);
         eq("left-hand traffic only matters for roundabouts", 0, new NextTurnPreview.Tracker().update(
             route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 300, 400),
-            NextTurnPreview.MODE_ALWAYS, -1, true, ManeuverMapper.DRIVING_SIDE_LEFT).leftHand);
+            NextTurnPreview.MODE_ALWAYS, -1, -1, 0L, true, ManeuverMapper.DRIVING_SIDE_LEFT).leftHand);
 
         RouteGuidance.State straight = route(ManeuverMapper.MT_STRAIGHT_AHEAD, 0, ManeuverMapper.MT_LEFT_TURN, -90, 300, 400);
         eq("straight current: toward the left follow-up", NextTurnPreview.CORNER_LEFT,
@@ -198,9 +206,106 @@ public final class NextTurnPreviewTest {
         eq("faster wheel speed: close", NextTurnPreview.STATE_CLOSE,
             run(new NextTurnPreview.Tracker(), fast, NextTurnPreview.MODE_ALWAYS, 3000, true).state);
 
+        // Traffic speed: 1500 m is 75 s at the route average, 50 s at 30 m/s traffic, 150 s at 10 m/s.
+        eq("brisk traffic: close", NextTurnPreview.STATE_CLOSE, new NextTurnPreview.Tracker().update(fast,
+            NextTurnPreview.MODE_ALWAYS, 3000, 3000, 0L, true, ManeuverMapper.DRIVING_SIDE_RIGHT).state);
+        eq("slow traffic overrides a fast route average: far", NextTurnPreview.STATE_FAR,
+            new NextTurnPreview.Tracker().update(fast, NextTurnPreview.MODE_ALWAYS, 800, 1000, 0L, true,
+                ManeuverMapper.DRIVING_SIDE_RIGHT).state);
+
         // Off resets: re-enabling starts from far.
         run(t, s, NextTurnPreview.MODE_OFF, -1, true);
         check(!run(t, s, NextTurnPreview.MODE_OFF, -1, true).visible(), "off stays hidden");
+    }
+
+    private static NextTurnPreview at(NextTurnPreview.Tracker t, RouteGuidance.State s, int mode,
+                                      int speedCms, long nowMs) {
+        return t.update(s, mode, speedCms, -1, nowMs, true, ManeuverMapper.DRIVING_SIDE_RIGHT);
+    }
+
+    private static void tight() {
+        // A back-to-back pair shows, cyan, however far away and slow.
+        RouteGuidance.State pair = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 8000, 200);
+        NextTurnPreview p = new NextTurnPreview.Tracker().update(pair, NextTurnPreview.MODE_CLOSE, 500, 400, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT);
+        eq("200 m gap: close even 8 km out in slow traffic", NextTurnPreview.STATE_CLOSE, p.state);
+        eq("tight pair distance from the car", "8.2 km", p.text);
+        pair.mDistance[1] = 201;
+        check(!new NextTurnPreview.Tracker().update(pair, NextTurnPreview.MODE_CLOSE, 500, 400, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).visible(), "201 m gap, 8 km out: timing rule, hidden");
+        pair.mDistance[1] = 1;
+        eq("1 m gap", NextTurnPreview.STATE_CLOSE, new NextTurnPreview.Tracker().update(pair,
+            NextTurnPreview.MODE_CLOSE, -1, -1, 0L, true, ManeuverMapper.DRIVING_SIDE_RIGHT).state);
+        pair.mDistance[1] = 0;
+        check(!new NextTurnPreview.Tracker().update(pair, NextTurnPreview.MODE_ALWAYS, -1, -1, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).visible(), "no gap (Google Maps) is still hidden");
+        pair.mDistance[1] = 150;
+        check(!new NextTurnPreview.Tracker().update(pair, NextTurnPreview.MODE_OFF, -1, -1, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).visible(), "Off stays off");
+    }
+
+    private static void stopped() {
+        NextTurnPreview.Tracker h = new NextTurnPreview.Tracker();
+        check(!h.stopped(0, 0L), "a stop needs 2 s");
+        check(!h.stopped(30, 1999L), "creeping, 1.999 s");
+        check(h.stopped(0, 2000L), "stopped after 2 s at <= 0.5 m/s");
+        check(h.stopped(200, 3000L), "rolling forward at 2 m/s keeps it");
+        check(h.stopped(0, 3100L), "still stopped");
+        check(!h.stopped(301, 3200L), "above 3 m/s: moving");
+        check(!h.stopped(200, 3300L), "2 m/s does not re-enter");
+        check(!h.stopped(0, 3400L), "re-entry needs 2 s again");
+        check(!h.stopped(200, 4500L), "a creep between resets the timer");
+        check(!h.stopped(0, 5000L), "timer restarted at 5.0 s");
+        check(h.stopped(0, 7000L), "stopped at 7.0 s");
+        check(!h.stopped(-1, 7100L), "unknown speed counts as moving");
+        check(!h.stopped(0, 7200L), "and needs 2 s again");
+        check(!h.stopped(0, 6000L), "a backwards clock restarts the timer");
+        check(h.stopped(0, 8000L), "2 s after the restart");
+
+        // Close turns: a far pair shows while stopped, grey, and hides on moving off.
+        RouteGuidance.State far = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 3000, 400);
+        NextTurnPreview.Tracker t = new NextTurnPreview.Tracker();
+        check(!at(t, far, NextTurnPreview.MODE_CLOSE, 1500, 0L).visible(), "moving, far: hidden");
+        check(!at(t, far, NextTurnPreview.MODE_CLOSE, 0, 1000L).visible(), "just stopped: hidden");
+        NextTurnPreview p = at(t, far, NextTurnPreview.MODE_CLOSE, 0, 3000L);
+        eq("stopped at a light: far chip shows", NextTurnPreview.STATE_FAR, p.state);
+        eq("stopped chip keeps its distance", "3.4 km", p.text);
+        eq("creeping keeps it", NextTurnPreview.STATE_FAR, at(t, far, NextTurnPreview.MODE_CLOSE, 250, 4000L).state);
+        check(!at(t, far, NextTurnPreview.MODE_CLOSE, 400, 5000L).visible(), "moving off: back to the rule");
+        check(!at(t, far, NextTurnPreview.MODE_OFF, 0, 9000L).visible(), "off stays off when stopped");
+        eq("always: unchanged when stopped", NextTurnPreview.STATE_FAR,
+            at(t, far, NextTurnPreview.MODE_ALWAYS, 0, 12000L).state);
+        RouteGuidance.State follow = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_FOLLOW_ROAD, -1, 300, 400);
+        check(!at(t, follow, NextTurnPreview.MODE_CLOSE, 0, 13000L).visible(), "stopped never invents a turn");
+    }
+
+    private static void traffic() {
+        TrafficSpeed ts = new TrafficSpeed();
+        long t0 = 1000000L * 1000L;
+        eq("empty", -1, ts.averageCms(t0));
+        for (int i = 0; i < 14 * 5; i++) ts.add(t0 + i * 200L, 1000);
+        eq("14 s of data is not enough", -1, ts.averageCms(t0 + 14000L));
+        for (int i = 14 * 5; i < 30 * 5; i++) ts.add(t0 + i * 200L, 1000);
+        eq("30 s at 10 m/s", 1000, ts.averageCms(t0 + 30000L));
+        for (int i = 30 * 5; i < 60 * 5; i++) ts.add(t0 + i * 200L, 0);
+        eq("then 30 s at a light: half", 500, ts.averageCms(t0 + 60000L));
+        for (int i = 60 * 5; i < 150 * 5; i++) ts.add(t0 + i * 200L, 0);
+        eq("90 s stopped", 0, ts.averageCms(t0 + 150000L));
+        ts.add(t0 + 150200L, -1);
+        eq("unknown samples are ignored", 0, ts.averageCms(t0 + 150400L));
+
+        ts.reset();
+        for (int i = 0; i < 20; i++) ts.add(t0 + i * 1000L, 2000);
+        for (int i = 60; i < 80; i++) ts.add(t0 + i * 1000L, 0);
+        eq("a 40 s data gap is skipped, not counted as 0", 1000, ts.averageCms(t0 + 80000L));
+        eq("old seconds leave the window", 0, ts.averageCms(t0 + 110000L));
+        eq("nothing left after 90 s", -1, ts.averageCms(t0 + 200000L));
+
+        ts.reset();
+        for (int i = 0; i < 20; i++) ts.add(t0 + i * 1000L, 1200);
+        eq("clock jumped back: future seconds ignored", -1, ts.averageCms(t0 - 60000L));
+        eq("clock jumped forward: window empty", -1, ts.averageCms(t0 + 3600000L));
+        eq("and back again", 1200, ts.averageCms(t0 + 20000L));
     }
 
     private static void packet() {
@@ -244,6 +349,9 @@ public final class NextTurnPreviewTest {
         selection();
         latch();
         packet();
-        System.out.println("NextTurnPreviewTest: PASS (" + checks + " checks; selection, timing, latch, glyph, corner, units, CMD_THEN packet)");
+        tight();
+        stopped();
+        traffic();
+        System.out.println("NextTurnPreviewTest: PASS (" + checks + " checks; selection, timing, latch, glyph, corner, units, CMD_THEN packet, 200 m pairs, stop hysteresis, traffic speed)");
     }
 }

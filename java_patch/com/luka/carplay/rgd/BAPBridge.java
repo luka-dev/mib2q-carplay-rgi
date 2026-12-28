@@ -2556,6 +2556,7 @@ public class BAPBridge {
              * The always-on renderer/link is reused and re-primed on the next route. */
             lastCrLaneGuidance = null;
             lastCrThen = null;
+            lastThenManeuver = null;
             thenTracker.reset();
             if (rendererClient != null && !preserveSurface) rendererClient.sendClear();
             forceGfxAvailable(false);
@@ -2573,11 +2574,15 @@ public class BAPBridge {
      */
     private void updateRendererThen(RouteGuidance.State s, ManeuverPresentation maneuver) {
         try {
+            lastThenManeuver = maneuver;
+            /* FOLLOW: the arrow is a far-straight stand-in, so "then" would skip a turn. */
             NextTurnPreview then = maneuver == ManeuverPresentation.NONE
+                    || maneuver == ManeuverPresentation.FOLLOW
                 ? NextTurnPreview.HIDDEN
                 : thenTracker.update(s,
                     com.luka.carplay.connectivity.CarPlaySettingsUi.getNextTurnPreview(),
                     com.luka.carplay.core.CarPlayApp.vehicleSpeedCms(),
+                    com.luka.carplay.core.CarPlayApp.trafficSpeedCms(), System.currentTimeMillis(),
                     isMetricDistanceUnits(), ManeuverPresentation.vehicleDrivingSide());
             if (then.same(lastCrThen)) return;
             /* Nothing to hide until a chip was sent: with the setting off (the
@@ -2600,6 +2605,24 @@ public class BAPBridge {
         }
     }
     private NextTurnPreview lastLoggedThen;
+    /** Maneuver of the last renderer update; null until one, and after the renderer stops. */
+    private ManeuverPresentation lastThenManeuver;
+    static final long THEN_TICK_MS = 1000L;
+
+    /**
+     * Re-evaluate the chip without an iOS delta: stopping, moving off and the rolling
+     * traffic speed change while the route data stands still. Called by the
+     * RouteGuidance presentation worker under the route monitor, like update().
+     * Returns the next wait in ms, or -1 while the setting is off or nothing is shown.
+     */
+    public long tickRendererThen(RouteGuidance.State s) {
+        if (com.luka.carplay.connectivity.CarPlaySettingsUi.getNextTurnPreview() == NextTurnPreview.MODE_OFF)
+            return -1L;
+        if (s == null || rendererClient == null || !customRendererStarted || lastThenManeuver == null)
+            return -1L;
+        updateRendererThen(s, lastThenManeuver);
+        return THEN_TICK_MS;
+    }
     /** The renderer may be showing a chip: set before any visible send, cleared by an accepted hide. */
     private boolean crThenMayShow;
 

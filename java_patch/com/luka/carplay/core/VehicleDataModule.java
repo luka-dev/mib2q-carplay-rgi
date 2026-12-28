@@ -76,6 +76,7 @@ public final class VehicleDataModule implements Module {
     private final Object state = new Object();
     private int speedCms = -1;
     private long speedAt;
+    private final TrafficSpeed traffic = new TrafficSpeed();
     private int reverse = -1;                               /* -1 unknown, 0 no, 1 yes */
     private int transGear = -1;                             /* -1 unknown, else GEAR_* */
     private int parkingBrake = -1;                          /* -1 unknown, 0 off, 1 on */
@@ -167,6 +168,7 @@ public final class VehicleDataModule implements Module {
         synchronized (state) {
             speedCms = -1; reverse = -1; transGear = -1; parkingBrake = -1; standstill = false;
             rangeKmTotal = -1; rangeKm1 = -1;
+            traffic.reset();
             tempDc = Integer.MIN_VALUE; fuelWarning = -1;
         }
     }
@@ -178,12 +180,20 @@ public final class VehicleDataModule implements Module {
         }
     }
 
-    /** Fresh wheel speed in cm/s, or -1 when stopped, stale or unknown. */
+    /** Live wheel speed in cm/s: a sample fresher than 1 s, else 0 while DSI reports
+     *  standstill (the speed stream may only report changes), else -1 (unknown). */
     int freshSpeedCms() {
         synchronized (state) {
+            if (!running) return -1;
             long age = System.currentTimeMillis() - speedAt;
-            return running && speedCms >= 0 && age >= 0 && age <= SPEED_FRESH_MS ? speedCms : -1;
+            if (speedCms >= 0 && age >= 0 && age <= SPEED_FRESH_MS) return speedCms;
+            return standstill ? 0 : -1;
         }
+    }
+
+    /** Rolling 90 s mean of the live speed including stops, or -1 (see TrafficSpeed). */
+    int trafficSpeedCms() {
+        return running ? traffic.averageCms(System.currentTimeMillis()) : -1;
     }
 
     private void sendLoop() {
@@ -202,6 +212,7 @@ public final class VehicleDataModule implements Module {
             }
             long now = System.currentTimeMillis();
             byte[] p = snapshot(now);
+            traffic.add(now, (p[1] & VALID_SPEED) != 0 ? ((p[2] & 0xFF) | (p[3] & 0xFF) << 8) : -1);
             /* Log what is valid when that changes, else once a minute (speed cm/s, range km, 0.1 C). */
             if (p[1] != loggedValid || now >= nextLog) {
                 loggedValid = p[1];

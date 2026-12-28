@@ -8,15 +8,21 @@
  *   gap  = DistanceBetweenManeuver of the following list entry (iAP2 0x5202 TLV 0x0005):
  *          the road between the current maneuver and the one after it.  Apps that omit it
  *          (Google Maps sends -1/0) get no chip: the gap is never guessed.
- *   v    = max(route average, wheel speed), clamped to 4..31 m/s.  The route average is
- *          the nav app's own traffic-aware DistanceRemaining / TimeRemaining.  Wheel speed
- *          wins on a fast stretch; the route average covers standstill.
+ *   v    = max(traffic speed, live wheel speed), clamped to 4..31 m/s.  Traffic speed is
+ *          the car's own mean speed over the last 90 s, stops included (core.TrafficSpeed),
+ *          so a red light lowers it gradually; the live speed wins when accelerating
+ *          away from a slow stretch.  Until 15 s of wheel data exist, the nav app's
+ *          DistanceRemaining / TimeRemaining stands in for the traffic speed.
  *   t    = (distance to the current maneuver + gap) / v
- *   CLOSE (cyan) when t <= 60 s, otherwise FAR (grey).  Because t is measured from now,
- *   only a tight pair can ever be CLOSE, and never long before the first turn.
+ *   CLOSE (cyan) when t <= 60 s, or when the gap is at most 200 m: a back-to-back pair
+ *   is shown however far off or slow it is.  Otherwise FAR (grey).
  *
  * CLOSE latches for one (current, following) pair so ETA or speed wobble cannot make the
  * chip blink; a new pair, route generation, source or a gap change above 20 % re-arms it.
+ *
+ * Stopped (live speed <= 0.5 m/s for 2 s, until it exceeds 3 m/s) the chip shows in
+ * every mode, grey or cyan by the same rule: a red light is the moment to look ahead.
+ * Moving again, "Close turns" goes back to showing CLOSE only.
  *
  * Java 1.4 / Foundation 1.1 (no generics, no autoboxing, no enhanced for).
  */
@@ -37,6 +43,10 @@ final class NextTurnPreview {
     static final int MAX_SPEED_CMS = 3100;     /* 31 m/s, about 70 mph */
     static final int DEFAULT_SPEED_CMS = 1389; /* 50 km/h when neither source is known */
     static final int RELATCH_PERCENT = 20;
+    static final int TIGHT_GAP_M = 200;         /* back-to-back pair: always CLOSE */
+    static final int STOP_ENTER_CMS = 50;      /* 0.5 m/s: creeping counts as stopped */
+    static final long STOP_ENTER_MS = 2000L;   /* ...once held this long */
+    static final int STOP_EXIT_CMS = 300;      /* 3 m/s, about 11 km/h: moving again */
     static final int MAX_TEXT = 16;
 
     static final NextTurnPreview HIDDEN =
@@ -88,13 +98,15 @@ final class NextTurnPreview {
         return degrees >= 0 ? (degrees + 22) / 45 : -((-degrees + 22) / 45);
     }
 
-    /** Speed estimate in cm/s from the route average and the fresh wheel speed (-1 = unknown). */
-    static int speedCms(int distDestM, long timeRemainingSeconds, int vehicleSpeedCms) {
-        long route = -1;
-        if (distDestM > 0 && timeRemainingSeconds > 0)
-            route = (distDestM * 100L) / timeRemainingSeconds;
-        long v = route > vehicleSpeedCms ? route : vehicleSpeedCms;
-        if (v <= 0) return DEFAULT_SPEED_CMS;
+    /** Speed estimate in cm/s: max(traffic speed, live speed); the route average replaces
+     *  an unknown (-1) traffic speed. */
+    static int speedCms(int distDestM, long timeRemainingSeconds, int vehicleSpeedCms,
+                        int trafficSpeedCms) {
+        long average = trafficSpeedCms;
+        if (average < 0 && distDestM > 0 && timeRemainingSeconds > 0)
+            average = (distDestM * 100L) / timeRemainingSeconds;
+        long v = average > vehicleSpeedCms ? average : vehicleSpeedCms;
+        if (v < 0) return DEFAULT_SPEED_CMS;   /* nothing known; a known 0 is a crawl, below */
         if (v < MIN_SPEED_CMS) return MIN_SPEED_CMS;
         if (v > MAX_SPEED_CMS) return MAX_SPEED_CMS;
         return (int) v;
@@ -185,6 +197,22 @@ final class NextTurnPreview {
         private long generation = Long.MIN_VALUE, source = Long.MIN_VALUE;
         private int latchedGap = -1;
         private boolean latchedClose;
+        /* Vehicle state, independent of the route pair: never cleared by reset(). */
+        private boolean stopped;
+        private long slowSince = -1L;
+
+        /** Stop hysteresis; an unknown speed (-1) counts as moving. */
+        boolean stopped(int vehicleSpeedCms, long nowMs) {
+            if (vehicleSpeedCms < 0 || vehicleSpeedCms > STOP_EXIT_CMS) {
+                stopped = false; slowSince = -1L;
+            } else if (vehicleSpeedCms <= STOP_ENTER_CMS) {
+                if (slowSince < 0L || nowMs < slowSince) slowSince = nowMs;
+                if (nowMs - slowSince >= STOP_ENTER_MS) stopped = true;
+            } else {
+                slowSince = -1L;    /* 0.5..3 m/s: keep the current state */
+            }
+            return stopped;
+        }
 
         void reset() {
             curSlot = curVer = nextSlot = nextVer = latchedGap = -1;
@@ -193,7 +221,9 @@ final class NextTurnPreview {
         }
 
         NextTurnPreview update(RouteGuidance.State s, int mode, int vehicleSpeedCms,
+                               int trafficSpeedCms, long nowMs,
                                boolean metric, int fallbackDrivingSide) {
+            boolean standing = stopped(vehicleSpeedCms, nowMs);
             if (s == null || mode == MODE_OFF) { reset(); return HIDDEN; }
             ManeuverPresentation current = ManeuverPresentation.resolveSlot(
                 s, ManeuverPresentation.currentSlot(s), fallbackDrivingSide);
@@ -224,12 +254,13 @@ final class NextTurnPreview {
                 latchedClose = false;
             }
             int total = ahead + gap;
-            if (!latchedClose
-                    && within(total, speedCms(s.distDestM, s.timeRemainingSeconds, vehicleSpeedCms)))
+            if (!latchedClose && (gap <= TIGHT_GAP_M
+                    || within(total, speedCms(s.distDestM, s.timeRemainingSeconds,
+                        vehicleSpeedCms, trafficSpeedCms))))
                 latchedClose = true;
 
             int state = latchedClose ? STATE_CLOSE : STATE_FAR;
-            if (mode == MODE_CLOSE && state != STATE_CLOSE) return HIDDEN;
+            if (mode == MODE_CLOSE && state != STATE_CLOSE && !standing) return HIDDEN;
             String text = formatDistance(total, metric);
             if (text.length() > MAX_TEXT) text = "";
             int leftHand = g[0] == KIND_ROUNDABOUT

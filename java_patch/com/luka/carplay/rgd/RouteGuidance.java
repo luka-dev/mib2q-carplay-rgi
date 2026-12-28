@@ -817,6 +817,8 @@ public class RouteGuidance implements CarplayBus.Listener {
                 if (drivePresentation) retryPresentation = driveCachedPresentation();
                 // Apply View/OK/readiness changes before an already-due text step.
                 textWait = drivePositionScroll();
+                long thenWait = driveThenTick();
+                if (thenWait >= 0L && (textWait < 0L || thenWait < textWait)) textWait = thenWait;
                 if (retryPresentation || retryViewport || retryInfo) {
                     if (retryAt == 0L) retryAt = System.currentTimeMillis() + PRESENTATION_RETRY_MS;
                     // A failed replay can notify its own readiness callback. Coalesce
@@ -829,6 +831,13 @@ public class RouteGuidance implements CarplayBus.Listener {
                 } else retryAt = 0L;
             }
         }
+    }
+
+    /** Following Turn chip: re-check stop/traffic speed about once a second (#232). */
+    private synchronized long driveThenTick() {
+        if (!running || bap == null || !rgActive) return -1L;
+        try { return bap.tickRendererThen(state); }
+        catch (Throwable t) { return -1L; }
     }
 
     /** Serialized with maneuver updates; retries backpressure without replaying BAP. */
