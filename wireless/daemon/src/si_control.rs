@@ -379,6 +379,10 @@ pub struct SiReceiverControl {
     watch_failed: bool,
     /// Last policy flags pushed from Java (:19811); re-sent automatically after SI restart.
     last_policy: Option<u8>,
+    /// Deferred FORGET_PEER for the current binding `(epoch, device, session)` while
+    /// its old DIO child is still draining; once SI zeroes the slot, SNAPSHOT returns
+    /// device=0/session=0 in the same epoch and lifecycle poll/stop treat it as ended.
+    forgotten_binding: Option<(u64, u32, u32)>,
 }
 impl SiReceiverControl {
     pub fn new(path: impl AsRef<Path>, airplay_port: u32) -> io::Result<Self> {
@@ -394,6 +398,7 @@ impl SiReceiverControl {
             watch_epoch: None,
             watch_failed: false,
             last_policy: None,
+            forgotten_binding: None,
         })
     }
     /// With no wireless admission nothing else talks to SI, so a wired-only
@@ -453,6 +458,23 @@ impl SiReceiverControl {
             return Err(invalid("SI receiver session changed"));
         }
         Ok(state)
+    }
+    fn snapshot_for_lifecycle(&self, b: &Binding) -> io::Result<Option<Reply>> {
+        let state = self
+            .client
+            .call(SNAPSHOT, b.epoch, b.link, b.session, &b.peer)?;
+        if self.forgotten_binding == Some((b.epoch, b.device, b.session))
+            && state.epoch == b.epoch
+            && state.device == 0
+            && state.session == 0
+            && state.child == 0
+        {
+            return Ok(None);
+        }
+        if state.device != b.device || state.session != b.session {
+            return Err(invalid("SI receiver session changed"));
+        }
+        Ok(Some(state))
     }
     fn begin(&mut self, generation: u32, peer: PeerIdentity) -> Result<(), (io::Error, bool)> {
         // If SI respawned an unstarted child for a DIFFERENT peer, immediately
@@ -552,6 +574,7 @@ impl SiReceiverControl {
             ready_at: Instant::now(),
         };
         self.binding = Some(binding.clone());
+        self.forgotten_binding = None;
         self.feature_link=Some(generation);
         self.receiver.bind_si(binding.epoch, binding.session);
         // SI owns its native startup budget (10 s on HU, 30 s in TCG).
@@ -711,13 +734,18 @@ impl ReceiverControl for SiReceiverControl {
             .call_within(FORGET_PEER, epoch, 0, 0, &peer, WATCH_DEADLINE);
         match res {
             Ok(reply) => {
-                if reply.device == 0
-                    && self
-                        .binding
-                        .as_ref()
-                        .is_some_and(|b| b.peer.key.eq_ignore_ascii_case(key))
+                if let Some(binding) = self
+                    .binding
+                    .as_ref()
+                    .filter(|b| b.peer.key.eq_ignore_ascii_case(key))
                 {
-                    self.binding = None;
+                    if reply.device == 0 {
+                        self.binding = None;
+                        self.forgotten_binding = None;
+                    } else {
+                        self.forgotten_binding =
+                            Some((binding.epoch, binding.device, binding.session));
+                    }
                 }
                 Ok(())
             }
@@ -805,15 +833,21 @@ impl ReceiverControl for SiReceiverControl {
         if generation != binding.caller_link {
             return Err(invalid("wrong SI receiver generation"));
         }
-        let state = self.snapshot(&binding)?;
+        let Some(state) = self.snapshot_for_lifecycle(&binding)? else {
+            self.binding = None;
+            self.forgotten_binding = None;
+            return Ok(());
+        };
         if state.app == -1 && state.child == 0 {
             self.binding = None;
+            self.forgotten_binding = None;
             return Ok(());
         }
         if state.app != -1 && (state.app != 0 || state.active_device != binding.device) {
             // Another owner (e.g., wired CarPlay) already preempted SI; do not
             // cancel its context or retain a stale binding for our peer.
             self.binding = None;
+            self.forgotten_binding = None;
             return Ok(());
         }
         if binding.draining {
@@ -928,7 +962,7 @@ impl ReceiverControl for SiReceiverControl {
             self.watch_unbound();
             return Ok(ReceiverPhase::Unknown);
         };
-        let state = match self.snapshot(&binding) {
+        let Some(state) = (match self.snapshot_for_lifecycle(&binding) {
             Ok(state) => state,
             Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {
                 let fresh = self.client.call(HELLO, 0, binding.link, 0, &binding.peer)?;
@@ -937,6 +971,7 @@ impl ReceiverControl for SiReceiverControl {
                 }
                 if fresh.app == -1 && fresh.child == 0 {
                     self.binding = None;
+                    self.forgotten_binding = None;
                     return Ok(ReceiverPhase::Ended);
                 }
                 // Fresh SI may already own wired media. Never cancel it with
@@ -944,11 +979,16 @@ impl ReceiverControl for SiReceiverControl {
                 return Ok(ReceiverPhase::Blocked);
             }
             Err(error) => return Err(error),
+        }) else {
+            self.binding = None;
+            self.forgotten_binding = None;
+            return Ok(ReceiverPhase::Ended);
         };
         // SI clears its retained child only after kill(pid,0) confirms exit.
         // A socket error alone never authorizes a second receiver generation.
         if state.app == -1 && state.child == 0 {
             self.binding = None;
+            self.forgotten_binding = None;
             return Ok(ReceiverPhase::Ended);
         }
         if state.app == -1 {
@@ -2265,6 +2305,73 @@ mod tests {
         assert!(c.binding.is_none());
         si.join().unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn deferred_forget_releases_binding_when_slot_disappears_on_poll_and_stop() {
+        use std::os::unix::net::UnixListener;
+        for via_stop in [false, true] {
+            let path = std::env::temp_dir().join(format!(
+                "si-deferred-forget-{}-{}.sock",
+                via_stop,
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&path);
+            let unix = UnixListener::bind(&path).unwrap();
+            let si = std::thread::spawn(move || {
+                for step in 0..2 {
+                    let (mut stream, _) = unix.accept().unwrap();
+                    let mut req = [0; SIZE];
+                    stream.read_exact(&mut req).unwrap();
+                    let mut rep = [0; SIZE];
+                    rep[..4].copy_from_slice(b"SIR2");
+                    rep[4] = 2;
+                    rep[5] = req[5];
+                    put(&mut rep, 8, SIZE as u32);
+                    put(&mut rep, 12, word(&req, 12));
+                    rep[16..24].copy_from_slice(&42u64.to_le_bytes());
+                    if step == 0 {
+                        assert_eq!(req[5], FORGET_PEER);
+                        // Deferred forget while old child is still draining: returns original device/session.
+                        put(&mut rep, 36, 100);
+                        put(&mut rep, 40, 1);
+                        rep[44..48].copy_from_slice(&(-1i32).to_le_bytes());
+                        put(&mut rep, 56, 1234);
+                    } else {
+                        assert_eq!(req[5], SNAPSHOT);
+                        // Child exited and slot was zeroed: device=0, session=0, child=0 in same epoch.
+                        rep[44..48].copy_from_slice(&(-1i32).to_le_bytes());
+                    }
+                    stream.write_all(&rep).unwrap();
+                }
+            });
+            let mut c = SiReceiverControl::new(&path, 57343).unwrap();
+            c.binding = Some(Binding {
+                peer: PeerIdentity {
+                    key: "bt:06:05:04:03:02:01".into(),
+                    name: "iPhone".into(),
+                },
+                epoch: 42,
+                link: 1,
+                caller_link: 1,
+                session: 1,
+                device: 100,
+                child: 1234,
+                draining: false,
+                awaiting_restart_start: false,
+                ready_at: Instant::now(),
+            });
+            c.forget_peer("bt:06:05:04:03:02:01").unwrap();
+            assert!(c.binding.is_some());
+            if via_stop {
+                c.stop(1).unwrap();
+            } else {
+                assert_eq!(c.poll().unwrap(), ReceiverPhase::Ended);
+            }
+            assert!(c.binding.is_none());
+            si.join().unwrap();
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     #[test]

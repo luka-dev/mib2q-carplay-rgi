@@ -433,6 +433,7 @@ void si_control_execute(unsigned slot, void *ctx) {
         else if (!manual && !control.policy.auto_connect) result=SI_DENIED;
         else if (!manual && si_policy_is_refused(&control.policy, p->key)) result=SI_DENIED;
         else if (!manual && control.policy.hfp_call_active) result=SI_BUSY;
+        else if (r.session_generation && (control.active!=id || r.session_generation!=p->session)) result=SI_STALE;
         else if ((control.native.app!=-1 && control.native.device!=id) ||
                  (control.active && control.active!=id)) {
             /* Strict Single-Owner Rule:
@@ -514,6 +515,11 @@ void si_control_execute(unsigned slot, void *ctx) {
         case SI_CANCEL:
             pthread_mutex_lock(&lock);
             if (already || control.active==id) p->cancelling=1;
+            if (control.handover_pending==id) control.handover_pending=0;
+            if (control.manual_switch_pending==id) {
+                control.manual_switch_pending=0;
+                control.manual_switch_deadline_ms=0;
+            }
             pthread_mutex_unlock(&lock);
             if (already) result=control.ops.cancel(ctx,id);
             break;
