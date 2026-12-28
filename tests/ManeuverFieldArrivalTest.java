@@ -63,7 +63,7 @@ public final class ManeuverFieldArrivalTest {
     }
     private static final class Renderer extends RendererServer {
         int icon = -1, direction, angle, writes, failures, progressLevel, progressMode, progressState;
-        int progressOnFollow;
+        int progressOnFollow, thens;
         int[] junctionAngles;
         boolean snapToRoad;
         public boolean isReady() { return true; }
@@ -72,6 +72,7 @@ public final class ManeuverFieldArrivalTest {
         public boolean everConnected() { return true; }
         public boolean sendVisibleArea(int x, int y, int w, int h) { return true; }
         boolean sendLaneGuidance(LaneGuidanceSnapshot lanes) { return true; }
+        boolean sendThen(NextTurnPreview then) { thens++; return true; }
         public boolean sendProgress(int level, int mode, int state) {
             if (icon == RendererMapper.ICON_APPROACH && mode != 0) progressOnFollow++;
             progressLevel = level; progressMode = mode; progressState = state; return true;
@@ -121,6 +122,7 @@ public final class ManeuverFieldArrivalTest {
             m.setAccessible(true); m.invoke(rg);
         }
         void close() throws Exception {
+            check(renderer.thens == 0, "Following Turn is off by default: no CMD_THEN may be sent");
             set(rg, RouteGuidance.class, "running", Boolean.FALSE);
             Thread blink = (Thread) field(BAPBridge.class, "actionBlinkThread").get(bridge);
             bridge.onStop();

@@ -48,27 +48,34 @@ final class NextTurnPreview {
     final int direction;
     final int corner;
     final String text;
+    /** Wire payload[21]: roundabout circulation, 1 = left-hand traffic (clockwise). 0 otherwise. */
+    final int leftHand;
 
     NextTurnPreview(int state, int kind, int direction, int corner, String text) {
+        this(state, kind, direction, corner, text, 0);
+    }
+
+    NextTurnPreview(int state, int kind, int direction, int corner, String text, int leftHand) {
         this.state = state;
         this.kind = kind;
         this.direction = direction;
         this.corner = corner;
         this.text = text == null ? "" : text;
+        this.leftHand = leftHand == 1 ? 1 : 0;
     }
 
     boolean visible() { return state != STATE_HIDDEN; }
 
     boolean same(NextTurnPreview o) {
         return o != null && o.state == state && o.kind == kind && o.direction == direction
-            && o.corner == corner && o.text.equals(text);
+            && o.corner == corner && o.text.equals(text) && o.leftHand == leftHand;
     }
 
     public String toString() {
         if (state == STATE_HIDDEN) return "then=hidden";
         return "then=" + (state == STATE_CLOSE ? "close" : "far") + " kind=" + kind
             + " dir=" + direction + " corner=" + (corner == CORNER_LEFT ? "left" : "right")
-            + " text=" + text;
+            + " text=" + text + (leftHand == 1 ? " lht" : "");
     }
 
     /* ============================================================
@@ -198,7 +205,8 @@ final class NextTurnPreview {
 
             RendererMapper.Mapping cur = RendererMapper.map(current, s.mJunctionAngles[current.slot]);
             if (cur.icon == RendererMapper.ICON_ARRIVED) { reset(); return HIDDEN; }
-            int[] g = glyph(RendererMapper.map(following, s.mJunctionAngles[next]));
+            RendererMapper.Mapping nextMap = RendererMapper.map(following, s.mJunctionAngles[next]);
+            int[] g = glyph(nextMap);
             int gap = s.mDistance[next];
             int ahead = s.distManeuverM;
             if (g == null || gap <= 0 || ahead < 0) { reset(); return HIDDEN; }
@@ -224,7 +232,9 @@ final class NextTurnPreview {
             if (mode == MODE_CLOSE && state != STATE_CLOSE) return HIDDEN;
             String text = formatDistance(total, metric);
             if (text.length() > MAX_TEXT) text = "";
-            return new NextTurnPreview(state, g[0], g[1], corner(side(cur), g[1]), text);
+            int leftHand = g[0] == KIND_ROUNDABOUT
+                && nextMap.drivingSide == ManeuverMapper.DRIVING_SIDE_LEFT ? 1 : 0;
+            return new NextTurnPreview(state, g[0], g[1], corner(side(cur), g[1]), text, leftHand);
         }
     }
 }

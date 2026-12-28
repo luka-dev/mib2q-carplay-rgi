@@ -621,6 +621,7 @@ public class RendererServer {
         }
         pkt[6] = (byte) n;
         if (n == 0) for (int i = 7; i < 7 + NextTurnPreview.MAX_TEXT; i++) pkt[i] = 0;
+        pkt[23] = (byte) then.leftHand;
         return pkt;
     }
 

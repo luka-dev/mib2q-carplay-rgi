@@ -148,6 +148,12 @@ public final class NextTurnPreviewTest {
         RouteGuidance.State ring = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_ROUNDABOUT_EXIT_2, 0, 300, 400);
         ring.mJunctionType[1] = 1;
         eq("roundabout glyph", NextTurnPreview.KIND_ROUNDABOUT, run(ring, NextTurnPreview.MODE_ALWAYS).kind);
+        eq("right-hand traffic circulates anticlockwise", 0, run(ring, NextTurnPreview.MODE_ALWAYS).leftHand);
+        eq("left-hand traffic circulates clockwise", 1, new NextTurnPreview.Tracker().update(ring,
+            NextTurnPreview.MODE_ALWAYS, -1, true, ManeuverMapper.DRIVING_SIDE_LEFT).leftHand);
+        eq("left-hand traffic only matters for roundabouts", 0, new NextTurnPreview.Tracker().update(
+            route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 300, 400),
+            NextTurnPreview.MODE_ALWAYS, -1, true, ManeuverMapper.DRIVING_SIDE_LEFT).leftHand);
 
         RouteGuidance.State straight = route(ManeuverMapper.MT_STRAIGHT_AHEAD, 0, ManeuverMapper.MT_LEFT_TURN, -90, 300, 400);
         eq("straight current: toward the left follow-up", NextTurnPreview.CORNER_LEFT,
@@ -199,7 +205,7 @@ public final class NextTurnPreviewTest {
 
     private static void packet() {
         NextTurnPreview p = new NextTurnPreview(NextTurnPreview.STATE_CLOSE, NextTurnPreview.KIND_ROUNDABOUT,
-            -3, NextTurnPreview.CORNER_LEFT, "0.8 mi");
+            -3, NextTurnPreview.CORNER_LEFT, "0.8 mi", 1);
         byte[] b = RendererServer.thenPacket(p);
         eq("size", 48, b.length);
         eq("cmd", 0x0f, b[0] & 0xff);
@@ -210,7 +216,9 @@ public final class NextTurnPreviewTest {
         eq("corner", 0, b[5]);
         eq("text length", 6, b[6]);
         eq("text", "0.8 mi", new String(b, 7, 6));
-        for (int i = 13; i < 48; i++) eq("zero tail " + i, 0, b[i]);
+        for (int i = 13; i < 23; i++) eq("zero text tail " + i, 0, b[i]);
+        eq("left-hand traffic", 1, b[23]);
+        for (int i = 24; i < 48; i++) eq("zero tail " + i, 0, b[i]);
 
         byte[] hidden = RendererServer.thenPacket(NextTurnPreview.HIDDEN);
         eq("hidden cmd", 0x0f, hidden[0] & 0xff);
@@ -224,8 +232,9 @@ public final class NextTurnPreviewTest {
         eq("non-ASCII keeps the glyph", 1, odd[2]);
         for (int i = 7; i < 23; i++) eq("dropped text zeroed " + i, 0, odd[i]);
 
-        check(p.same(new NextTurnPreview(2, 1, -3, 0, "0.8 mi")), "same");
-        check(!p.same(new NextTurnPreview(2, 1, -3, 0, "0.7 mi")), "text differs");
+        check(p.same(new NextTurnPreview(2, 1, -3, 0, "0.8 mi", 1)), "same");
+        check(!p.same(new NextTurnPreview(2, 1, -3, 0, "0.7 mi", 1)), "text differs");
+        check(!p.same(new NextTurnPreview(2, 1, -3, 0, "0.8 mi")), "circulation differs");
         check(!p.same(null), "null differs");
     }
 

@@ -2580,9 +2580,15 @@ public class BAPBridge {
                     com.luka.carplay.core.CarPlayApp.vehicleSpeedCms(),
                     isMetricDistanceUnits(), ManeuverPresentation.vehicleDrivingSide());
             if (then.same(lastCrThen)) return;
+            /* Nothing to hide until a chip was sent: with the setting off (the
+             * default) no CMD_THEN ever reaches the renderer. */
+            if (!then.visible() && !crThenMayShow) { lastCrThen = then; return; }
+            if (then.visible()) crThenMayShow = true;
+            /* Optional overlay: a failed send retries on the next update and never
+             * holds back maneuver delivery (no noteRendererSendResult). */
             boolean ok = rendererClient.sendThen(then);
             lastCrThen = ok ? then : null;
-            noteRendererSendResult(ok);
+            if (ok && !then.visible()) crThenMayShow = false;
             if (ok && (lastLoggedThen == null || lastLoggedThen.state != then.state
                     || lastLoggedThen.kind != then.kind || lastLoggedThen.direction != then.direction)) {
                 lastLoggedThen = then;
@@ -2594,6 +2600,8 @@ public class BAPBridge {
         }
     }
     private NextTurnPreview lastLoggedThen;
+    /** The renderer may be showing a chip: set before any visible send, cleared by an accepted hide. */
+    private boolean crThenMayShow;
 
     /** Refresh the screen-space overlay without changing the maneuver or blink state. */
     public boolean refreshRendererViewport() {
