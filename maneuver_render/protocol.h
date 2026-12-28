@@ -61,7 +61,8 @@ typedef struct {
  *   [6..41]  i16  junction_angles[] (big-endian, same angle units, up to 18)
  *
  * Optional progress extension (flags & 0x20):
- *   MANEUVER [42], PROGRESS [2]: 0=off, 1=fill, 2=blink low, 3=blink high.
+ *   MANEUVER [42], PROGRESS [2]: 0=off, 1=fill, 2=blink low, 3=blink high,
+ *   4=countdown (blue at the tip). Both spatial modes use the remaining level.
  *   Legacy level/mode retained. Explicit blink phase comes from Java/HUD.
  *   Unknown state or inconsistent mode shows the quiet (off) arrow.
  *   Without this extension, mode 1 fills the arrow; all other modes are off.

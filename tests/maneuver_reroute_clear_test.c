@@ -152,7 +152,7 @@ void render_set_global_alpha(float a) {
     t_alpha = a;
     if (t_cur >= 0 && t_cur < T_MAX_BATCH) t_alpha_at[t_cur] = a;
 }
-void render_set_route_progress(float f, float p, float g) { (void)f; (void)p; (void)g; }
+void render_set_route_progress(float f, float p, float g, int c) { (void)f; (void)p; (void)g; (void)c; }
 void render_set_viewport(int w, int h) { (void)w; (void)h; }
 void render_begin_frame(void) {}
 void render_end_frame(void) {}
@@ -233,6 +233,8 @@ static void t_op(cr_cmd_t *c, char op) {
     case 'A': t_man(c, 0, CR_PROGRESS_FILL, 3, 0); break;
     case 'a': t_man(c, 0, CR_PROGRESS_BLINK_LOW, 0, 0); break;
     case 'B': t_man(c, 1, CR_PROGRESS_FILL, 3, 0); break;
+    case 'D': t_man(c, 0, CR_PROGRESS_COUNTDOWN, 9, 0); break;
+    case 'd': t_prog(c, CR_PROGRESS_COUNTDOWN, 3); break;
     case 'r': t_man(c, 0, CR_PROGRESS_FILL, 3, 1); break;    /* roads-only REFRESH */
     case 'f': t_prog(c, CR_PROGRESS_FILL, 1); break;
     case 'l': t_prog(c, CR_PROGRESS_BLINK_LOW, 0); break;
@@ -446,6 +448,8 @@ int main(void) {
         "ACCA", "ACCCA", "ACA", "ACACA", "ACACACA",
         /* changed maneuver */
         "ACBCA", "ACBCACB", "ACB",
+        /* countdown delivered in either packet, default restored after CLEAR */
+        "ACD", "ACDd", "DCA", "DCAd", "DChDl",
         /* progress and blink interleaved before and after the MANEUVER */
         "AflCfAhl", "ACflAhl", "AChAlh", "AlCflhA", "ACfCoA",
         /* blink-embedded maneuver, refresh flag after CLEAR, cold CLEAR */

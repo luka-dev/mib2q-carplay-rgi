@@ -5,11 +5,12 @@
  *   2. UpMix              (3-choice: Off | Normal | Intense -> KEY_UPMIX 1000, upmix=0..2, CMD_UPMIX; external amp only)
  *   3. CarPlay on Cluster (checkbox: On | Off -> KEY_ALTSCREEN 1002, altscreen=0|1, CMD_ALT_CFG)
  *   4. Position           (3-choice: Left | Center | Right -> KEY_ALT_LAYOUT 1004, alt_layout=0..2, CMD_ALT_CFG)
- *   5. Route Guidance     (checkbox: On | Off -> KEY_RGI_ENABLED 1005, rgi=0|1; unlocks rows 6..8)
+ *   5. Route Guidance     (checkbox: On | Off -> KEY_RGI_ENABLED 1005, rgi=0|1; unlocks rows 6..10)
  *   6. CarPlay Map Cards  (2-choice: Hide when guiding | Always show -> KEY_ALT_URL 1003, alt_url=0|1, CMD_ALT_CFG)
  *   7. Turn Preview       (3-choice: Always next turn | Straight arrow when far | Hidden -> KEY_RGI_FAR 1006, rgi_far=0|1|2)
  *   8. Preview Timing     (3-choice: Early | Medium | Late -> KEY_RGI_FAR_TIMING 1026, rgi_far_timing=0|1|2)
- *   8. Cockpit Turn Card  (2-choice: Always visible | Auto-hide when far -> KEY_RGI_VC 1007, rgi_vc=0|1)
+ *   9. Turn Arrow Countdown (checkbox -> KEY_RGI_COUNTDOWN 1052, default off)
+ *  10. Blink Before Turns   (checkbox -> KEY_RGI_BLINK 1053, default on)
  * Each row carries a native MMI Infoline hint shown on focus.
  *
  * Stored in the stock HMI persistence (IStorageAccess, namespace 1009) and flushed
@@ -113,6 +114,8 @@ public final class CarPlaySettingsUi {
     private static final int KEY_KEY_ACTION_BASE  = 1019;
     private static final int KEY_KEY_HOLD         = 1025;
     private static final int KEY_RGI_FAR_TIMING   = 1026;
+    private static final int KEY_RGI_COUNTDOWN    = 1052;
+    private static final int KEY_RGI_BLINK        = 1053;
     /* 1027 reserved (formerly KEY_AUDIO_FORMAT); 1028..1034 and 1036..1042 belong to SoundProcessingProfiles. */
     private static final int KEY_DEST_SHARING     = 1035;
     private static final int KEY_ALT_MAP_VIEW     = 1043;
@@ -191,6 +194,8 @@ public final class CarPlaySettingsUi {
     public static final int RGI_FAR_TIMING_MEDIUM = 1;
     public static final int RGI_FAR_TIMING_LATE = 2;
     public static final int RGI_FAR_TIMING_DEFAULT = RGI_FAR_TIMING_MEDIUM;
+    private static final int RGI_COUNTDOWN_DEFAULT = 0;
+    private static final int RGI_BLINK_DEFAULT = 1;
 
     public static final int DEST_SHARING_AUDI_NAV = 0;
     public static final int DEST_SHARING_STAY_CARPLAY = 1;
@@ -244,6 +249,8 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_KEY_ACTION_BASE  = 2500516;     // module 25, index 516..521
     public static final int MODEL_KEY_HOLD         = 2500522;     // module 25, index 522
     public static final int MODEL_RGI_FAR_TIMING   = 2500523;     // module 25, index 523
+    public static final int MODEL_RGI_COUNTDOWN    = 2500532;
+    public static final int MODEL_RGI_BLINK        = 2500533;
     public static final int MODEL_DEST_SHARING     = 2500524;     // module 25, index 524
     public static final int MODEL_ALT_MAP_VIEW        = 2500525;     // module 25, index 525
     public static final int MODEL_ALT_SCALE           = 2500526;     // module 25, index 526
@@ -267,6 +274,8 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_KEY_ACTION_BASE  = MODEL_KEY_ACTION_BASE % 100000;
     private static final int INDEX_KEY_HOLD         = MODEL_KEY_HOLD % 100000;
     private static final int INDEX_RGI_FAR_TIMING   = MODEL_RGI_FAR_TIMING % 100000;
+    private static final int INDEX_RGI_COUNTDOWN    = MODEL_RGI_COUNTDOWN % 100000;
+    private static final int INDEX_RGI_BLINK        = MODEL_RGI_BLINK % 100000;
     private static final int INDEX_DEST_SHARING     = MODEL_DEST_SHARING % 100000;
     private static final int INDEX_ALT_MAP_VIEW        = MODEL_ALT_MAP_VIEW % 100000;
     private static final int INDEX_ALT_SCALE           = MODEL_ALT_SCALE % 100000;
@@ -307,6 +316,8 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_KEY_ACTION_BASE  = 2509940;   // ..2509945
     private static final int INTERNAL_ID_KEY_HOLD         = 2509946;
     private static final int INTERNAL_ID_RGI_FAR_TIMING   = 2509947;
+    private static final int INTERNAL_ID_RGI_COUNTDOWN    = 2509957;
+    private static final int INTERNAL_ID_RGI_BLINK        = 2509958;
     private static final int INTERNAL_ID_FAV_BUTTONS      = 2509948;
     private static final int INTERNAL_ID_DEST_SHARING     = 2509949;
     private static final int INTERNAL_ID_ALT_MAP_VIEW        = 2509950;
@@ -322,7 +333,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
     private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1603 (text ids 2501500..2501603)
+    // HMIConnectivityEvoHigh string table slots 1500..1607 (text ids 2501500..2501607)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -427,7 +438,11 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_CURSOR_DOUBLE_TAP_HINT       = 2501601;
     public static final int TEXT_WIRELESS_SSID_HIDDEN_WARN    = 2501602;
     public static final int TEXT_WLAN_SSID_HIDDEN_POPUP       = 2501603;
-    private static final int TEXT_LAST                        = TEXT_WLAN_SSID_HIDDEN_POPUP;
+    public static final int TEXT_RGI_COUNTDOWN               = 2501604;
+    public static final int TEXT_RGI_COUNTDOWN_HINT          = 2501605;
+    public static final int TEXT_RGI_BLINK                   = 2501606;
+    public static final int TEXT_RGI_BLINK_HINT              = 2501607;
+    private static final int TEXT_LAST                        = TEXT_RGI_BLINK_HINT;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -540,7 +555,11 @@ public final class CarPlaySettingsUi {
         "Double-Tap to Click",
         "Double-tap the touchpad to click under the cursor",
         "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
-        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay."
+        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay.",
+        "Turn Arrow Countdown",
+        "Blue shows the distance left to the turn",
+        "Blink Before Turns",
+        "Flash the arrow and HUD bar near the turn"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -561,6 +580,8 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel rgiEnabledModel;
     private static volatile ChoiceModel rgiFarModel;
     private static volatile ChoiceModel rgiFarTimingModel;
+    private static volatile ChoiceModel rgiCountdownModel;
+    private static volatile ChoiceModel rgiBlinkModel;
     private static volatile ChoiceModel destSharingModel;
     private static volatile ChoiceModel wirelessCarPlayModel;
     private static volatile ChoiceModel usbCarPlayModel;
@@ -581,6 +602,8 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController altUrlMenuItem;
     private static volatile MenuItemController rgiFarMenuItem;
     private static volatile MenuItemController rgiFarTimingMenuItem;
+    private static volatile MenuItemController rgiCountdownMenuItem;
+    private static volatile MenuItemController rgiBlinkMenuItem;
     private static volatile MenuItemController wirelessCarPlayMenuItem;
     private static volatile MenuItemController wifiInternetMenuItem;
     private static volatile MenuItemController cursorSpeedMenuItem;
@@ -619,6 +642,8 @@ public final class CarPlaySettingsUi {
     private static volatile int currentRgiEnabled         = RGI_ENABLED_DEFAULT;
     private static volatile int currentRgiFar             = RGI_FAR_DEFAULT;
     private static volatile int currentRgiFarTiming       = RGI_FAR_TIMING_DEFAULT;
+    private static volatile int currentRgiCountdown       = RGI_COUNTDOWN_DEFAULT;
+    private static volatile int currentRgiBlink           = RGI_BLINK_DEFAULT;
     private static volatile int currentDestSharing        = DEST_SHARING_DEFAULT;
     private static volatile int currentWirelessCarPlay    = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int currentUsbCarPlay         = USB_CARPLAY_DEFAULT;
@@ -813,6 +838,14 @@ public final class CarPlaySettingsUi {
         return currentRgiFarTiming;
     }
 
+    public static boolean isRgiCountdownEnabled() {
+        return currentRgiCountdown != 0;
+    }
+
+    public static boolean isRgiBlinkEnabled() {
+        return currentRgiBlink != 0;
+    }
+
     public static int getDestSharingMode() {
         return currentDestSharing;
     }
@@ -946,6 +979,8 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR_TIMING);
+                FlushValuesDict.register(NAMESPACE, KEY_RGI_COUNTDOWN);
+                FlushValuesDict.register(NAMESPACE, KEY_RGI_BLINK);
                 FlushValuesDict.register(NAMESPACE, KEY_DEST_SHARING);
                 FlushValuesDict.register(NAMESPACE, KEY_SOUND_PROCESSING);
                 FlushValuesDict.register(NAMESPACE, KEY_WIRELESS_CARPLAY);
@@ -987,6 +1022,8 @@ public final class CarPlaySettingsUi {
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 2);
             currentRgiFarTiming = readBounded(KEY_RGI_FAR_TIMING, RGI_FAR_TIMING_DEFAULT, 0, 2);
+            currentRgiCountdown = readBounded(KEY_RGI_COUNTDOWN, RGI_COUNTDOWN_DEFAULT, 0, 1);
+            currentRgiBlink = readBounded(KEY_RGI_BLINK, RGI_BLINK_DEFAULT, 0, 1);
             currentDestSharing = readBounded(KEY_DEST_SHARING, DEST_SHARING_DEFAULT, 0, 1);
             currentWirelessCarPlay = readBounded(KEY_WIRELESS_CARPLAY, WIRELESS_CARPLAY_DEFAULT, 0, 1);
             wirelessCarPlayLoaded = true;
@@ -1022,6 +1059,8 @@ public final class CarPlaySettingsUi {
             showRgiEnabled(currentRgiEnabled);
             showRgiFar(currentRgiFar);
             showRgiFarTiming(currentRgiFarTiming);
+            showProgressSetting(rgiCountdownModel, currentRgiCountdown);
+            showProgressSetting(rgiBlinkModel, currentRgiBlink);
             showDestSharing(currentDestSharing);
             showWirelessCarPlay(currentWirelessCarPlay);
             showUsbCarPlay(currentUsbCarPlay);
@@ -1179,6 +1218,20 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_RGI_FAR_TIMING, timing);
         RouteGuidance.onRgiSettingsChanged();
         Log.i(TAG, "selected rgi_far_timing " + timing);
+    }
+
+    public static void selectRgiCountdown(int value) {
+        if (value != 0 && value != 1) return;
+        currentRgiCountdown = value;
+        storeKey(KEY_RGI_COUNTDOWN, value);
+        RouteGuidance.onRgiSettingsChanged();
+    }
+
+    public static void selectRgiBlink(int value) {
+        if (value != 0 && value != 1) return;
+        currentRgiBlink = value;
+        storeKey(KEY_RGI_BLINK, value);
+        RouteGuidance.onRgiSettingsChanged();
     }
 
     /** The user chose Apple Maps Destination action (0=Audi Nav, 1=Stay in CarPlay). */
@@ -1378,6 +1431,10 @@ public final class CarPlaySettingsUi {
             if (farItem != null) farItem.setEnabled(rgiOn);
             MenuItemController timingItem = rgiFarTimingMenuItem;
             if (timingItem != null) timingItem.setEnabled(rgiOn && currentRgiFar != RGI_FAR_NEXT);
+            MenuItemController countdownItem = rgiCountdownMenuItem;
+            if (countdownItem != null) countdownItem.setEnabled(rgiOn);
+            MenuItemController blinkItem = rgiBlinkMenuItem;
+            if (blinkItem != null) blinkItem.setEnabled(rgiOn);
             boolean cursorOn = (currentTouchpadMode == TOUCHPAD_MODE_CURSOR);
             MenuItemController speedItem = cursorSpeedMenuItem;
             if (speedItem != null) speedItem.setEnabled(cursorOn);
@@ -1621,6 +1678,12 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    private static void showProgressSetting(ChoiceModel model, int value) {
+        try {
+            if (model != null) model.setValue(value);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     public static void showDestSharing(int mode) {
         try {
             int v = (mode == DEST_SHARING_STAY_CARPLAY) ? DEST_SHARING_STAY_CARPLAY : DEST_SHARING_AUDI_NAV;
@@ -1723,6 +1786,7 @@ public final class CarPlaySettingsUi {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_ALT_SCALE, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
+            MODEL_RGI_COUNTDOWN, MODEL_RGI_BLINK,
             MODEL_DEST_SHARING,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
             MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_WIRED_REMINDER_ONLY, MODEL_CURSOR_SPEED,
@@ -1733,7 +1797,10 @@ public final class CarPlaySettingsUi {
         };
 
         Bank() {
-            int need = INDEX_CURSOR_DOUBLE_TAP + 1;
+            int need = this.models.length;
+            for (int k = 0; k < EXTRA_MODELS.length; k++) {
+                need = Math.max(need, EXTRA_MODELS[k] % 100000 + 1);
+            }
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1921,6 +1988,26 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingRgiFarTiming);
                 this.models[i] = m;
                 rgiFarTimingModel = m;
+                return;
+            }
+            if (i == INDEX_RGI_COUNTDOWN || i == INDEX_RGI_BLINK) {
+                if (this.models[i] != null) return;
+                final boolean countdown = i == INDEX_RGI_COUNTDOWN;
+                final ChoiceModel m = new ChoiceModel(countdown ? MODEL_RGI_COUNTDOWN : MODEL_RGI_BLINK);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            if (countdown) selectRgiCountdown(v);
+                            else selectRgiBlink(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(countdown ? currentRgiCountdown : currentRgiBlink);
+                this.models[i] = m;
+                if (countdown) rgiCountdownModel = m;
+                else rgiBlinkModel = m;
                 return;
             }
             if (i == INDEX_DEST_SHARING) {
@@ -2914,6 +3001,18 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_RGI_FAR_TIMING, rgiFarTimingItem);
             menu.addWithPosition(rgiFarTimingItem, pos++);
             rgiFarTimingMenuItem = rgiFarTimingItem;
+
+            MenuItemController countdownItem = createCheckboxItem(terminal, MODEL_RGI_COUNTDOWN,
+                TEXT_RGI_COUNTDOWN, TEXT_RGI_COUNTDOWN_HINT, INTERNAL_ID_RGI_COUNTDOWN);
+            registerScreenView(screen, MODEL_RGI_COUNTDOWN, countdownItem);
+            menu.addWithPosition(countdownItem, pos++);
+            rgiCountdownMenuItem = countdownItem;
+
+            MenuItemController blinkItem = createCheckboxItem(terminal, MODEL_RGI_BLINK,
+                TEXT_RGI_BLINK, TEXT_RGI_BLINK_HINT, INTERNAL_ID_RGI_BLINK);
+            registerScreenView(screen, MODEL_RGI_BLINK, blinkItem);
+            menu.addWithPosition(blinkItem, pos++);
+            rgiBlinkMenuItem = blinkItem;
 
             MenuItemController destSharingItem = createComboItem(terminal, MODEL_DEST_SHARING,
                 TEXT_DEST_SHARING, new int[]{TEXT_DEST_SHARING_AUDI_NAV, TEXT_DEST_SHARING_CARPLAY},

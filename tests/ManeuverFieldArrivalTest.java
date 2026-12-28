@@ -1,6 +1,7 @@
 package com.luka.carplay.rgd;
 
 import com.luka.carplay.bus.CarplayBus;
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.AltScreenModule;
 import com.luka.carplay.framework.Log;
 import de.audi.atip.interapp.combi.bap.navi.CombiBAPServiceNavi;
@@ -346,6 +347,58 @@ public final class ManeuverFieldArrivalTest {
                     check(f.state.dirtyMask == 0, "blink geometry retry did not converge");
                 }
             } finally { f.close(); }
+        }
+    }
+    private static void progressOptions() throws Exception {
+        Method tick = BAPBridge.class.getDeclaredMethod("sendActionBlinkTick", Integer.TYPE);
+        tick.setAccessible(true);
+        Field generation = field(BAPBridge.class, "actionBlinkGeneration");
+        Field worker = field(BAPBridge.class, "actionBlinkThread");
+        Fixture f = new Fixture();
+        try {
+            CarPlaySettingsUi.selectRgiCountdown(1);
+            CarPlaySettingsUi.selectRgiBlink(0);
+            f.feed("route_generation:n:402\nroute_state:n:1\nmaneuver_count:n:1\n"
+                + "maneuver_list:s:0\nm0_type:n:2\nm0_junction_type:n:0\nm0_distance:n:100\ndist_maneuver_m:n:100\n");
+            check(f.hud.barOn && f.hud.bar == 100 && f.renderer.progressLevel == 16
+                && f.renderer.progressState == RendererServer.PROGRESS_COUNTDOWN, "countdown initial geometry");
+            for (int distance : new int[]{75, 20, 19, 10, 1}) {
+                f.feed("dist_maneuver_m:n:" + distance + "\n");
+                check(f.hud.barOn && f.hud.bar == distance && f.renderer.progressLevel == distance * 16 / 100
+                    && f.renderer.progressState == RendererServer.PROGRESS_COUNTDOWN, "steady countdown " + distance);
+                check(worker.get(f.bridge) == null, "steady mode started a blink worker");
+            }
+            CarPlaySettingsUi.selectRgiCountdown(0);
+            f.replay();
+            check(f.hud.bar == 1 && f.renderer.progressState == RendererServer.PROGRESS_FILL,
+                "steady fill must also work below the blink threshold");
+            CarPlaySettingsUi.selectRgiCountdown(1);
+            f.feed("dist_maneuver_m:n:10\n");
+            int oldGeneration;
+            synchronized (f.bridge) {
+                CarPlaySettingsUi.selectRgiBlink(1);
+                f.replay();
+                check(worker.get(f.bridge) != null && f.hud.bar == 100
+                    && f.renderer.progressState == RendererServer.PROGRESS_BLINK_HIGH, "live blink re-enable");
+                oldGeneration = generation.getInt(f.bridge);
+                tick.invoke(f.bridge, oldGeneration);
+                check(f.hud.bar == 0 && f.renderer.progressState == RendererServer.PROGRESS_BLINK_LOW,
+                    "countdown needs the same live blink phase as the HUD");
+                f.feed("dist_maneuver_m:n:0\n");
+                CarPlaySettingsUi.selectRgiBlink(0);
+            }
+            f.replay();
+            check(worker.get(f.bridge) == null && f.hud.barOn && f.hud.bar == 10
+                && f.renderer.progressState == RendererServer.PROGRESS_COUNTDOWN && f.renderer.progressLevel == 1,
+                "disabling blink during a distance gap must recover true remaining progress");
+            check(!((Boolean) tick.invoke(f.bridge, oldGeneration)).booleanValue(), "old blink worker survived");
+            f.feed("dist_maneuver_m:n:101\n");
+            check(!f.hud.barOn && f.renderer.progressState == RendererServer.PROGRESS_OFF,
+                "countdown escaped action zone");
+        } finally {
+            f.close();
+            CarPlaySettingsUi.selectRgiCountdown(0);
+            CarPlaySettingsUi.selectRgiBlink(1);
         }
     }
     private static void missingJunction() throws Exception {
@@ -910,6 +963,7 @@ public final class ManeuverFieldArrivalTest {
         farHiddenStatusText();
         distanceOwnership();
         blinkGapPhases();
+        progressOptions();
         presentationMatrix();
         presentationLifecycle();
         List<int[]> permutations = new ArrayList<int[]>();

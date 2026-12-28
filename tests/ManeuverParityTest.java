@@ -169,8 +169,8 @@ public final class ManeuverParityTest {
         b=a.pendingPacket();check((b[1]&4)==0 && angle(b,4)==-67 && angle(b,8)==-1,"legacy degrees unchanged");
         a.reset();check(a.renderer.sendBapProgressManeuver(6,0,-135,1,new int[22],16,1,1,false,false,RendererServer.PROGRESS_FILL),"BAP packet send");
         b=a.pendingPacket();check(b[1]==39 && b[7]==18 && b[45]==1 && b[46]==16 && b[47]==1,"BAP flags/count/presentation packing");
-        for(int state=0;state<=3;state++) {
-            int level=state==3?16:0, mode=state==0?0:1;
+        for(int state=0;state<=RendererServer.PROGRESS_COUNTDOWN;state++) {
+            int level=state==3?16:state==RendererServer.PROGRESS_COUNTDOWN?12:0, mode=state==0?0:1;
             a.reset(); check(a.renderer.sendProgress(level,mode,state),"progress send");
             b=latest(a); check(b.length==48 && b[0]==6 && b[1]==32 && b[2]==level && b[3]==mode && b[4]==state,
                 "progress extension packing");

@@ -193,8 +193,10 @@ void render_set_mask_entry_fade(float start,float span) {
     render_set_mask_direction_fade(0,start,0,1,span);
 }
 static float g_progress_fill=0, g_progress_path_weight=0, g_progress_glow=0;
-void render_set_route_progress(float fill, float path_weight, float glow) {
+static int g_progress_countdown;
+void render_set_route_progress(float fill, float path_weight, float glow, int countdown) {
     g_progress_fill=cr_route_progress_front(fill);
+    g_progress_countdown=countdown;
     g_progress_path_weight=path_weight; g_progress_glow=glow;
 }
 static GLint  g_uni_color  = -1;
@@ -565,7 +567,9 @@ void vb_v(float x, float y, float z, float nx, float ny, float nz) {
 void vb_route_v(float x,float y,float z,float nx,float ny,float nz,float progress) {
     if(g_vcount>=MAX_VERTS) return;
     vb_v(x,y,z,nx,ny,nz);
-    g_vprogress[g_vcount-1]=progress;
+    /* Mirror the projected arc, including bends, after cropping. As the
+     * remaining level falls the tail clears first and the tip stays blue. */
+    g_vprogress[g_vcount-1]=g_progress_countdown ? 1.0f-progress : progress;
     g_route_batch=1;
 }
 

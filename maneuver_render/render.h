@@ -208,7 +208,7 @@ void vb_reset(void);
 void vb_v(float x, float y, float z, float nx, float ny, float nz);
 void vb_route_v(float x, float y, float z, float nx, float ny, float nz, float progress);
 /* Brightness is path_weight * spatial_fill + glow, applied only to the route. */
-void render_set_route_progress(float fill, float path_weight, float glow);
+void render_set_route_progress(float fill, float path_weight, float glow, int countdown);
 /* Preclipped receiver triangles: pos(3), signed edge distance/height gap/onset fade(3). */
 void render_contact_shadow(const float *verts,int count,float alpha,float thickness);
 const cr_route_progress_map_t *render_prepare_route_progress(const cr_route_progress_point_t *points, int count);

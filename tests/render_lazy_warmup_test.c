@@ -171,6 +171,7 @@ static void glFramebufferRenderbuffer(GLenum t, GLenum a, GLenum rt, GLuint rb)
 #define PLATFORM_QNX 1
 #include "../maneuver_render/render.c"
 #include "../maneuver_render/server.c"
+#include "../maneuver_render/arrow_progress.h"
 
 void maneuver_get_transition_mask_bounds(float *rx, float *ry) { *rx = 1.6f; *ry = 1.0f; }
 
@@ -317,7 +318,39 @@ static void test_select_idle_wakeup(void) {
     close(listener);
 }
 
+static void test_progress_direction(void) {
+    cr_arrow_progress_t p;
+    cr_progress_reset(&p);
+    for (int level = 16; level >= 0; level--) {
+        double now = (16 - level) * 2.0;
+        cr_progress_set(&p, level, CR_PROGRESS_COUNTDOWN, now);
+        cr_progress_tick(&p, now + 1.1);
+        assert(p.countdown && p.fill == level / 16.0f && p.path_weight == 1 && !p.active);
+        render_set_route_progress(p.fill, p.path_weight, p.glow, p.countdown);
+        vb_reset();
+        vb_route_v(0, 0, 0, 0, 1, 0, .125f); /* shaft */
+        vb_route_v(0, 0, 0, 0, 1, 0, .875f); /* tip */
+        assert(g_vprogress[0] == .875f && g_vprogress[1] == .125f);
+        if (level == 8) {
+            /* The shader tints coordinates below the front blue. */
+            assert(g_vprogress[0] > g_progress_fill && g_vprogress[1] < g_progress_fill);
+        }
+    }
+    cr_progress_set(&p, 0, CR_PROGRESS_BLINK_LOW, 35);
+    cr_progress_tick(&p, 35.05);
+    assert(p.countdown && p.path_weight > 0 && p.path_weight < 1);
+    cr_progress_reset(&p);
+    cr_progress_set(&p, 4, CR_PROGRESS_FILL, 36);
+    assert(!p.countdown && p.fill == .75f);
+    render_set_route_progress(p.fill, p.path_weight, p.glow, p.countdown);
+    vb_reset();
+    vb_route_v(0, 0, 0, 0, 1, 0, .125f);
+    assert(g_vprogress[0] == .125f);
+    vb_reset();
+}
+
 int main(void) {
+    test_progress_direction();
     test_staged_background_warmup();
     test_on_demand_before_warmup();
     test_select_idle_wakeup();

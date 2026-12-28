@@ -807,7 +807,7 @@ int main(int argc, char **argv) {
                 clock_gettime(CLOCK_MONOTONIC, &t_after_prep);
 #endif
 
-                render_set_route_progress(g_arrow.fill,g_arrow.path_weight,g_arrow.glow);
+                render_set_route_progress(g_arrow.fill,g_arrow.path_weight,g_arrow.glow,g_arrow.countdown);
                 watch_stage(WATCH_BEGIN_FRAME);
                 render_begin_frame();
                 watch_stage(WATCH_SCENE_DRAW);

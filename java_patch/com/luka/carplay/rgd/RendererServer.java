@@ -558,7 +558,7 @@ public class RendererServer {
     }
 
     public static final int PROGRESS_OFF=0, PROGRESS_FILL=1,
-        PROGRESS_BLINK_LOW=2, PROGRESS_BLINK_HIGH=3;
+        PROGRESS_BLINK_LOW=2, PROGRESS_BLINK_HIGH=3, PROGRESS_COUNTDOWN=4;
     private static final int PROGRESS_FLAG=0x20;
 
     /** Same legacy packet, with an explicit progress snapshot in unused byte 42. */

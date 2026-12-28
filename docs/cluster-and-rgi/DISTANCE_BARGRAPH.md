@@ -42,7 +42,7 @@ flowchart TD
 ```
 
 - 0x5202 TLV `0x0005` (`distance_between` → `mN_distance` → `State.mDistance[N]`) is the step length. It sets the **denominator**, not the remaining distance.
-- `0 < distM <= denominator` → `bargraphOn`, `percent = distM * 100 / denominator`. Vehicle speed is not involved. Below 20% the 600 ms worker toggles percent between 100 and 0; **both blink phases keep `bargraphOn = true` and the positive distance**, so an empty phase does not bring the number back on the VC. `[code]` (`java_patch/com/luka/carplay/rgd/BAPBridge.java:289-310`)
+- `0 < distM <= denominator` → `bargraphOn`, `percent = distM * 100 / denominator`. Vehicle speed is not involved. With **Blink Before Turns** enabled (default), the 600 ms worker alternates between 100 and 0 below 20%. **Both blink phases keep `bargraphOn = true` and the positive distance**, so an empty phase does not bring the number back on the VC. `[code]` (`java_patch/com/luka/carplay/rgd/BAPBridge.java:289-310`)
 - `sendDistanceToManeuverRaw` passes the stock `BAPDistanceFormatter` result to `appConnectorNavi.updateDistanceToNextManeuver(value, unit, bargraphOn, percent)` and then, once BAP returned, sends the renderer `level = percent * 16 / 100` and the explicit phase. The renderer is skipped while `rendererManeuverPending` so progress of a new maneuver never lands on the old arrow. `[code]` (`BAPBridge.java:324-360`)
 
 Stock `AppConnectorNavi` judges validity only by `value != -1`; `bargraphOnOff` and `bargraph` are set independently. The real serializer writes an 8-byte `DistanceToNextManeuver_Status`: `[decompile]`
@@ -153,7 +153,7 @@ Sources: `DISTANCE_BARGRAPH_CHAIN`, `HUD_DISTANCE_BARGRAPH_CHAIN`
 
 ## 🔄 From bargraph column to arrow fill
 
-The old renderer drew a 16-segment bargraph column (`CMD_BARGRAPH` in the 2026-09-11 docs). It is gone: progress is now `CMD_PROGRESS` (0x06, `payload[0]` remaining level 0–16, `[1]` mode, `[2]` phase under flag 0x20) and the arrow itself fills. Remaining level 16 = empty, 0 = full. `[code]` (`maneuver_render/protocol.h:24`, `maneuver_render/arrow_progress.h:5-10`). Details of fill, blink and handoff: [HUD Renderer](HUD_RENDERER.md).
+The old renderer drew a 16-segment bargraph column (`CMD_BARGRAPH` in the 2026-09-11 docs). Progress now uses `CMD_PROGRESS` (0x06, `payload[0]` remaining level 0–16, `[1]` mode, `[2]` phase under flag 0x20) and the arrow itself fills. In default fill mode, level 16 is empty and 0 is full. With **Turn Arrow Countdown** enabled, level 16 is full and 0 is empty. The HUD receives the same percentage either way. Disable **Blink Before Turns** to keep both displays on that scale until the maneuver changes. `[code]` (`maneuver_render/protocol.h:24`, `maneuver_render/arrow_progress.h:5-10`). See [HUD Renderer](HUD_RENDERER.md) for details of fill, blink and handoff.
 
 <details>
 <summary>History: the bargraph viewport and side-selection design (removed)</summary>

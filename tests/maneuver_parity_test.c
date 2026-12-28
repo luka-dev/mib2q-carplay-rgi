@@ -91,7 +91,9 @@ static void test_arrow_progress(void) {
     assert(cr_progress_decode(0,3,0)==CR_PROGRESS_OFF);
     assert(cr_progress_decode(0,3,2)==CR_PROGRESS_OFF); /* no independent blink clock */
     assert(cr_progress_decode(0,1,255)==CR_PROGRESS_OFF);
-    assert(cr_progress_decode(32,4,1)==CR_PROGRESS_OFF);
+    assert(cr_progress_decode(32,4,1)==CR_PROGRESS_COUNTDOWN);
+    assert(cr_progress_decode(32,4,0)==CR_PROGRESS_OFF);
+    assert(cr_progress_decode(32,5,1)==CR_PROGRESS_OFF);
     assert(cr_progress_decode(32,0,1)==CR_PROGRESS_OFF);
     assert(cr_progress_decode(32,2,2)==CR_PROGRESS_OFF);
     assert(cr_progress_decode(32,3,1)==3);
@@ -271,6 +273,12 @@ static void test_progress_glow(void) {
 
 static void test_progress_handoff(void) {
     cr_arrow_progress_t p;
+    cr_progress_reset(&p);cr_progress_set(&p,12,CR_PROGRESS_COUNTDOWN,0);cr_progress_tick(&p,1);
+    assert(p.countdown && p.fill==.75f);
+    cr_progress_begin_handoff(&p,1);cr_progress_set(&p,4,CR_PROGRESS_COUNTDOWN,1);
+    cr_progress_tick(&p,1.5);assert(p.countdown && p.fill==0 && p.handoff);
+    cr_progress_finish_handoff(&p,1.5);cr_progress_tick(&p,3);
+    assert(p.countdown && p.fill==.25f && !p.handoff);
     cr_progress_reset(&p);cr_progress_set(&p,0,CR_PROGRESS_FILL,0);cr_progress_tick(&p,1);
     cr_progress_begin_handoff(&p,1);
     assert(p.fill==1 && p.path_weight==1 && p.handoff);

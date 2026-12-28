@@ -439,7 +439,7 @@ Both settings require an external amplifier and active audio processing. [Sound 
 
 ### Cluster & Navigation
 
-The earlier layout below shows the guidance options. The current menu adds **Apple Maps View** and **Cluster Scale** above **Route Guidance**, plus **Apple Maps Destination** below **Preview Timing**.
+The earlier layout below shows the guidance options. The current menu adds **Apple Maps View** and **Cluster Scale** above **Route Guidance**, plus **Turn Arrow Countdown**, **Blink Before Turns** and **Apple Maps Destination** below **Preview Timing**.
 
 <p align="center">
   <img src="assets/gallery/mmi_carplay_settings/cluster_navigation.png" alt="MMI CarPlay settings Cluster and Navigation options including Preview Timing" width="56%" />
@@ -455,6 +455,8 @@ The earlier layout below shows the guidance options. The current menu adds **App
 | **Map Cards during Guidance** — Hidden / Shown | Shows or hides the phone's turn cards alongside the car's own arrows. Available with **Maps on Cluster** and **Route Guidance**. |
 | **Guidance Maneuver Preview** — Always next maneuver / Follow road when far / Hidden | Controls whether distant turns show immediately, as a straight-ahead arrow, or stay hidden until near (status bar text and left steering-wheel roller keep working). Available with **Route Guidance**. |
 | **Preview Timing** — Early / Medium / Late | Distance threshold before a turn switches to the maneuver: Early (1500 m city / 3000 m highway), Medium (750 m / 2000 m) or Late (350 m / 1600 m). Available with **Follow road when far** or **Hidden**. |
+| **Turn Arrow Countdown** — On / Off | With **Route Guidance** on, the cluster arrow can start blue and clear from the bottom as the HUD bar empties. Off by default, so the arrow fills blue as you approach. |
+| **Blink Before Turns** — On / Off | By default the arrow and HUD bar blink together below 20% of the final approach distance. Switch this off to keep both steady and show the remaining distance through the turn. Available with **Route Guidance**. |
 | **Apple Maps Destination** — Switch to Audi Nav / Stay in CarPlay | After you accept a shared place, open Audi Navigation (default) or return to CarPlay if it was on screen when the request arrived. |
 
 ### Touchpad
