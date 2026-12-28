@@ -6,7 +6,7 @@ The installer supplies three coordinated components for wired reconnect: an in-p
 
 | Component | Current behavior | Source |
 | --- | --- | --- |
-| SI re-arm | Patches the recognized retry-cleanup instruction in the unit's own binary so the device stack is re-armed | [binpatch.py](../../deploy/binpatch/binpatch.py) |
+| SI re-arm + switchPort fallback | Patches retry cleanup so the device stack re-arms with bit 7 (`0x80`) set in `flags`, and falls back to `direction=0` (`resetPort` + Main HUB return + stop) only when that Cleanup error re-arm fails in `activateCarPlay`/`getActivateCarPlayStatus`/`switchPort(1)`, leaving normal `Prepare` failures stock (#175) | [binpatch.py](../../deploy/binpatch/binpatch.py), [si_wireless_patcher.py](../../deploy/binpatch/si_wireless_patcher.py) |
 | NCM generation fence | Serializes start/stop per interface and prevents an old teardown from destroying a newer `carplay0` generation | [NCM start](../../deploy/experimental/usb_replug_recovery/startncm.sh), [NCM stop](../../deploy/experimental/usb_replug_recovery/stopncm.sh) |
 | OTG cleanup | Routes SI cleanup through a generation-aware wrapper | [carplay_ncm_cleanup.sh](../../deploy/smartphone_integrator/carplay_ncm_cleanup.sh) |
 | Installation gates | Checks supported inputs before applying each component | `patch_ncm` and `patch_otg_cleanup` in [custom.sh](../../install_MoreIncredibleBash/mod/custom.sh) |

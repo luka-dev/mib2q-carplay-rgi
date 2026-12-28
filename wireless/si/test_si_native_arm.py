@@ -13,7 +13,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE, UC_HOOK_MEM_INVA
 from unicorn.arm_const import *
 
 SOURCE = Path(__file__).resolve().parents[2] / 'deploy/smartphone_integrator/smartphone_integrator'
-EXPECTED = '606236a81c7c4dafda6fdd08fe6eb27c43252796784da25d9760a7d552ee2af3'
+EXPECTED = '48c03c456f2685df788278963dcba71ea32c61fa7e20124d57e2c09704b155fc'
 HEAP, STACK, END = 0x300000, 0x410000, 0x500000
 
 

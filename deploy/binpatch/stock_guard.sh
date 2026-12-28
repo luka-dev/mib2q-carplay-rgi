@@ -40,6 +40,32 @@ read_train() {
     done
 }
 
+# Heal a legacy 4-byte re-arm SI that an earlier release backed up as .carplay-stock
+# (e.g. bundle_mu1316_p5087 followed by an older wireless install) back to exact pure
+# stock before check_stock verifies backups. Strictly no-op unless STOCK_TRAIN matches
+# (if present) and stock_guard.py proves .carplay-stock is uniquely legacy 4-byte SI
+# compatible with live SI_BIN.
+repair_legacy_si_stock() {
+    if [ -e "$STOCK_TRAIN" ]; then
+        [ -n "$TRAIN" ] && [ "$(cat "$STOCK_TRAIN")" = "$TRAIN" ] || return 0
+    fi
+    [ -f "$SI_BIN" ] && [ ! -L "$SI_BIN" ] &&
+        [ -f "$SI_BIN.carplay-stock" ] && [ ! -L "$SI_BIN.carplay-stock" ] || return 0
+    find_mp || return 0
+    "$mp" -X heapsize=32M "$RES/stock_guard.py" --is-legacy-si-stock "$SI_BIN" || return 0
+    mount -uw /mnt/app 2>/dev/null || true
+    _rtmp=$SI_BIN.carplay-stock.repair.$$
+    rm -f "$_rtmp"
+    if "$mp" -X heapsize=32M "$RES/stock_guard.py" --repair-legacy-si-stock "$SI_BIN" "$_rtmp" &&
+       chmod 755 "$_rtmp" && mv -f "$_rtmp" "$SI_BIN.carplay-stock"; then
+        echo "  repaired legacy 4-byte stock backup $SI_BIN.carplay-stock to pure stock"
+        return 0
+    fi
+    rm -f "$_rtmp"
+    echo "FAILED: could not repair legacy stock backup $SI_BIN.carplay-stock. Files preserved."
+    return 1
+}
+
 # The train must be read before the first payload change or restore, including
 # rollback of the wireless autostart. Never rebase an existing set of backups.
 check_stock() {

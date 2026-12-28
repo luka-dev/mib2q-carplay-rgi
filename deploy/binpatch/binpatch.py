@@ -24,9 +24,17 @@ def h(s):
 
 # name -> [(context before, stock bytes, patched bytes, context after)]
 PATCHES = {
-    # SI error re-arm (docs/connect-and-usb/USB_REPLUG_RECOVERY.md): the CarPlay device-error
-    # path passes the real direction instead of 0, so a failed session re-arms on replug.
-    # MOV R3, #0  ->  AND R3, R9, LR, LSR #6
+    # SI USB recovery (docs/connect-and-usb/USB_REPLUG_RECOVERY.md):
+    #   Site C0/C1 (MediaConnectorHandler_Cleanup): passes the real direction instead of 0
+    #   on CarPlay device-error cleanup so a failed session re-arms on replug, and sets
+    #   bit 7 (0x80) in the SwitchPort flags byte (0xC0 vs normal Prepare's 0x40/0x00)
+    #   so onJob_switchPort only runs the OTG fallback for Cleanup error re-arm.
+    #   Sites S0..S9 (CMediaConnectionService::onJob_switchPort, handled by
+    #   patch_smartphone_integrator below): on direction=1 failure in activateCarPlay,
+    #   getActivateCarPlayStatus or switchPort(1), if flags bit 7 is set (Cleanup re-arm)
+    #   fall back to the direction=0 path (resetPort + switchPort(0) back to Main HUB +
+    #   cleanup + start_stack::none) with r7=0 via BIC R7, R0, R10; normal Prepare
+    #   failures (CarPlay & CarLife-iOS, bit 7 clear) keep stock behavior (mov r7,#0; tail).
     'smartphone_integrator': [
         (h('30 15 d6 e5 53 ce 86 e2 31 25 d6 e5 d8 00 84 e2'), h('00 30 a0 e3'),
          h('2e 33 09 e0'), h('08 c0 8c e2 04 e0 8d e5 08 b0 8d e5 00 c0 8d e5')),
@@ -170,6 +178,90 @@ DM_KDK_ANNOT_SITE = (
     h('18 30 94 e5 00 00 53 e3 07 00 00 0a 03 40 a0 e1'
       '04 30 94 e5 03 00 52 e1 f8 ff ff ba 48 00 00 da'
       '1c 30 94 e5 00 00 53 e3 f7 ff ff 1a'),
+)
+
+# MediaConnectorHandler_Cleanup producer-discrimination site (#175).
+# Precedes REARM_PRE by 20 bytes:
+#   -20..-12: cmp r3, #3 ; moveq lr, #0
+#   -12..  0: stock  ldrne r3, [pc, #imm] ; ldrne r3, [r5, r3] ; ldrbne lr, [r3]
+#             patch  movne lr, #0x40 ; orrne lr, lr, r9, lsl #7 ; nop
+SI_REARM_FLAG_GUARD = h('03 00 53 e3 00 e0 a0 03')
+SI_REARM_FLAG_OLD_TAIL = h('03 30 95 17 00 e0 d3 15')
+SI_REARM_FLAG_NEW = h('40 e0 a0 13 89 e3 8e 11 00 f0 20 e3')
+
+# CMediaConnectionService::onJob_switchPort direction=1 failure fallback (#175).
+# Anchor is `CMP R10,#1 ; BEQ dir1 ; MOV R1,R6 ; MOV R2,R7 ; MOV R3,R8 ; MOV R0,R5 ; STR R11,[SP]`.
+# Identical relative layout across US P5087, ER P5092, CN K1004, CN P1404, and JP P1017.
+SI_SWITCHPORT_ANCHOR = h(
+    '01 00 5a e3 23 00 00 0a 06 10 a0 e1 07 20 a0 e1'
+    '08 30 a0 e1 05 00 a0 e1 00 b0 8d e5'
+)
+SI_SWITCHPORT_GUARDS = (
+    (-0x74, h('f0 4f 2d e9 02 8b 2d ed')),                          # push {r4-r11,lr} ; vpush {d8}
+    (-0x60, h('bc d0 4d e2')),                                      # sub sp, sp, #188 (frame 0xe8)
+    (-0x38, h('fc b0 9d e5')),                                      # ldr r11, [sp, #252] (resetTime)
+    (-0x2c, h('e8 70 dd e5 ec 80 dd e5 f0 a0 dd e5 f8 90 dd e5')),  # ldrb r7/r8/r10/r9 (port/dev/dir/flags)
+    (0x020, h('07 10 a0 e1 08 30 a0 e1 38 00 85 e2 00 20 a0 e3')),  # switchPort(port, 0, dev)
+    (0x034, h('01 00 50 e3 03 00 00 0a 9c 30 9d e5 f8 33 d3 e1 04 00 53 e3 32 00 00 da')),
+    (0x050, h('05 00 a0 e1 06 10 a0 e1')),                          # mov r0, r5 ; mov r1, r6 (cleanup)
+    (0x05c, h('05 00 a0 e1 06 10 a0 e1')),                          # mov r0, r5 ; mov r1, r6 (stop)
+    (0x06c, h('06 00 a0 e1')),                                      # mov r0, r6 (post stop_otg_stack)
+    (0x078, h('18 2b 53 ec 00 70 8d e5')),                          # vmov r2, r3, d8 ; str r7, [sp]
+    (0x084, h('06 00 a0 e1')),                                      # mov r0, r6 (logger dtor)
+    (0x08c, h('bc d0 8d e2 02 8b bd ec f0 8f bd e8')),              # add sp, #188 ; vpop ; pop
+    (0x098, h('38 30 85 e2 1c 30 8d e5')),                          # add r3, r5, #56 ; str r3, [sp, #28]
+    (0x0c8, h('00 10 a0 e3 0b 00 a0 e1')),                          # mov r1, #0 ; mov r0, r11
+    (0x0d8, h('00 10 a0 e1 1c 00 9d e5')),                          # mov r1, r0 ; ldr r0, [sp, #28]
+    (0x0f8, h('01 00 53 e3 2e 00 00 0a 9c 20 9d e5 f8 23 d2 e1 04 00 52 e3 09 00 00 da')),
+    (0x138, h('03 00 a0 e1')),                                      # mov r0, r3 (activateCarPlay err)
+    (0x150, h('00 30 a0 e1 06 00 a0 e1')),                          # mov r3, r0 ; mov r0, r6
+    (0x1fc, h('02 00 53 e3 0d 00 00 0a 9c 20 9d e5 f8 23 d2 e1 04 00 52 e3 be ff ff ca 03 00 a0 e1')),
+    (0x22c, h('00 30 a0 e1 06 00 a0 e1')),
+    (0x23c, h('1c 00 9d e5 07 10 a0 e1 0a 20 a0 e1 08 30 a0 e1')),  # switchPort(port=r7, dir=r10, dev=r8)
+    (0x250, h('01 00 50 e3 0c 00 00 0a 9c 30 9d e5 f8 33 d3 e1 04 00 53 e3 a9 ff ff ca')),
+    (0x270, h('04 10 a0 e3')),                                      # mov r1, #4 (switchPort err log)
+    (0x27c, h('00 30 a0 e1 06 00 a0 e1')),
+    (0x290, h('05 00 a0 e1 06 10 a0 e1')),                          # mov r0, r5 ; mov r1, r6 (start_stack)
+    (0x29c, h('00 70 a0 e1 71 ff ff ea')),                          # mov r7, r0 ; b +0x06c (success tail)
+)
+SI_SWITCHPORT_BLS = (
+    -0x1c, 0x01c, 0x030, 0x058, 0x064, 0x070, 0x080, 0x088,
+    0x0c4, 0x0d0, 0x0e0, 0x158, 0x1e4, 0x234, 0x24c, 0x284, 0x298,
+)
+# Site at +0x0a0 (36B) has a PC-relative LDR imm12 in its first stock word:
+#   stock: ldr r3,[pc,#imm] ; add r11,sp,#72 ; ldr r1,[sp,#244] ; mov r0,r11 ;
+#          ldr r3,[r4,r3] ; ldrb r3,[r3] ; tst r9,r3 ; moveq r9,#0 ; movne r9,#1
+#   patch: add r11,sp,#72 ; ldr r1,[sp,#244] ; mov r0,r11 ; b +0x0c4 ;
+#          tst r9,#0x80 ; ldrne r11,[sp,#252] ; bne +0x008 ; mov r7,#0 ; b +0x06c
+SI_SWITCHPORT_SETUP_REL = 0x0a0
+SI_SWITCHPORT_SETUP_OLD_TAIL = h(
+    '48 b0 8d e2 f4 10 9d e5 0b 00 a0 e1 03 30 94 e7'
+    '00 30 d3 e5 03 00 19 e1 00 90 a0 03 01 90 a0 13'
+)
+SI_SWITCHPORT_SETUP_NEW = h(
+    '48 b0 8d e2 f4 10 9d e5 0b 00 a0 e1 04 00 00 ea'
+    '80 00 19 e3 fc b0 9d 15 d2 ff ff 1a 00 70 a0 e3 e9 ff ff ea'
+)
+SI_SWITCHPORT_SITES = (
+    (0x068, h('00 70 a0 e1'), h('0a 70 c0 e1')),                    # mov r7, r0 -> bic r7, r0, r10
+    (0x0d4, h('09 20 a0 e1'), h('59 23 e0 e7')),                    # mov r2, r9 -> ubfx r2, r9, #6, #1
+    (0x110, h('00 70 a0 e3 d4 ff ff ea'), h('e6 ff ff ea 00 f0 20 e3')),  # b +0x0b0 ; nop
+    (0x13c, h('00 70 a0 e3'), h('00 f0 20 e3')),                    # mov r7, #0 -> nop
+    (0x15c, h('c2 ff ff ea'), h('d3 ff ff ea')),                    # b +0x06c -> b +0x0b0
+    (0x218, h('00 70 a0 e3'), h('00 f0 20 e3')),                    # mov r7, #0 -> nop
+    (0x238, h('8b ff ff ea'), h('9c ff ff ea')),                    # b +0x06c -> b +0x0b0
+    (0x274, h('00 70 a0 e3'), h('00 f0 20 e3')),                    # mov r7, #0 -> nop
+    (0x288, h('77 ff ff ea 09 20 a0 e1'), h('88 ff ff ea 59 23 e0 e7')),  # b +0x0b0 ; ubfx r2, r9, #6, #1
+)
+SI_STOP_GUARDS = (
+    (0x00, h('f0 45 2d e9 0c d0 4d e2 00 50 a0 e1 01 70 a0 e1')),
+    (0x1c, h('00 60 50 e2 0f 00 00 0a')),
+    (0x6c, h('06 00 a0 e1 0c d0 8d e2 f0 85 bd e8')),
+    (0x88, h('00 60 a0 e3')),
+)
+SI_OPENER_GUARDS = (
+    (0x04, h('f0 47 2d e9 01 00 73 e3')),
+    (0x24, h('01 00 a0 e3 a8 d0 8d e2 f0 87 bd e8')),
 )
 
 # The two ARM call sites take the same arguments on all inspected libraries.
@@ -332,6 +424,116 @@ def patch_displaymanager(data):
     return sorted(edits), 0
 
 
+def _decode_arm_bl(off, word):
+    imm = word & 0xffffff
+    if imm & 0x800000:
+        imm -= 0x1000000
+    return off + 8 + (imm << 2)
+
+
+def _check_si_stop_callee(data, stop_off):
+    if stop_off < 0 or (stop_off & 3) != 0 or stop_off + 0x8c > len(data):
+        return False
+    for rel, exp in SI_STOP_GUARDS:
+        if data[stop_off + rel:stop_off + rel + len(exp)] != exp:
+            return False
+    op_bl = struct.unpack_from('<I', data, stop_off + 0x10)[0]
+    if (op_bl >> 24) != 0xeb:
+        return False
+    op_off = _decode_arm_bl(stop_off + 0x10, op_bl)
+    if op_off < 0 or (op_off & 3) != 0 or op_off + 0x30 > len(data):
+        return False
+    for rel, exp in SI_OPENER_GUARDS:
+        if data[op_off + rel:op_off + rel + len(exp)] != exp:
+            return False
+    return True
+
+
+def patch_smartphone_integrator(data):
+    """Patch smartphone_integrator: USB re-arm + Cleanup-only onJob_switchPort fallback."""
+    pre, old, new, post = PATCHES['smartphone_integrator'][0]
+    ra_old = find_once(data, pre + old + post)
+    ra_new = find_once(data, pre + new + post)
+    if (ra_old >= 0) == (ra_new >= 0):
+        return None, 1
+    ra = ra_old if ra_old >= 0 else ra_new
+    rearm_done = (ra_new >= 0)
+    if ra < 20 or (ra & 3) != 0:
+        return None, 1
+    if data[ra - 20:ra - 12] != SI_REARM_FLAG_GUARD:
+        return None, 1
+
+    flag_slice = data[ra - 12:ra]
+    flag_lit = None
+    if flag_slice == SI_REARM_FLAG_NEW:
+        flag_done = True
+    else:
+        w0 = struct.unpack_from('<I', data, ra - 12)[0]
+        if (w0 & 0xfffff000) != 0x159f3000 or flag_slice[4:] != SI_REARM_FLAG_OLD_TAIL:
+            return None, 1
+        lit_off = (ra - 12) + 8 + (w0 & 0xfff)
+        if lit_off + 4 > len(data):
+            return None, 1
+        flag_lit = struct.unpack_from('<I', data, lit_off)[0]
+        flag_done = False
+
+    at = find_once(data, SI_SWITCHPORT_ANCHOR)
+    if at < 0x74 or (at & 3) != 0 or at + 0x2a4 > len(data):
+        return None, 1
+    for rel, exp in SI_SWITCHPORT_GUARDS:
+        if data[at + rel:at + rel + len(exp)] != exp:
+            return None, 1
+    for rel in SI_SWITCHPORT_BLS:
+        if data[at + rel + 3] != 0xeb:
+            return None, 1
+    sw0 = _decode_arm_bl(at + 0x030, struct.unpack_from('<I', data, at + 0x030)[0])
+    sw1 = _decode_arm_bl(at + 0x24c, struct.unpack_from('<I', data, at + 0x24c)[0])
+    if sw0 != sw1:
+        return None, 1
+    stop_off = _decode_arm_bl(at + 0x064, struct.unpack_from('<I', data, at + 0x064)[0])
+    if not _check_si_stop_callee(data, stop_off):
+        return None, 1
+
+    sp_old, sp_new = [], 0
+    setup_at = at + SI_SWITCHPORT_SETUP_REL
+    setup_slice = data[setup_at:setup_at + len(SI_SWITCHPORT_SETUP_NEW)]
+    if setup_slice == SI_SWITCHPORT_SETUP_NEW:
+        sp_new += 1
+    else:
+        w0 = struct.unpack_from('<I', data, setup_at)[0]
+        if (w0 & 0xfffff000) != 0xe59f3000 or setup_slice[4:] != SI_SWITCHPORT_SETUP_OLD_TAIL:
+            return None, 1
+        lit_off = setup_at + 8 + (w0 & 0xfff)
+        if lit_off + 4 > len(data):
+            return None, 1
+        sp_lit = struct.unpack_from('<I', data, lit_off)[0]
+        if flag_lit is not None and sp_lit != flag_lit:
+            return None, 1
+        sp_old.append((setup_at, SI_SWITCHPORT_SETUP_NEW))
+
+    for rel, s_old, s_new in SI_SWITCHPORT_SITES:
+        cur = data[at + rel:at + rel + len(s_old)]
+        if cur == s_old:
+            sp_old.append((at + rel, s_new))
+        elif cur == s_new:
+            sp_new += 1
+        else:
+            return None, 1
+
+    total_sp = len(SI_SWITCHPORT_SITES) + 1
+    if sp_new == total_sp and flag_done and rearm_done:
+        return None, 3
+    if sp_new != 0 or flag_done:
+        return None, 1  # half patched: refuse
+
+    # Only pure stock (rearm_done=False) or legacy 4-byte re-arm (rearm_done=True) reaches here.
+    edits = [(ra - 12, SI_REARM_FLAG_NEW)]
+    if not rearm_done:
+        edits.append((ra + len(pre), new))
+    edits.extend(sp_old)
+    return sorted(edits), 0
+
+
 def find_once(data, needle):
     """Offset of the only occurrence of needle, or -1 for none or several."""
     first = data.find(needle)
@@ -414,6 +616,8 @@ def main(argv):
         edits, rc = patch_decoder(data)
     elif argv[1] == 'displaymanager':
         edits, rc = patch_displaymanager(data)
+    elif argv[1] == 'smartphone_integrator':
+        edits, rc = patch_smartphone_integrator(data)
     else:
         edits, rc = patch(data, PATCHES[argv[1]], argv[1])
     if rc == 3:

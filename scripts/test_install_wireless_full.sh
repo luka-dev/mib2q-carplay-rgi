@@ -938,6 +938,89 @@ grep -q "USB coding (5F byte 19 = 0xe4): iPod" "$T/log" ||
 ! grep -q "WARN: 5F coding byte 19" "$T/log" ||
     fail usb-coding "unexpected USB coding warning when byte 19 is iPod"
 
+# ---- 14b. Legacy 4-byte SI migration without .carplay-stock (#175) ----
+BUNDLE_DIR="$ROOT/deploy/experimental/usb_replug_recovery/bundle_mu1316_p5087"
+if [ -f "$BUNDLE_DIR/payload/smartphone_integrator" ] && [ -f "$BUNDLE_DIR/stock/smartphone_integrator" ]; then
+    # Case A: legacy 4-byte SI + .usb-replug-stock, NO .carplay-stock -> install -> reinstall -> both uninstalls
+    for uninst_kind in main card; do
+        make_unit us
+        cp "$BUNDLE_DIR/payload/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+        cp "$BUNDLE_DIR/stock/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator.usb-replug-stock"
+        rm -f "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock"
+        run_install "cat $T/us" || fail si-legacy-bundle "install ($uninst_kind) failed"
+        cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$BUNDLE_DIR/stock/smartphone_integrator" ||
+            fail si-legacy-bundle ".carplay-stock is not pure stock ($uninst_kind)"
+        run_install "cat $T/us" || fail si-legacy-bundle "reinstall ($uninst_kind) failed"
+        if [ "$uninst_kind" = main ]; then
+            E2P_READ="cat $T/us" CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON="$MP" "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 ||
+                fail si-legacy-bundle "main uninstall failed"
+        else
+            run_uninstall "cat $T/us" || fail si-legacy-bundle "card uninstall failed"
+        fi
+        cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$BUNDLE_DIR/stock/smartphone_integrator" ||
+            fail si-legacy-bundle "restored SI is not exact pure stock ($uninst_kind)"
+    done
+
+    # Case B: legacy 4-byte SI with NO .carplay-stock AND NO .usb-replug-stock -> lossless stock recovery
+    make_unit us
+    cp "$BUNDLE_DIR/payload/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+    rm -f "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$U/mnt/app/eso/bin/apps/smartphone_integrator.usb-replug-stock"
+    run_install "cat $T/us" || fail si-legacy-nobak "install without any backup failed"
+    cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$BUNDLE_DIR/stock/smartphone_integrator" ||
+        fail si-legacy-nobak "reconstructed .carplay-stock is not exact pure stock"
+    run_install "cat $T/us" || fail si-legacy-nobak "reinstall failed"
+    run_uninstall "cat $T/us" || fail si-legacy-nobak "card uninstall failed"
+    cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$BUNDLE_DIR/stock/smartphone_integrator" ||
+        fail si-legacy-nobak "restored SI is not exact pure stock"
+
+    # Case C: already Round-2 full SI without any backup -> preflight must refuse cleanly
+    make_unit us
+    cp "$ROOT/deploy/smartphone_integrator/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+    rm -f "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$U/mnt/app/eso/bin/apps/smartphone_integrator.usb-replug-stock"
+    if run_install "cat $T/us"; then
+        fail si-full-nobak "install wrongly accepted unbacked-up full SI"
+    fi
+    grep -q "already modified without a verifiable stock backup" "$T/log" ||
+        fail si-full-nobak "missing preflight refusal message"
+    [ ! -e "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" ] ||
+        fail si-full-nobak "refused install created .carplay-stock"
+
+    # Case D: HEAD-era legacy 4-byte .carplay-stock + wireless launcher -> auto-repaired on install & both uninstalls
+    for action_kind in install main card; do
+        make_unit us
+        run_install "cat $T/us" || fail si-legacy-bak "seed install ($action_kind) failed"
+        cp "$BUNDLE_DIR/payload/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock"
+        if [ "$action_kind" = install ]; then
+            run_install "cat $T/us" || fail si-legacy-bak "install repair failed"
+            cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.carplay-stock" "$BUNDLE_DIR/stock/smartphone_integrator" ||
+                fail si-legacy-bak "repaired .carplay-stock is not pure stock"
+        elif [ "$action_kind" = main ]; then
+            E2P_READ="cat $T/us" CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON="$MP" "$SH" "$T/mod/custom.sh" uninstall > "$T/log" 2>&1 ||
+                fail si-legacy-bak "main uninstall repair failed"
+            cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$BUNDLE_DIR/stock/smartphone_integrator" ||
+                fail si-legacy-bak "main uninstall did not restore exact pure stock"
+        else
+            run_uninstall "cat $T/us" || fail si-legacy-bak "card uninstall repair failed"
+            cmp -s "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$BUNDLE_DIR/stock/smartphone_integrator" ||
+                fail si-legacy-bak "card uninstall did not restore exact pure stock"
+        fi
+    done
+
+    # Case E: Symlinked live SI or .usb-replug-stock refused at preflight
+    make_unit us
+    mv "$U/mnt/app/eso/bin/apps/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator.orig"
+    ln -s "$U/mnt/app/eso/bin/apps/smartphone_integrator.orig" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+    if run_install "cat $T/us"; then
+        fail si-symlink "install wrongly accepted symlinked live SI"
+    fi
+    make_unit us
+    cp "$ROOT/deploy/smartphone_integrator/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator"
+    ln -s "$BUNDLE_DIR/stock/smartphone_integrator" "$U/mnt/app/eso/bin/apps/smartphone_integrator.usb-replug-stock"
+    if run_install "cat $T/us"; then
+        fail si-symlink "install wrongly accepted symlinked .usb-replug-stock"
+    fi
+fi
+
 # Verify release ZIP archives have flat mod/ at root (no outer *_MoreIncredibleBash wrapper)
 STAMP=$(sed -n 's/^stamp=//p' "$MOD/carplay/build_info.txt")
 if [ -n "$STAMP" ] && [ -f "$ROOT/build/install_${STAMP}.zip" ]; then

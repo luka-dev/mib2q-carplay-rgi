@@ -65,6 +65,7 @@ STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
 STOCK_TMP=/tmp/
 . "$RES/stock_guard.sh" || exit 1
 read_train
+repair_legacy_si_stock || exit 1
 check_stock || exit 1
 echo "Remounting app and system read-write..."
 mount -uw /mnt/app    2>/dev/null || true

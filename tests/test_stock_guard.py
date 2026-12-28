@@ -96,12 +96,171 @@ class StockGuardTests(unittest.TestCase):
         self.assertFalse(self._check('smartphone_integrator', elf, old_si))
         self.assertFalse(self._check('smartphone_integrator', cur_si, cur_si))
         self.assertFalse(self._check('smartphone_integrator', old_si, old_si))
-        wired_stock = b'\x7fELFprefix\x00\x30\xa0\xe3suffix'
-        wired_live = b'\x7fELFprefix\x2e\x33\x09\xe0suffix'
+        wired_stock = (
+            b'\x7fELFprefix'
+            + self.sg.SI_REARM_PRE + self.sg.SI_REARM_OLD + self.sg.SI_REARM_POST
+            + b'suffix'
+        )
+        wired_live = (
+            b'\x7fELFprefix'
+            + self.sg.SI_REARM_PRE + self.sg.SI_REARM_NEW + self.sg.SI_REARM_POST
+            + b'suffix'
+        )
         self.assertTrue(self._check('smartphone_integrator', wired_stock, wired_live))
         self.assertFalse(self._check('smartphone_integrator', wired_stock, wired_live + b'X'))
+        # Real MU1316 stock + current wired SI (re-arm + Cleanup-only onJob_switchPort fallback)
+        real_si_stock = (
+            ROOT / 'deploy' / 'experimental' / 'usb_replug_recovery'
+            / 'bundle_mu1316_p5087' / 'stock' / 'smartphone_integrator'
+        ).read_bytes()
+        real_si_legacy = (
+            ROOT / 'deploy' / 'experimental' / 'usb_replug_recovery'
+            / 'bundle_mu1316_p5087' / 'payload' / 'smartphone_integrator'
+        ).read_bytes()
+        real_si_full = (
+            ROOT / 'deploy' / 'smartphone_integrator' / 'smartphone_integrator'
+        ).read_bytes()
+        self.assertTrue(self._check('smartphone_integrator', real_si_stock, real_si_legacy))
+        self.assertTrue(self._check('smartphone_integrator', real_si_stock, real_si_full))
+        # Poisoned backups (legacy or full saved as .carplay-stock) must be rejected even if live==stock or launcher
+        self.assertFalse(self._check('smartphone_integrator', real_si_legacy, real_si_legacy))
+        self.assertFalse(self._check('smartphone_integrator', real_si_legacy, real_si_full))
+        self.assertFalse(self._check('smartphone_integrator', real_si_legacy, cur_si))
+        self.assertFalse(self._check('smartphone_integrator', real_si_full, real_si_full))
+        self.assertFalse(self._check('smartphone_integrator', real_si_full, cur_si))
+        mut_si = bytearray(real_si_full)
+        mut_si[-1] ^= 0x01
+        self.assertFalse(self._check('smartphone_integrator', real_si_stock, bytes(mut_si)))
+        # Half-patched (fallback without re-arm) rejected
+        rearm_pos = real_si_stock.index(self.sg.SI_REARM_PRE + self.sg.SI_REARM_OLD + self.sg.SI_REARM_POST) + 16
+        half_si = bytearray(real_si_full)
+        half_si[rearm_pos:rearm_pos + 4] = self.sg.SI_REARM_OLD
+        self.assertFalse(self._check('smartphone_integrator', real_si_stock, bytes(half_si)))
+        # Lone/torn patched words inside multi-word sites must be rejected even when live==stock
+        sp_at = real_si_stock.index(self.sg.SI_SWITCHPORT_ANCHOR)
+        for torn_off, torn_word in (
+            (rearm_pos - 28, self.sg.SI_REARM_FLAG_NEW[:4]),
+            (sp_at + self.sg.SI_SWITCHPORT_SETUP_REL + 12, self.sg.SI_SWITCHPORT_SETUP_NEW[12:16]),
+            (sp_at + 0x110, self.sg.SI_SWITCHPORT_SITES[2][2][:4]),
+            (sp_at + 0x28c, self.sg.SI_SWITCHPORT_SITES[8][2][4:]),
+        ):
+            torn = bytearray(real_si_stock)
+            torn[torn_off:torn_off + 4] = torn_word
+            self.assertFalse(self._check('smartphone_integrator', bytes(torn), bytes(torn)))
+            self.assertFalse(self._check('smartphone_integrator', bytes(torn), cur_si))
         # Unknown path fails closed
         self.assertFalse(self._check('unknown_binary', elf, elf))
+
+    def test_si_site_tables_in_sync_across_all_three_scripts(self):
+        def load(rel_path, mod_name):
+            spec = importlib.util.spec_from_file_location(mod_name, ROOT / rel_path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+
+        bp = load('deploy/binpatch/binpatch.py', 'binpatch_sync')
+        wp = load('deploy/binpatch/si_wireless_patcher.py', 'si_wp_sync')
+        sg = self.sg
+        bp_pre, bp_old, bp_new, bp_post = bp.PATCHES['smartphone_integrator'][0]
+        self.assertEqual((bp_pre, bp_old, bp_new, bp_post), (wp.REARM_PRE, wp.REARM_OLD, wp.REARM_NEW, wp.REARM_POST))
+        self.assertEqual((bp_pre, bp_old, bp_new, bp_post), (sg.SI_REARM_PRE, sg.SI_REARM_OLD, sg.SI_REARM_NEW, sg.SI_REARM_POST))
+        self.assertEqual(bp.SI_REARM_FLAG_GUARD, wp.REARM_FLAG_GUARD)
+        self.assertEqual(bp.SI_REARM_FLAG_GUARD, sg.SI_REARM_FLAG_GUARD)
+        self.assertEqual(bp.SI_REARM_FLAG_OLD_TAIL, wp.REARM_FLAG_OLD_TAIL)
+        self.assertEqual(bp.SI_REARM_FLAG_OLD_TAIL, sg.SI_REARM_FLAG_OLD_TAIL)
+        self.assertEqual(bp.SI_REARM_FLAG_NEW, wp.REARM_FLAG_NEW)
+        self.assertEqual(bp.SI_REARM_FLAG_NEW, sg.SI_REARM_FLAG_NEW)
+        self.assertEqual(bp.SI_SWITCHPORT_ANCHOR, wp.SWITCHPORT_ANCHOR)
+        self.assertEqual(bp.SI_SWITCHPORT_ANCHOR, sg.SI_SWITCHPORT_ANCHOR)
+        self.assertEqual(bp.SI_SWITCHPORT_GUARDS, wp.SWITCHPORT_GUARDS)
+        self.assertEqual(bp.SI_SWITCHPORT_BLS, wp.SWITCHPORT_BLS)
+        self.assertEqual(bp.SI_STOP_GUARDS, wp.SI_STOP_GUARDS)
+        self.assertEqual(bp.SI_OPENER_GUARDS, wp.SI_OPENER_GUARDS)
+        self.assertEqual(bp.SI_SWITCHPORT_SETUP_REL, wp.SWITCHPORT_SETUP_REL)
+        self.assertEqual(bp.SI_SWITCHPORT_SETUP_REL, sg.SI_SWITCHPORT_SETUP_REL)
+        self.assertEqual(bp.SI_SWITCHPORT_SETUP_OLD_TAIL, wp.SWITCHPORT_SETUP_OLD_TAIL)
+        self.assertEqual(bp.SI_SWITCHPORT_SETUP_OLD_TAIL, sg.SI_SWITCHPORT_SETUP_OLD_TAIL)
+        self.assertEqual(bp.SI_SWITCHPORT_SETUP_NEW, wp.SWITCHPORT_SETUP_NEW)
+        self.assertEqual(bp.SI_SWITCHPORT_SETUP_NEW, sg.SI_SWITCHPORT_SETUP_NEW)
+        self.assertEqual(bp.SI_SWITCHPORT_SITES, wp.SWITCHPORT_SITES)
+        self.assertEqual(bp.SI_SWITCHPORT_SITES, sg.SI_SWITCHPORT_SITES)
+
+    def test_si_preflight_and_make_stock_recovery(self):
+        real_si_stock = (
+            ROOT / 'deploy' / 'experimental' / 'usb_replug_recovery'
+            / 'bundle_mu1316_p5087' / 'stock' / 'smartphone_integrator'
+        ).read_bytes()
+        real_si_legacy = (
+            ROOT / 'deploy' / 'experimental' / 'usb_replug_recovery'
+            / 'bundle_mu1316_p5087' / 'payload' / 'smartphone_integrator'
+        ).read_bytes()
+        real_si_full = (
+            ROOT / 'deploy' / 'smartphone_integrator' / 'smartphone_integrator'
+        ).read_bytes()
+        cur_si = b'\x7fELFsi-startup:/si-wireless/smartphone_integrator'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'smartphone_integrator'
+            out = Path(tmp) / 'out_stock'
+            # 1. Pure stock -> copy
+            p.write_bytes(real_si_stock)
+            self.assertTrue(self.sg.preflight_si(str(p)))
+            self.assertTrue(self.sg.make_si_stock(str(p), str(out)))
+            self.assertEqual(out.read_bytes(), real_si_stock)
+            out.unlink()
+            # 2. Legacy 4-byte SI with .usb-replug-stock -> adopt verified bundle backup
+            p.write_bytes(real_si_legacy)
+            Path(str(p) + '.usb-replug-stock').write_bytes(real_si_stock)
+            self.assertTrue(self.sg.preflight_si(str(p)))
+            self.assertTrue(self.sg.make_si_stock(str(p), str(out)))
+            self.assertEqual(out.read_bytes(), real_si_stock)
+            out.unlink()
+            Path(str(p) + '.usb-replug-stock').unlink()
+            # 3. Legacy 4-byte SI without .usb-replug-stock -> lossless reconstruction
+            self.assertTrue(self.sg.preflight_si(str(p)))
+            self.assertTrue(self.sg.make_si_stock(str(p), str(out)))
+            self.assertEqual(out.read_bytes(), real_si_stock)
+            out.unlink()
+            # 4. Full SI with matching .usb-replug-stock -> adopt
+            p.write_bytes(real_si_full)
+            Path(str(p) + '.usb-replug-stock').write_bytes(real_si_stock)
+            self.assertTrue(self.sg.preflight_si(str(p)))
+            self.assertTrue(self.sg.make_si_stock(str(p), str(out)))
+            self.assertEqual(out.read_bytes(), real_si_stock)
+            out.unlink()
+            Path(str(p) + '.usb-replug-stock').unlink()
+            # 5. Full SI without any backup -> fail closed
+            self.assertFalse(self.sg.preflight_si(str(p)))
+            self.assertFalse(self.sg.make_si_stock(str(p), str(out)))
+            self.assertFalse(out.exists())
+            # 6. Wireless launcher without .carplay-stock (even if .usb-replug-stock exists) -> fail closed
+            p.write_bytes(cur_si)
+            Path(str(p) + '.usb-replug-stock').write_bytes(real_si_stock)
+            self.assertFalse(self.sg.preflight_si(str(p)))
+            self.assertFalse(self.sg.make_si_stock(str(p), str(out)))
+            self.assertFalse(out.exists())
+            Path(str(p) + '.usb-replug-stock').unlink()
+            # 7. Legacy 4-byte .carplay-stock (created by older HEAD wireless installer) -> detect & repair
+            bak = Path(str(p) + '.carplay-stock')
+            bak.write_bytes(real_si_legacy)
+            p.write_bytes(cur_si)
+            self.assertTrue(self.sg.is_legacy_si_stock(str(p)))
+            self.assertTrue(self.sg.repair_legacy_si_stock(str(p), str(out)))
+            self.assertEqual(out.read_bytes(), real_si_stock)
+            out.unlink()
+            # Legacy backup with SWDL-replaced live binary (different train) must NOT repair
+            other_live = bytearray(real_si_stock)
+            other_live[-1] ^= 0xFF
+            p.write_bytes(bytes(other_live))
+            self.assertFalse(self.sg.is_legacy_si_stock(str(p)))
+            self.assertFalse(self.sg.repair_legacy_si_stock(str(p), str(out)))
+            self.assertFalse(out.exists())
+            # Full SI saved as .carplay-stock must NOT be treated as legacy-repairable
+            bak.write_bytes(real_si_full)
+            p.write_bytes(cur_si)
+            self.assertFalse(self.sg.is_legacy_si_stock(str(p)))
+            self.assertFalse(self.sg.repair_legacy_si_stock(str(p), str(out)))
+            self.assertFalse(out.exists())
 
     def test_symlinks_and_missing_files_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

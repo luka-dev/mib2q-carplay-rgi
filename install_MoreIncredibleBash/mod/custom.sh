@@ -471,6 +471,43 @@ apply_binpatch_opt() {
     case $? in 0|2|3) return 0 ;; *) return 1 ;; esac
 }
 
+# Read-only preflight when SI_BIN has no .carplay-stock yet: refuse already-modified
+# binaries unless a verifiable stock source (.usb-replug-stock or unique legacy 4-byte
+# re-arm site) can produce a clean .carplay-stock backup.
+check_si_live_preflight() {
+    if [ -L "$SI_BIN" ] || [ -L "$SI_BIN.usb-replug-stock" ]; then
+        echo "FAILED: refusing symlink for $SI_BIN or $SI_BIN.usb-replug-stock. Files preserved."
+        return 1
+    fi
+    if [ -e "$SI_BIN.carplay-stock" ] || [ -L "$SI_BIN.carplay-stock" ]; then
+        return 0
+    fi
+    [ -f "$SI_BIN" ] || return 0
+    find_mp || return 0
+    "$mp" -X heapsize=32M "$RES/stock_guard.py" --preflight-si "$SI_BIN" || {
+        echo "FAILED: $SI_BIN is already modified without a verifiable stock backup. Files preserved."
+        return 1
+    }
+    return 0
+}
+
+backup_si_stock() {
+    [ -e "$SI_BIN.carplay-stock" ] && return 0
+    if [ -L "$SI_BIN" ] || [ -L "$SI_BIN.usb-replug-stock" ]; then
+        echo "FAILED backup $SI_BIN.carplay-stock (refusing symlink)"
+        return 1
+    fi
+    find_mp || { echo "FAILED: cannot create stock backup for $SI_BIN (no micropython)"; return 1; }
+    _btmp=$SI_BIN.carplay-stock.tmp.$$
+    rm -f "$_btmp"
+    "$mp" -X heapsize=32M "$RES/stock_guard.py" --make-si-stock "$SI_BIN" "$_btmp" &&
+        chmod 755 "$_btmp" && mv -f "$_btmp" "$SI_BIN.carplay-stock" || {
+        rm -f "$_btmp"
+        echo "FAILED backup $SI_BIN.carplay-stock"
+        return 1
+    }
+}
+
 patch_si() {
     [ -f "$SI_BIN" ] || { echo "  WARN no $SI_BIN"; return 0; }
     if find_mp && [ -d "$RES/wireless" ] && [ -f "$RES/wireless_install.py" ]; then
@@ -479,7 +516,24 @@ patch_si() {
             return 0
         fi
     fi
-    apply_binpatch_opt smartphone_integrator "$SI_BIN" 755 "USB reconnect fix"
+    find_mp || { echo "  WARN no M.I.B. micropython - $SI_BIN stays stock"; return 0; }
+    rm -f "$SI_BIN.carplay-new"
+    "$mp" -X heapsize=8M "$RES/binpatch.py" smartphone_integrator "$SI_BIN" "$SI_BIN.carplay-new" >/dev/null; rc=$?
+    case $rc in
+        0) backup_si_stock || { rm -f "$SI_BIN.carplay-new"; return 1; }
+           chmod 755 "$SI_BIN.carplay-new" && mv -f "$SI_BIN.carplay-new" "$SI_BIN" || {
+               rm -f "$SI_BIN.carplay-new"; echo "FAILED activate $SI_BIN"; return 1
+           }
+           echo "  $SI_BIN (USB reconnect fix patched in)"
+           return 0 ;;
+        3) rm -f "$SI_BIN.carplay-new"
+           [ -e "$SI_BIN.carplay-stock" ] || backup_si_stock || return 1
+           echo "  $SI_BIN already has USB reconnect fix"
+           return 0 ;;
+        *) rm -f "$SI_BIN.carplay-new"
+           echo "  WARN $SI_BIN stays stock (USB reconnect fix unsupported on this firmware)"
+           return 0 ;;
+    esac
 }
 
 patch_airplay_decoder() { apply_binpatch_opt airplay_decoder "$AIRPLAY_LIB" 755 "depth-2 decoder queues"; }
@@ -1083,7 +1137,7 @@ patch_wireless() {
     bt_had_backup=0; [ -e "$BT_BIN.carplay-stock" ] && bt_had_backup=1
     si_had_backup=0; [ -e "$SI_BIN.carplay-stock" ] && si_had_backup=1
     backup_once "$BT_BIN" "$BT_BIN.carplay-stock" || { rm -f "$BT_BIN.carplay-new"; return 1; }
-    backup_once "$SI_BIN" "$SI_BIN.carplay-stock" || {
+    backup_si_stock || {
         [ "$bt_had_backup" = 0 ] && rm -f "$BT_BIN.carplay-stock"
         rm -f "$BT_BIN.carplay-new"
         return 1
@@ -1335,7 +1389,9 @@ install)
         echo "FAILED: this patch is for Audi MHI2Q units only - nothing was changed"
         rm -f "$LIST"; exit 1
     fi
+    repair_legacy_si_stock || { rm -f "$LIST"; exit 1; }
     check_stock || { rm -f "$LIST"; exit 1; }
+    check_si_live_preflight || { rm -f "$LIST"; exit 1; }
     if ! train_verified; then
         if [ ! -f "$OLD_FW_MARK" ]; then
             : > "$OLD_FW_MARK"
@@ -1533,6 +1589,7 @@ reset-pairings)
 
 uninstall)
     read_train
+    repair_legacy_si_stock || { rm -f "$LIST"; exit 1; }
     check_stock || { rm -f "$LIST"; exit 1; }
     RESTORE_FAIL=0
     # Restore stock SI first before uninstall_wireless removes $SI_WIRELESS_DIR.

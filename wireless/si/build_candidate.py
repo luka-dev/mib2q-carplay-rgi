@@ -33,7 +33,7 @@ REPO = Path(__file__).resolve().parents[2]
 DEFAULT_INPUT = REPO / "deploy/smartphone_integrator/smartphone_integrator"
 DEFAULT_OUTDIR = REPO / "build/si-wireless-stage1"
 
-INPUT_SHA256 = "606236a81c7c4dafda6fdd08fe6eb27c43252796784da25d9760a7d552ee2af3"
+INPUT_SHA256 = "48c03c456f2685df788278963dcba71ea32c61fa7e20124d57e2c09704b155fc"
 INPUT_SIZE = 802798
 IMAGE_BASE = 0x100000
 REARM_FILE_OFF = 0x7FDB4

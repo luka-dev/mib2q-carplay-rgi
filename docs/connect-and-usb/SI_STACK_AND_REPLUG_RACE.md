@@ -112,7 +112,7 @@ stateDiagram-v2
 | `0x193544` | `MediaConnectionService_OnJobRestartDeviceStack` | stop command, 5 s delay, CarPlay device-start command |
 | `0x17FC48` | `MediaConnectorHandler_Cleanup` | final CarPlay cleanup on type 2 enqueues `SwitchPort(direction=0)` |
 | `0x12B588` | `MediaConnectionJobProxy_EnqueueSwitchPort` | stores upstream port/device, direction, serial, flags, reset time |
-| `0x19461C` | `MediaConnectionService_OnJobSwitchPort` | direction 0 cleans and stops (reaches stop writer at `0x1946F8`); direction 1 activates, switches and starts (start writer at `0x19492C`) |
+| `0x19461C` | `MediaConnectionService_OnJobSwitchPort` | direction 0 resets, switches back to Main HUB, cleans and stops (`0x1946F8`); direction 1 activates, switches and starts (`0x19492C`). Our patch checks bit 7 (`0x80`, set only by `MediaConnectorHandler_Cleanup` error re-arm) on early `direction=1` failure (`activateCarPlay` / `getActivateCarPlayStatus` / `switchPort(1)`): Cleanup re-arm failures attempt the `direction=0` teardown sequence while masking the reported status byte with `BIC R7, R0, R10` (`0`), whereas normal `Prepare` failures (CarPlay and CarLife-iOS) retain stock behavior; `resetPort`/`switchPort(0)`/`stop` can still fail independently, and post-switch `start_stack::device,2` failures remain unchanged (#175) |
 | `0x193264` | stop-command writer | `start_stack::none` |
 | `0x1933FC` | start-command writer | `start_stack::device,2` |
 | `0x19409C` | `MediaConnectionService_OnJobCleanup` | one-shot connector-init cleanup; only producer is classification at `0x16AB48` — **not** the session path |

@@ -1,8 +1,9 @@
 #!/bin/bash
-# deploy/binpatch/binpatch.py on the real stock smartphone_integrator of three trains:
-# exactly the 4-byte re-arm on P5087, P5092 and K1004 (P5087 equals the shipped patched SI),
-# "already patched" on a patched file and no output for a file without the site.  Runs under
-# MicroPython when installed (as on the unit) and CPython.  Skips without the unpacked trees.
+# deploy/binpatch/binpatch.py on the real stock firmware binaries of three trains:
+# SI re-arm + Cleanup-only onJob_switchPort fallback (75 differing bytes across 12 sites)
+# on P5087, P5092 and K1004 (P5087 equals the shipped patched SI), legacy 4-byte upgrade,
+# negative guard/mutation rejections, "already patched" idempotence, and untouched foreign files.
+# Runs under MicroPython when installed (as on the unit) and CPython.  Skips without unpacked trees.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 U=${CARPLAY_UNPACKED_ROOT:-$ROOT/../../Tools/mhi2q-qemu/out/unpacked}
@@ -68,7 +69,49 @@ PY
 for py in $pys; do
     for fw in MHI2Q_US_AUG22_P5087_MU1316 MHI2Q_ER_AUG22_P5092_MU1329 MHI2Q_CN_AUG22_K1004_MU1003_4M0906961EG; do
         "$py" "$P" smartphone_integrator "$U/$fw/$SI" "$T/out" > /dev/null
-        [ "$(cmp -l "$U/$fw/$SI" "$T/out" | wc -l | tr -d ' ')" = 4 ] || { echo "FAIL ($py $fw): not exactly 4 bytes"; exit 1; }
+        [ "$(cmp -l "$U/$fw/$SI" "$T/out" | wc -l | tr -d ' ')" = 75 ] || { echo "FAIL ($py $fw): SI not exactly 75 differing bytes"; exit 1; }
+        # Legacy upgrade path + negative guard mutations (direction=1 on dir0, frame size,
+        # shifted stop BL, flag-only / half-patched states must all refuse).
+        python3 - "$U/$fw/$SI" "$T/out" "$T" <<'PY'
+import sys, struct, binascii
+from pathlib import Path
+stock = Path(sys.argv[1]).read_bytes()
+full = Path(sys.argv[2]).read_bytes()
+out = Path(sys.argv[3])
+h = lambda s: binascii.unhexlify(s.replace(' ', ''))
+rearm_pre = h('30 15 d6 e5 53 ce 86 e2 31 25 d6 e5 d8 00 84 e2')
+rearm_old = h('00 30 a0 e3')
+rearm_new = h('2e 33 09 e0')
+ri = stock.index(rearm_pre + rearm_old) + len(rearm_pre)
+legacy = bytearray(stock); legacy[ri:ri+4] = rearm_new
+(out / 'si-legacy').write_bytes(legacy)
+no_rearm = bytearray(full); no_rearm[ri:ri+4] = rearm_old
+(out / 'si-no-rearm').write_bytes(no_rearm)
+flag_only = bytearray(legacy); flag_only[ri-28:ri-16] = h('40 e0 a0 13 89 e3 8e 11 00 f0 20 e3')
+(out / 'si-flag-only').write_bytes(flag_only)
+anchor = h('01 00 5a e3 23 00 00 0a 06 10 a0 e1 07 20 a0 e1 08 30 a0 e1 05 00 a0 e1 00 b0 8d e5')
+ai = stock.index(anchor)
+half_sp = bytearray(legacy); half_sp[ai + 0x068:ai + 0x06c] = h('0a 70 c0 e1')
+(out / 'si-half-sp').write_bytes(half_sp)
+bad_dir0 = bytearray(stock); bad_dir0[ai + 0x02c:ai + 0x030] = h('01 20 a0 e3')
+(out / 'si-bad-dir0').write_bytes(bad_dir0)
+bad_frame = bytearray(stock); bad_frame[ai - 0x60:ai - 0x5c] = h('bd d0 4d e2')
+(out / 'si-bad-frame').write_bytes(bad_frame)
+bad_stop = bytearray(stock)
+w = struct.unpack_from('<I', stock, ai + 0x064)[0]
+struct.pack_into('<I', bad_stop, ai + 0x064, (w & 0xff000000) | ((w - 1) & 0xffffff))
+(out / 'si-bad-stop').write_bytes(bad_stop)
+bad_sw = bytearray(stock)
+w = struct.unpack_from('<I', stock, ai + 0x030)[0]
+struct.pack_into('<I', bad_sw, ai + 0x030, (w & 0xff000000) | ((w + 1) & 0xffffff))
+(out / 'si-bad-sw').write_bytes(bad_sw)
+PY
+        "$py" "$P" smartphone_integrator "$T/si-legacy" "$T/si-upgraded" > /dev/null
+        cmp -s "$T/si-upgraded" "$T/out" || { echo "FAIL ($py $fw): legacy SI upgrade mismatch"; exit 1; }
+        for bad in "$T/si-no-rearm" "$T/si-flag-only" "$T/si-half-sp" "$T/si-bad-dir0" "$T/si-bad-frame" "$T/si-bad-stop" "$T/si-bad-sw"; do
+            rc=0; "$py" "$P" smartphone_integrator "$bad" "$T/si-refused" > /dev/null || rc=$?
+            [ "$rc" = 1 ] && [ ! -e "$T/si-refused" ] || { echo "FAIL ($py $fw): unsafe SI accepted: $bad"; exit 1; }
+        done
         "$py" "$P" mcd "$U/$fw/$MCD" "$T/mout" > /dev/null
         [ "$(cmp -l "$U/$fw/$MCD" "$T/mout" | wc -l | tr -d ' ')" = 5 ] || { echo "FAIL ($py $fw): mcd not exactly 5 bytes"; exit 1; }
         "$py" "$P" deva "$U/$fw/$DEVA" "$T/dout" > /dev/null
@@ -137,4 +180,4 @@ PY
     rc=0; "$py" "$P" smartphone_integrator "$ROOT/deploy/deva-ctrl-qc/deva-ctrl-qc.so.stock" "$T/no" > /dev/null || rc=$?
     [ "$rc" = 1 ] && [ ! -e "$T/no" ] || { echo "FAIL ($py): a file without the site was written"; exit 1; }
 done
-echo "binpatch: SI re-arm (4B) + mcd coalesce (5B) on P5087/P5092/K1004, P5087 == shipped, idempotent, foreign file untouched ($pys) PASS"
+echo "binpatch: SI re-arm+Cleanup-only switchPort fallback (75B) + mcd coalesce (5B) on P5087/P5092/K1004, P5087 == shipped, idempotent, legacy upgrade, guard mutations rejected, foreign file untouched ($pys) PASS"
