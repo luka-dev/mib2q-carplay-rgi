@@ -263,12 +263,14 @@ static int alt_send_async_for_gen_key_seq(uint32_t gen, void *cmd, void *complet
             }
         } else {
             if (key == ALT_COMMAND_STOP_UI) {
-                if (!++g_alt_stop_token) ++g_alt_stop_token;
-                item.ctx = (void *)(uintptr_t)g_alt_stop_token;
+                uint32_t token = g_alt_stop_token + 1u;
+                item.ctx = (void *)(uintptr_t)(token ? token : 1u);
             }
             rc = alt_command_offer(&g_alt_commands, item, &replaced, &has_replaced);
             rc = rc == -1 ? kUnsupportedErr : rc == -2 ? kNoResourcesErr : rc;
             if (!rc && key == ALT_COMMAND_STOP_UI) {
+                /* A rejected stale producer must not invalidate a newer stop's ACK. */
+                g_alt_stop_token = (uint32_t)(uintptr_t)item.ctx;
                 g_alt_stop_gen = gen;
                 g_alt_stop_acked = 0;
             }

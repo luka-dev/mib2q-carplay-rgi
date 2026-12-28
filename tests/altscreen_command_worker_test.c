@@ -235,6 +235,16 @@ static void publish_owner(fake_cf_t *session, uint32_t gen) {
     g_alt_session_gen = gen;
     pthread_mutex_unlock(&alt_lock);
 }
+/* The old producer passed its session check but has not reached admission.
+ * Let the replacement session queue its own stop before the old one arrives. */
+static void *reconnect_on_stop(void *p) {
+    assert(!strcmp(((fake_cf_t *)p)->type, "stopUI"));
+    cf_ret = retain_object;
+    publish_owner(g_alt_session, 4);
+    alt_command_revoke(3);
+    alt_kick_show_ui(4);
+    return retain_object(p);
+}
 static void block_worker(void) {
     fake_cf_t *cmd = make_object();
     snprintf(cmd->type, sizeof(cmd->type), "hold");
@@ -940,6 +950,28 @@ int main(void) {
             expect_show_ui_total(shown, NULL);
             assert(!g_alt_resume_gen);
         }
+        /* RGI and layout changes retire a queued resume too. A synchronous
+         * build failure has no ACK to arm recovery. Include a late first CFG. */
+        for (int edge = 0; edge < 3; ++edge) {
+            uint8_t cfg[] = {1, ALT_URL_MODE_MAP_WHEN_RGI,
+                             edge == 1 ? ALT_LAYOUT_RIGHT : ALT_LAYOUT_LEFT, 0, 0};
+            map_visible_on_cmd(0, 0, &off, 1, NULL);
+            expect_show_ui_total(shown, NULL);
+            assert(g_alt_stop_acked);
+            if (!edge) alt_rgi_active_set(0);
+            block_worker();
+            map_visible_on_cmd(0, 0, &on, 1, NULL);
+            fail_string = "url";
+            if (!edge) rgi_on_cmd(0, 0, &on, 1, NULL);
+            else cfg_on_cmd(0, 0, cfg, sizeof(cfg), NULL);
+            fail_string = NULL;
+            assert(g_alt_resume_failed);
+            map_visible_on_cmd(0, 0, &on, 1, NULL);
+            unblock_worker();
+            assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_ON));
+            expect_show_ui_total(shown, NULL);
+            assert(!g_alt_resume_gen);
+        }
         alt_rgi_active_set(0);
         unsetenv("ALTSCREEN_PAUSE_HIDDEN");
     }
@@ -978,16 +1010,30 @@ int main(void) {
         alt_command_revoke(2);
         map_visible_on_cmd(0, 0, &on, 1, NULL);
         map_visible_on_cmd(0, 0, &off, 1, NULL);
+        /* A visible report snapshots no owner, then the new first IDR
+         * stops its scene before the report can commit its tab state. */
+        uint32_t observed = alt_generation_for_session(NULL);
+        assert(!observed);
         publish_owner(two, 3);
         start = sent_count;
         alt_kick_show_ui(3);
         expect_show_ui_total(shown, NULL);
         assert(!strcmp(sent[start].type, "stopUI") && g_alt_stop_gen == 3);
+        block_worker();
+        cf_ret = reconnect_on_stop;
+        assert(alt_ship(3, "stopUI", alt_params_new(1)) == kUnsupportedErr);
+        assert(g_alt_stop_gen == 4 && !g_alt_stop_acked);
+        unblock_worker();
+        pthread_mutex_lock(&test_lock);
+        while (entered) pthread_cond_wait(&test_cond, &test_lock);
+        pthread_mutex_unlock(&test_lock);
+        expect_show_ui_total(shown, NULL);
+        assert(g_alt_stop_acked);
         alt_layout_set(ALT_LAYOUT_RIGHT);
         /* Last rapid area change selected classic. Its cards stay centered
          * regardless of the fullscreen preference. */
         assert(alt_zone_mode_get() == ALT_ZONE_CLASSICSCREEN);
-        map_visible_on_cmd(0, 0, &on, 1, NULL);
+        alt_map_visibility_set(0, observed);
         assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_OFF_CENTER));
         expect_show_ui_total(shown, NULL);
         unsetenv("ALTSCREEN_PAUSE_HIDDEN");

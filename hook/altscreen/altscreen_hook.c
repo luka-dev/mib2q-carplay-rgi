@@ -3738,29 +3738,35 @@ static void alt_kick_show_ui(uint32_t gen)
 
 /* Preserve the stream, decoder and guidance. Only the phone's cluster scene
  * is stopped. Unknown state and an unconfigured hook default to showing it. */
-static void map_visible_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload,
-                               uint32_t len, void *ctx)
+static void alt_map_visibility_set(int hidden, uint32_t observed_gen)
 {
-    int hidden, rc;
     uint32_t gen;
-    (void)type; (void)flags; (void)ctx;
-    if (!payload || len != 1 || payload[0] > 1 || !env_on("ALTSCREEN_PAUSE_HIDDEN")) return;
-    hidden = !payload[0];
-    gen = alt_generation_for_session(NULL);
+    int rc;
     pthread_mutex_lock(&g_alt_cmd_lock);
     if (hidden == g_alt_map_hidden &&
-        !(gen && (hidden ? g_alt_stop_gen != gen : g_alt_resume_failed))) {
+        !(observed_gen && (hidden ? g_alt_stop_gen != observed_gen : g_alt_resume_failed))) {
         pthread_mutex_unlock(&g_alt_cmd_lock);
         return;
     }
     g_alt_map_hidden = hidden;
-    g_alt_resume_gen = hidden ? 0 : gen;
+    g_alt_resume_gen = 0;
     g_alt_resume_retried = g_alt_resume_deferred = g_alt_resume_failed = 0;
     g_alt_stop_gen = 0;
     g_alt_stop_acked = 0;
     pthread_mutex_unlock(&g_alt_cmd_lock);
     (void)alt_ui_intent_bump();
+    /* A replacement session may already have seen its first IDR with the
+     * previous tab. Resolve the target after publishing the tab and retiring
+     * old commands, without nesting the session and command locks. */
+    gen = alt_generation_for_session(NULL);
     if (!gen) return;
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    if (hidden != g_alt_map_hidden) {
+        pthread_mutex_unlock(&g_alt_cmd_lock);
+        return;
+    }
+    if (!hidden) g_alt_resume_gen = gen;
+    pthread_mutex_unlock(&g_alt_cmd_lock);
     rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), hidden ? "map-hidden" : "map-visible");
     if (!hidden && rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
     LOG_WARN(LOG_MODULE, "alt: LVDS map hidden=%d gen=%u queue rc=%d%s",
@@ -3768,9 +3774,17 @@ static void map_visible_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payl
     (void)rc;
 }
 
+static void map_visible_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload,
+                               uint32_t len, void *ctx)
+{
+    (void)type; (void)flags; (void)ctx;
+    if (!payload || len != 1 || payload[0] > 1 || !env_on("ALTSCREEN_PAUSE_HIDDEN")) return;
+    alt_map_visibility_set(!payload[0], alt_generation_for_session(NULL));
+}
+
 /* Java's confirmed RGI presentation edge.  Cached like the zone mode so a
  * pre-session edge is applied on the first IDR; a live session re-targets the
- * Maps scene at once (alt_show_ui_for_mode resolves the current generation). */
+ * Maps scene at once. */
 static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uint32_t len, void *ctx)
 {
     (void)type; (void)flags; (void)ctx;
@@ -3778,7 +3792,9 @@ static void rgi_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     int active = payload[0] ? 1 : 0;
     if (active == alt_rgi_active_get()) return;
     alt_rgi_active_set(active);
-    int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "rgi-edge");
+    uint32_t gen = alt_generation_for_session(NULL);
+    int rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), "rgi-edge");
+    if (rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
     LOG_WARN(LOG_MODULE, "alt: RGI presentation=%d -> cluster url %s rc=%d%s",
              active, alt_cluster_url(), rc, ap_status(rc));
 }
@@ -3808,9 +3824,12 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     __atomic_store_n(&g_alt_cfg_received, 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&g_alt_cfg_cond);
     pthread_mutex_unlock(&g_alt_cfg_lock);
-    if (was_received && url_changed && en) {
-        int rc = alt_show_ui_for_mode(0, alt_zone_mode_get(), "cfg-change");
-        (void)rc;
+    /* A late initial sync can also supersede a queued wake-up. Preserve
+     * the usual first-IDR start when there is no resume to replace. */
+    uint32_t gen = en && url_changed ? alt_generation_for_session(NULL) : 0;
+    if (en && url_changed && (was_received || alt_resume_needed(gen))) {
+        int rc = alt_show_ui_for_mode(gen, alt_zone_mode_get(), "cfg-change");
+        if (rc && rc != ALT_CMD_SUPERSEDED) alt_resume_failed(gen);
         LOG_WARN(LOG_MODULE, "alt: cfg enable=%d url_mode=%d layout=%d map_view=%d scale=%d -> cluster url %s rc=%d%s",
                  en, url_mode, layout, map_view, scale, alt_cluster_url(), rc, ap_status(rc));
     } else {
