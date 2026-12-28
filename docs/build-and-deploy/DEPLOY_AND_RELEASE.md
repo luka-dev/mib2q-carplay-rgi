@@ -41,6 +41,8 @@ The installer reads the E2P train before replacing any payload file. An unreadab
 
 For 5.1 / 5.1.2 and UpMix, `gate_audio` writes a single `AUDIO_AMP_MODE` (`stock`, `internal`, `external`, or `external_512`) into `/mnt/app/root/hooks/carplay.env`: external amplifier coding + `deva` selects `external` (6ch 5.1); external coding + `/HBpersistence/SWDL/amp_512` (installed by [amp_upgrade_SWUP](../../amp_upgrade_SWUP/README.txt)) atomically stages and activates the paired `deva_512` + `acdb_512` patches and selects `external_512` (8ch 5.1.2 Dolby Atmos); internal coding selects `internal` (stereo music with 48 kHz nav / 24 kHz voice rate upgrades). [Amplifier support](../audio/ODIS_AMP_MAPPING.md#external-amplifier-support)
 
+The installer never flashes the amplifier. Its firmware stays a separate SWUP download that the owner starts from the Red Engineering Menu, and `scripts/check_no_amp_flash.sh` stops the packaging if a card carries that package or a command that flashes.
+
 Extract `install_<stamp>.zip` and copy its `mod/` folder to the root of the M.I.B. card. The folder already contains `mod/carplay/`, its manifest, and the payloads listed above.
 
 To install, run the M.I.B. custom-script entry with CarPlay disconnected. Its name depends on the M.I.B. build:

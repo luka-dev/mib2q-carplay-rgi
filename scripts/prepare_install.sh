@@ -239,6 +239,9 @@ chmod 755 "$MOD/custom.sh" "$MOD/command.sh" "$HOOKS"/*.so "$HOOKS"/*_render "$H
 # fails to walk some FAT cards, and a partly copied card is caught by name).
 ( cd "$ROOT" && find . -type f | sort ) > "$MOD/carplay/manifest.txt"
 
+# Amplifier firmware ships as its own SWUP download, never on these cards.
+"$SCRIPT_DIR/check_no_amp_flash.sh" "$MOD" "$UMOD" "$LMOD"
+
 GIT_REV="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 GIT_DIRTY=""
 git -C "$PROJECT_DIR" diff --quiet HEAD 2>/dev/null || GIT_DIRTY=" (dirty)"
