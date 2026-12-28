@@ -8,6 +8,39 @@ find_mp() {
     return 1
 }
 
+# One installer or uninstaller at a time: clean_leftovers would delete the other one's files.
+# /tmp is RAM, so a power cut never leaves this mark behind.
+RUN_MARK=${STOCK_TMP%/}/carplay_installer.pid
+single_run() {
+    if [ -f "$RUN_MARK" ] && _pid=$(cat "$RUN_MARK") && [ -n "$_pid" ] && [ "$_pid" != $$ ] && kill -0 "$_pid" 2>/dev/null; then
+        echo "FAILED: another CarPlay install or uninstall is still running - nothing was changed"
+        return 1
+    fi
+    echo $$ > "$RUN_MARK"
+    trap 'rm -f "$RUN_MARK"' 0
+}
+
+# Remove the temporary files of a run that lost power. They carry our own suffixes, and
+# no patched or backed-up file does. A left Wi-Fi lock would block every later install.
+clean_leftovers() {
+    _a=${APP_DIR%/}; _e=${ETC_DIR%/}
+    for _d in $_a/root $_a/root/hooks $_a/root/hooks/mfi $_a/root/si-wireless $_a/eso/bin/apps $_a/eso/lib \
+              $_a/eso/hmi/lsd/jars $_a/eso/hmi/lsd/images $_a/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh \
+              $_a/armle/lib/dll $_a/armle/usr/sbin $_e $_e/boot $_e/scripts $_e/eso/production $_e/acdb/mmx2_8064; do
+        for _l in $_d/*.carplay-new $_d/*.carplay-new.* $_d/*.carplay-chk $_d/*.carplay-prev8.* \
+                  $_d/*.carplay-stock.tmp.* $_d/*.carplay-stock.repair.* $_d/.carplay-stock-train.tmp.* \
+                  $_d/*.carplay-tmp.* $_d/*.carplay-scaf.* $_d/*.carplay-clean.*; do
+            [ -f "$_l" ] || continue
+            rm -f "$_l" && echo "  removed $_l (left by an interrupted run)"
+        done
+        for _l in $_d/*.carplay-install-lock; do
+            [ -d "$_l" ] || continue
+            rmdir "$_l" && echo "  removed $_l (left by an interrupted run)"
+        done
+    done
+    return 0
+}
+
 # ---- E2P / firmware / foreign-mod gates --------------------------------------
 e2p_bytes() {
     out=$STOCK_TMP/carplay_e2p.$$
