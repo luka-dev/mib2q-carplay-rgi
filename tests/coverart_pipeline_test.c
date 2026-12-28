@@ -1,5 +1,5 @@
 /* Exercise the real decoder/publication path with synthetic JPEG and a
- * deterministic Identify reset while encoding is in progress. */
+ * deterministic track and session changes during encoding and writing. */
 #ifndef COVERART_DIR
 #error Build this test with a temporary COVERART_DIR
 #endif
@@ -15,7 +15,9 @@ static int test_compress(Bytef *, uLongf *, const Bytef *, uLong, int);
 
 static pthread_mutex_t pause_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pause_cond = PTHREAD_COND_INITIALIZER;
-static int pause_encode, reached_encode, resume_encode;
+enum pause_point { PAUSE_NONE, PAUSE_ENCODE, PAUSE_WRITE };
+static enum pause_point pause_at;
+static int reached_pause, resume_decode;
 static int notifications, interrupt_write, write_calls;
 static uint8_t jpeg[4096];
 static size_t jpeg_len;
@@ -140,21 +142,29 @@ static int decode_size_only_transfer(void)
     return result;
 }
 
+static void pause_decoder(enum pause_point point)
+{
+    pthread_mutex_lock(&pause_mutex);
+    if (pause_at == point) {
+        reached_pause = 1;
+        pthread_cond_signal(&pause_cond);
+        while (!resume_decode) pthread_cond_wait(&pause_cond, &pause_mutex);
+    }
+    pthread_mutex_unlock(&pause_mutex);
+}
+
 static int test_compress(Bytef *out, uLongf *out_len, const Bytef *in, uLong len, int level)
 {
     int result = compress2(out, out_len, in, len, level);
-    pthread_mutex_lock(&pause_mutex);
-    if (pause_encode) {
-        reached_encode = 1; pthread_cond_signal(&pause_cond);
-        while (!resume_encode) pthread_cond_wait(&pause_cond, &pause_mutex);
-    }
-    pthread_mutex_unlock(&pause_mutex);
+    pause_decoder(PAUSE_ENCODE);
     return result;
 }
+
 static ssize_t short_write(int fd, const void *data, size_t len)
 {
     ++write_calls;
     if (interrupt_write) { interrupt_write = 0; errno = EINTR; return -1; }
+    pause_decoder(PAUSE_WRITE);
     return write(fd, data, len > 17 ? 17 : len);
 }
 static void *decode_thread(void *unused)
@@ -216,24 +226,24 @@ static void announce(const char *title, const char *artist, int file) {
     announce_item(0, title, artist, file);
 }
 
-static void start_paused_decode(pthread_t *decoder, uint64_t transfer) {
-    pause_encode = 1;
-    reached_encode = resume_encode = 0;
+static void start_paused_decode(pthread_t *decoder, uint64_t transfer, enum pause_point point) {
+    pause_at = point;
+    reached_pause = resume_decode = 0;
     decode_generation = recv_generation;
     decode_transfer = transfer;
     assert(!pthread_create(decoder, NULL, decode_thread, NULL));
     pthread_mutex_lock(&pause_mutex);
-    while (!reached_encode) pthread_cond_wait(&pause_cond, &pause_mutex);
+    while (!reached_pause) pthread_cond_wait(&pause_cond, &pause_mutex);
     pthread_mutex_unlock(&pause_mutex);
 }
 
 static void finish_paused_decode(pthread_t decoder) {
     pthread_mutex_lock(&pause_mutex);
-    resume_encode = 1;
+    resume_decode = 1;
     pthread_cond_signal(&pause_cond);
     pthread_mutex_unlock(&pause_mutex);
     assert(!pthread_join(decoder, NULL));
-    pause_encode = 0;
+    pause_at = PAUSE_NONE;
 }
 
 static void send_image(uint8_t file, uint8_t op, const uint8_t *data, size_t len) {
@@ -280,7 +290,7 @@ int main(void)
     real_write = short_write;
     coverart_clock_ms_fn = test_clock_ms;
     announce("Initial", "Singer", 128);
-    start_paused_decode(&decoder, begin_artwork_transfer(128));
+    start_paused_decode(&decoder, begin_artwork_transfer(128), PAUSE_ENCODE);
     pending_data = malloc(8); pending_len = 8; pending_generation = decode_generation;
     coverart_reset_recv_stream();
     assert(!pending_data && !pending_len && worker_generation != decode_generation);
@@ -292,10 +302,22 @@ int main(void)
     announce("A", "Singer", 10);
     uint64_t transfer_b = begin_artwork_transfer(128);
     announce("B", NULL, 128);
-    start_paused_decode(&decoder, transfer_b);
+    start_paused_decode(&decoder, transfer_b, PAUSE_ENCODE);
     announce("C", NULL, 128);
     finish_paused_decode(decoder);
     assert(!decode_result && !track.claimed && !notifications && !write_calls);
+
+    /* NowPlaying must be able to retire the transfer during the PNG write. */
+    announce("Pending artwork", "Singer", 128);
+    start_paused_decode(&decoder, begin_artwork_transfer(128), PAUSE_WRITE);
+    assert(pthread_mutex_trylock(&worker_mutex) == 0);
+    pthread_mutex_unlock(&worker_mutex);
+    announce("C", "Singer", 128);
+    finish_paused_decode(decoder);
+    assert(!decode_result && !track.claimed && !notifications && g_coverart.images_found == 0);
+    assert(access(COVERART_FILE, F_OK) != 0);
+    assert(access(COVERART_DIR "/coverart.part", F_OK) != 0);
+    write_calls = 0;
 
     interrupt_write = 1;
     assert(decode_size_only_transfer());
@@ -528,7 +550,7 @@ int main(void)
     fake_now_ms += 5000;
     announce_full(0, "MidDecodeStart", "ArtistMid", NULL, 210000, 1, 135, 0);
     uint64_t mid_xfer = begin_artwork_transfer(135);
-    start_paused_decode(&decoder, mid_xfer);
+    start_paused_decode(&decoder, mid_xfer, PAUSE_ENCODE);
     announce_full(0, "MidDecodeLyric", NULL, NULL, 0, 0, -1, 0);
     assert(track.transfer == mid_xfer && !strcmp(track.artist, "ArtistMid"));
     held = notifications;
@@ -562,7 +584,7 @@ int main(void)
     fake_now_ms += 5000;
     announce_full(0, NULL, NULL, NULL, 0, 0, 137, 0);
     uint64_t early_xfer = begin_artwork_transfer(137);
-    start_paused_decode(&decoder, early_xfer);
+    start_paused_decode(&decoder, early_xfer, PAUSE_ENCODE);
     fake_now_ms += 50;
     announce_full(0, "Song9Title", "Song9Artist", NULL, 230000, 1, -1, 0);
     assert(track.transfer == early_xfer);
@@ -730,7 +752,7 @@ int main(void)
     fake_now_ms += 5000;
     announce_full(2009, "D1", "BandD", "RealD", 200000, 1, 168, 0);
     uint64_t inflight_xfer = begin_artwork_transfer(168);
-    start_paused_decode(&decoder, inflight_xfer);
+    start_paused_decode(&decoder, inflight_xfer, PAUSE_ENCODE);
     announce_full(2010, "D2", NULL, NULL, 215000, 1, -1, 0);
     assert(track.transfer == inflight_xfer && !strcmp(track.artist, "BandD") && !strcmp(track.album, "RealD"));
     held = notifications;

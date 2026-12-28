@@ -429,15 +429,41 @@ static int ensure_dir(const char* dir) {
     return 0;
 }
 
-/* Publish a content-specific resource URL. Keep the canonical symlink for
- * older consumers. A delayed VC fetch can miss a retired image, but cannot
- * read the new song's bytes under the previous resource URL. */
-static int write_png_file(const uint8_t* data, size_t len, uint32_t crc) {
-    if (!real_write) {
-        real_write = (WriteFunc)dlsym(RTLD_NEXT, "write");
+/* Only the decoder worker writes the staging file. Keep the bulk write
+ * outside worker_mutex so transport callbacks can retire the old track. */
+static const char staging_path[] = COVERART_DIR "/coverart.part";
+
+static int stage_png_file(const uint8_t* data, size_t len) {
+    if (!real_write) real_write = (WriteFunc)dlsym(RTLD_NEXT, "write");
+    if (ensure_dir(COVERART_DIR) != 0) return -1;
+    int fd = open(staging_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        LOG_ERROR(LOG_MODULE, "Failed to open %s: %d", staging_path, errno);
+        return -1;
     }
 
-    ensure_dir(COVERART_DIR);
+    size_t written = 0;
+    int close_result;
+    while (written < len) {
+        ssize_t n = real_write ? real_write(fd, data + written, len - written) :
+                                write(fd, data + written, len - written);
+        if (n > 0) { written += (size_t)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    close_result = close(fd);
+
+    if (written != len || close_result != 0) {
+        LOG_ERROR(LOG_MODULE, "Write failed: %zu/%zu close=%d", written, len, close_result);
+        unlink(staging_path);
+        return -1;
+    }
+
+    return 0;
+}
+
+/* Caller holds worker_mutex and has rechecked track and session ownership. */
+static int publish_png_file(uint32_t crc) {
     /* dio_manager can restart while /var/app stays mounted. Recover only
      * a basename previously produced by this writer for bounded cleanup. */
     if (!g_coverart.image_path[0]) {
@@ -455,26 +481,7 @@ static int write_png_file(const uint8_t* data, size_t len, uint32_t crc) {
     snprintf(new_path, sizeof(new_path), COVERART_DIR "/%s", new_name);
     snprintf(tmp_link, sizeof(tmp_link), COVERART_FILE ".tmp");
 
-    char staging_path[] = COVERART_DIR "/coverart.part";
-    int fd = open(staging_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) {
-        LOG_ERROR(LOG_MODULE, "Failed to open %s: %d", new_path, errno);
-        return -1;
-    }
-
-    size_t written = 0;
-    int close_result;
-    while (written < len) {
-        ssize_t n = real_write ? real_write(fd, data + written, len - written) :
-                                write(fd, data + written, len - written);
-        if (n > 0) { written += (size_t)n; continue; }
-        if (n < 0 && errno == EINTR) continue;
-        break;
-    }
-    close_result = close(fd);
-
-    if (written != len || close_result != 0 || rename(staging_path, new_path) != 0) {
-        LOG_ERROR(LOG_MODULE, "Write failed: %zu/%zu close=%d", written, len, close_result);
+    if (rename(staging_path, new_path) != 0) {
         unlink(staging_path);
         return -1;
     }
@@ -922,12 +929,22 @@ static int save_artwork(const uint8_t* data, size_t len, uint32_t generation, ui
     /* A slow decode from a retired Identify generation must never overwrite
      * or notify the new session. Reset and publication share this lock. */
     pthread_mutex_lock(&worker_mutex);
-    if (generation != worker_generation || !owner || owner != track.transfer) {
-        pthread_mutex_unlock(&worker_mutex);
+    current = generation == worker_generation && owner == track.transfer;
+    pthread_mutex_unlock(&worker_mutex);
+    if (!current) {
         free(png);
         return 0;
     }
-    if (write_png_file(png, png_len, crc) == 0) {
+
+    int staged = stage_png_file(png, png_len);
+    free(png);
+    pthread_mutex_lock(&worker_mutex);
+    if (generation != worker_generation || !owner || owner != track.transfer) {
+        if (staged == 0) unlink(staging_path);
+        pthread_mutex_unlock(&worker_mutex);
+        return 0;
+    }
+    if (staged == 0 && publish_png_file(crc) == 0) {
         g_coverart.last_crc = crc;
         /* iOS sends a generic single-channel placeholder ahead of the real
          * artwork of a new track. Mark it so the consumer can wait for the
@@ -944,7 +961,6 @@ static int save_artwork(const uint8_t* data, size_t len, uint32_t generation, ui
     }
 
     pthread_mutex_unlock(&worker_mutex);
-    free(png);
     return 1;
 }
 
