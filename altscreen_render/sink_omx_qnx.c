@@ -45,6 +45,7 @@
 #include <time.h>
 #include <errno.h>
 #include <stddef.h>
+#include <limits.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <sys/types.h>
@@ -126,10 +127,17 @@ typedef struct {
     unsigned long            inputSubmitted;
     unsigned long            inputReturned;
     unsigned long            outputFilled;
+    unsigned long            outputNonEmptyFilled;
+    unsigned long            outputEmptyFilled;
     unsigned long            outputPosted;
     unsigned long            outputPostFailed;
     uint64_t                 newestInputMs; /* protected by lock; QNX is 32-bit */
+    unsigned long long       lastPostMs;
     int                      presentationHealthy;
+    int                      presentFlightActive; /* published by presenter under lock */
+    int                      presentGpuInFlight;  /* 1 while _PresentGpu executes outside lock */
+    unsigned long long       loaderHoldStartedMs;
+    unsigned long long       loaderHoldUntilMs;
     int                      loaderReady; /* posted for this session; guarded by lock */
     int                      presentConsecutiveFails;
     int                      presentRecoveryPending;
@@ -141,16 +149,67 @@ typedef struct {
     unsigned long            bitstreamStallInputBase;
     unsigned long            bitstreamStallInFlight;
     unsigned long long       bitstreamStallSinceMs;
+    unsigned long long       bitstreamStallLastPicMs;
+    unsigned long            bitstreamStallUnansweredIdrs;
+    /* Silent output-stall detector (#250): catches Qcom AVC stopping FillDone
+     * without OMX_EventError while EmptyDone keeps draining input buffers. */
+    int                      silentStallSoft;
+    unsigned long            silentStallPics;
+    unsigned long long       silentStallSinceMs;
+    unsigned long long       silentStallLastPicMs;
+    unsigned long            silentStallSoftPics;
+    unsigned long long       silentStallSoftSinceMs;
+    unsigned long            silentStallSoftIdrs;
+    int                      silentRestartCooldownLogged;
+    unsigned long long       silentRestartAtMs; /* persists across reconnects */
     uint8_t                  config[4096];
     uint32_t                 configLen;
     volatile int             viewAreaMode; /* control thread -> loader: 0=fullscreen, 1=smallscreen */
     volatile int             layoutStyle;  /* 0=Sport/driving-profile, 1=Classic */
 } ScreenSink;
 
+#define ALT_SILENT_STALL_GAP_MS        1500ULL
+#define ALT_SILENT_STALL_SOFT_PICS     12u
+#define ALT_SILENT_STALL_SOFT_MS       2000ULL
+#define ALT_SILENT_STALL_HARD_PICS     12u
+#define ALT_SILENT_STALL_HARD_MS       3000ULL
+#define ALT_SILENT_STALL_STARTUP_PICS  12u
+#define ALT_SILENT_STALL_STARTUP_MS    5000ULL
+#define ALT_SILENT_RESTART_COOLDOWN_MS 30000ULL
+
+enum { NAL_PARAMETER_SET = 1, NAL_PICTURE = 2, NAL_IDR = 4 };
+
 static ScreenSink g_ss;
 static unsigned long long _NowMs(void);
 static void _AbsTimeoutMs(struct timespec *ts, long ms);
 static void _FatalNotePresented(void); /* first presented frame resets deaths */
+static unsigned _AnnexBFlags(const uint8_t *p, uint32_t len);
+
+/* Caller holds me->lock. */
+static void _ClearSilentStallLocked(ScreenSink *me) {
+    me->silentStallSoft = 0;
+    me->silentStallPics = 0;
+    me->silentStallSinceMs = 0;
+    me->silentStallLastPicMs = 0;
+    me->silentStallSoftPics = 0;
+    me->silentStallSoftSinceMs = 0;
+    me->silentStallSoftIdrs = 0;
+    me->silentRestartCooldownLogged = 0;
+}
+
+/* Caller holds me->lock. True only when at least one queued output carries
+ * a real decoded picture (nFilledLen > 0), so empty FBDs cannot clear the
+ * unhealthy silent-stall watch. */
+static int _HasQueuedPictureLocked(const ScreenSink *me) {
+    OMX_U32 i;
+    if (!me->presentQueue || !me->outBufs || me->nOutBufs == 0) return 0;
+    for (i = 0; i < me->presentCount; ++i) {
+        OMX_U32 slot = me->presentQueue[(me->presentHead + i) % me->nOutBufs];
+        if (slot < me->nOutBufs && me->outBufs[slot] && me->outBufs[slot]->nFilledLen > 0)
+            return 1;
+    }
+    return 0;
+}
 
 /* Data callbacks dereference OMX/Screen arrays which teardown frees.  Close the
  * callback gate first, then join the presenter before changing OMX state or
@@ -191,12 +250,15 @@ static OMX_ERRORTYPE _OnEvent(OMX_HANDLETYPE c, OMX_PTR app, OMX_EVENTTYPE ev,
              (OMX_ERRORTYPE)d1 == OMX_ErrorMbErrorsInFrame)) {
             ++me->bitstreamErrors;
             me->presentationHealthy = 0;
+            _ClearSilentStallLocked(me);
             if (!me->bitstreamStallArmed) {
                 me->bitstreamStallArmed = 1;
                 me->bitstreamStallInputBase = me->inputSubmitted;
                 me->bitstreamStallInFlight = me->inputSubmitted >= me->inputReturned
                     ? me->inputSubmitted - me->inputReturned : 0;
                 me->bitstreamStallSinceMs = 0;
+                me->bitstreamStallLastPicMs = 0;
+                me->bitstreamStallUnansweredIdrs = 0;
             }
             fprintf(stderr,
                     "altscreen_render[qnx]: OMX_EventError 0x%x (bitstream error #%lu) -> keep decoding\n",
@@ -268,6 +330,8 @@ static int _PresentGpu(ScreenSink *me, OMX_BUFFERHEADERTYPE *b) {
         me->loaderReady = 0; /* the first video attempt stops the waiting renderer */
         if (result == 0) {
             me->outputPosted++;
+            me->lastPostMs = _NowMs();
+            me->presentFlightActive = screen_egl_present_transition_active(me->present) ? 1 : 0;
             if (me->timing_enabled) {
                 frame_trace_t *t = _FindFrameTrace(me, b->nTimeStamp);
                 uint64_t now = alt_timing_now_us();
@@ -310,6 +374,7 @@ static int _PresentGpu(ScreenSink *me, OMX_BUFFERHEADERTYPE *b) {
                 me->presentationHealthy = 0;
                 me->presentRecoveryPending = 1;
                 me->presentRecoveryAfterMs = 0;
+                _ClearSilentStallLocked(me);
                 fprintf(stderr,
                         "altscreen_render[qnx]: presentation unhealthy after %d consecutive failures; output-only recovery armed\n",
                         me->presentConsecutiveFails);
@@ -438,9 +503,11 @@ selected_output:
         if (me->timing_enabled)
             alt_timing_elapsed(&me->present_queue_timing, me->presentQueuedUs[slot],
                                alt_timing_now_us());
+        me->presentGpuInFlight = b->nFilledLen > 0 ? 1 : 0;
         pthread_mutex_unlock(&me->lock);
         _PresentGpu(me, b); /* completes all GPU reads, including failure paths */
         pthread_mutex_lock(&me->lock);
+        me->presentGpuInFlight = 0;
         recycle = me->running && me->winReady && !me->presentStop;
         timing = me->timing_enabled;
         /* Clear before FillThisBuffer: a component may callback synchronously.
@@ -451,6 +518,7 @@ selected_output:
         } else {
             me->presentOwned[slot] = 0;
         }
+        me->presentFlightActive = (held != (OMX_U32)-1);
         pthread_mutex_unlock(&me->lock);
         if (recycle) {
             uint64_t started = timing ? alt_timing_now_us() : 0;
@@ -473,6 +541,8 @@ selected_output:
     /* Pending buffers never reached GPU. Keep them on the client side for the
      * normal Idle->Loaded FreeBuffer sequence; never feed old-session frames. */
     if (held != (OMX_U32)-1) me->presentOwned[held]=0;
+    me->presentFlightActive = 0;
+    me->presentGpuInFlight = 0;
     me->presentCount = 0;
     me->presentExited = 1;
     pthread_cond_broadcast(&me->cond);
@@ -538,12 +608,28 @@ static OMX_ERRORTYPE _OnFillDone(OMX_HANDLETYPE c, OMX_PTR app, OMX_BUFFERHEADER
             me->presentQueue[(me->presentHead + me->presentCount) % me->nOutBufs] = slot;
             ++me->presentCount;
             ++me->outputFilled;
+            if (b->nFilledLen > 0) {
+                ++me->outputNonEmptyFilled;
+                if (me->silentStallSoft) {
+                    fprintf(stderr,
+                            "altscreen_render[qnx]: decoder output resumed after silent stall "
+                            "(pics=%lu soft_pics=%lu idrs=%lu in=%lu ret=%lu nonempty=%lu empty=%lu posted=%lu)\n",
+                            me->silentStallPics, me->silentStallSoftPics, me->silentStallSoftIdrs,
+                            me->inputSubmitted, me->inputReturned, me->outputNonEmptyFilled,
+                            me->outputEmptyFilled, me->outputPosted);
+                }
+                _ClearSilentStallLocked(me);
+            } else {
+                ++me->outputEmptyFilled;
+            }
             if (me->bitstreamStallArmed && b->nFilledLen > 0) {
                 if (me->bitstreamStallInFlight > 0) {
                     --me->bitstreamStallInFlight;
                 } else if (me->inputSubmitted > me->bitstreamStallInputBase) {
                     me->bitstreamStallArmed = 0;
                     me->bitstreamStallSinceMs = 0;
+                    me->bitstreamStallLastPicMs = 0;
+                    me->bitstreamStallUnansweredIdrs = 0;
                     fprintf(stderr, "altscreen_render[qnx]: decoder output continued after bitstream error\n");
                 }
             }
@@ -1119,6 +1205,7 @@ static void _DrainCallbacksAndPresenter(ScreenSink *me) {
     me->winReady = 0;
     me->callbacksClosing = 1;
     me->presentStop = 1;
+    _ClearSilentStallLocked(me);
     pthread_cond_broadcast(&me->cond);
     {
         struct timespec callbackDeadline;
@@ -1282,12 +1369,19 @@ static void _Teardown(ScreenSink *me, int destroyPresent) {
     free(me->inBufs);        me->inBufs = NULL;        me->nInBufs = 0;
     free(me->outBufs);       me->outBufs = NULL;       me->nOutBufs = 0;
     free(me->freeIn);        me->freeIn = NULL;
+    pthread_mutex_lock(&me->lock);
     me->winReady = 0; me->started = 0; me->fedConfig = 0; me->needsIDR = 1;
     me->stateReached = 0; me->omxError = 0; me->coreFatal = 0;
     me->inputSubmitted = me->inputReturned = 0;
-    me->outputFilled = me->outputPosted = me->outputPostFailed = 0;
+    me->outputFilled = me->outputNonEmptyFilled = me->outputEmptyFilled = 0;
+    me->outputPosted = me->outputPostFailed = 0;
     me->outputSuperseded = 0;
+    me->lastPostMs = 0;
     me->presentationHealthy = 0;
+    me->presentFlightActive = 0;
+    me->presentGpuInFlight = 0;
+    me->loaderHoldStartedMs = 0;
+    me->loaderHoldUntilMs = 0;
     me->presentConsecutiveFails = 0;
     me->presentRecoveryPending = 0;
     me->presentRecoveryAttempts = 0;
@@ -1298,7 +1392,11 @@ static void _Teardown(ScreenSink *me, int destroyPresent) {
     me->bitstreamStallInputBase = 0;
     me->bitstreamStallInFlight = 0;
     me->bitstreamStallSinceMs = 0;
+    me->bitstreamStallLastPicMs = 0;
+    me->bitstreamStallUnansweredIdrs = 0;
+    _ClearSilentStallLocked(me);
     me->newestInputMs = 0;
+    pthread_mutex_unlock(&me->lock);
     memset(me->trace, 0, sizeof(me->trace));
     me->trace_next = 0;
     me->trace_last_stamp = 0;
@@ -1406,6 +1504,17 @@ static int _StartDecoder(ScreenSink *me) {
         goto fail;
     }
     me->running = 1;
+    {
+        long holdMs = me->present ? screen_egl_present_loader_hold_remaining_ms(me->present) : 0;
+        unsigned long long nowMs = _NowMs();
+        pthread_mutex_lock(&me->lock);
+        me->presentFlightActive = 0;
+        me->presentGpuInFlight = 0;
+        me->loaderHoldStartedMs = (holdMs > 0 && nowMs != 0) ? nowMs : 0;
+        me->loaderHoldUntilMs = (holdMs > 0 && nowMs != 0) ? nowMs + (unsigned long long)holdMs : 0;
+        _ClearSilentStallLocked(me);
+        pthread_mutex_unlock(&me->lock);
+    }
     if (_StartPresentThread(me)) goto fail;
     for (i = 0; i < me->nOutBufs; ++i) {
         OMX_ERRORTYPE err = OMX_FillThisBuffer(me->decoder, me->outBufs[i]);
@@ -1433,13 +1542,221 @@ fail:
     return -1;
 }
 
+/* Caller holds me->lock. Track consecutive unanswered picture submissions
+ * (NAL_PICTURE only, excluding codec config and AUD/SEI-only buffers). */
+static void _NoteSilentStallInputLocked(ScreenSink *me, unsigned nalFlags,
+                                        unsigned long prevNonEmptyFilled,
+                                        unsigned long long nowMs) {
+    int isIdr = (nalFlags & NAL_IDR) != 0;
+    int inCooldown;
+
+    if (!(nalFlags & NAL_PICTURE)) return;
+    if (me->outputNonEmptyFilled != prevNonEmptyFilled) {
+        _ClearSilentStallLocked(me);
+        return;
+    }
+    if (me->omxError || me->bitstreamStallArmed || me->presentRecoveryPending || nowMs == 0) {
+        _ClearSilentStallLocked(me);
+        return;
+    }
+    if (me->silentRestartAtMs != 0 && nowMs < me->silentRestartAtMs)
+        me->silentRestartAtMs = 0; /* monotonic clock reset */
+    inCooldown = (me->silentRestartAtMs != 0 &&
+                  nowMs - me->silentRestartAtMs < ALT_SILENT_RESTART_COOLDOWN_MS);
+
+    if (me->outputNonEmptyFilled > 0) {
+        int loaderHoldActive = (me->loaderHoldUntilMs != 0 &&
+                                nowMs >= me->loaderHoldStartedMs &&
+                                nowMs < me->loaderHoldUntilMs);
+        if (me->presentFlightActive) {
+            _ClearSilentStallLocked(me);
+            return;
+        }
+        if (me->outputPosted > 0 && me->presentationHealthy) {
+            /* Steady-state two-stage watch: soft STATUS 0 (keep VIDEO_ON) then hard restart. */
+            if (me->silentStallLastPicMs != 0 &&
+                (nowMs < me->silentStallLastPicMs ||
+                 nowMs - me->silentStallLastPicMs > ALT_SILENT_STALL_GAP_MS)) {
+                _ClearSilentStallLocked(me);
+            }
+            if (me->silentStallPics == 0)
+                me->silentStallSinceMs = nowMs;
+            if (me->silentStallPics < ULONG_MAX)
+                ++me->silentStallPics;
+            me->silentStallLastPicMs = nowMs;
+
+            if (!me->silentStallSoft) {
+                if (me->silentStallPics >= ALT_SILENT_STALL_SOFT_PICS &&
+                    nowMs >= me->silentStallSinceMs &&
+                    nowMs - me->silentStallSinceMs >= ALT_SILENT_STALL_SOFT_MS) {
+                    unsigned long long postAge = (me->lastPostMs != 0 && nowMs >= me->lastPostMs)
+                        ? (nowMs - me->lastPostMs) : 0;
+                    me->silentStallSoft = 1;
+                    me->silentStallSoftPics = 0;
+                    me->silentStallSoftSinceMs = nowMs;
+                    me->silentStallSoftIdrs = 0;
+                    me->silentRestartCooldownLogged = 0;
+                    fprintf(stderr,
+                            "altscreen_render[qnx]: silent output stall stage=soft "
+                            "pics=%lu elapsed=%llu ms in=%lu ret=%lu nonempty=%lu empty=%lu "
+                            "posted=%lu q=%u post_age=%llu ms -> STATUS 0 (keep VIDEO_ON)\n",
+                            me->silentStallPics,
+                            (unsigned long long)(nowMs - me->silentStallSinceMs),
+                            me->inputSubmitted, me->inputReturned, me->outputNonEmptyFilled,
+                            me->outputEmptyFilled, me->outputPosted, (unsigned)me->presentCount,
+                            postAge);
+                }
+            } else {
+                if (me->silentStallSoftPics < ULONG_MAX)
+                    ++me->silentStallSoftPics;
+                if (isIdr && me->silentStallSoftIdrs < ULONG_MAX)
+                    ++me->silentStallSoftIdrs;
+                if (me->silentStallSoftPics >= ALT_SILENT_STALL_HARD_PICS &&
+                    nowMs >= me->silentStallSoftSinceMs &&
+                    nowMs - me->silentStallSoftSinceMs >= ALT_SILENT_STALL_HARD_MS) {
+                    if (inCooldown) {
+                        if (!me->silentRestartCooldownLogged) {
+                            unsigned long long rem = ALT_SILENT_RESTART_COOLDOWN_MS -
+                                (nowMs - me->silentRestartAtMs);
+                            me->silentRestartCooldownLogged = 1;
+                            fprintf(stderr,
+                                    "altscreen_render[qnx]: silent output stall hard restart deferred "
+                                    "by cooldown (%llu ms remaining; pics=%lu soft_pics=%lu idrs=%lu)\n",
+                                    rem, me->silentStallPics, me->silentStallSoftPics,
+                                    me->silentStallSoftIdrs);
+                        }
+                    } else {
+                        unsigned long long postAge = (me->lastPostMs != 0 && nowMs >= me->lastPostMs)
+                            ? (nowMs - me->lastPostMs) : 0;
+                        me->silentRestartAtMs = nowMs;
+                        me->omxError = 1;
+                        me->silentStallSoft = 0;
+                        fprintf(stderr,
+                                "altscreen_render[qnx]: silent output stall stage=hard "
+                                "pics=%lu soft_pics=%lu idrs=%lu elapsed=%llu ms soft_ms=%llu "
+                                "in=%lu ret=%lu nonempty=%lu empty=%lu posted=%lu q=%u "
+                                "post_age=%llu ms -> decoder restart required\n",
+                                me->silentStallPics, me->silentStallSoftPics, me->silentStallSoftIdrs,
+                                (unsigned long long)(nowMs - me->silentStallSinceMs),
+                                (unsigned long long)(nowMs - me->silentStallSoftSinceMs),
+                                me->inputSubmitted, me->inputReturned, me->outputNonEmptyFilled,
+                                me->outputEmptyFilled, me->outputPosted, (unsigned)me->presentCount,
+                                postAge);
+                    }
+                }
+            }
+        } else {
+            /* Failed first draw or failed draw after bitstream recovery leaves
+             * presentationHealthy=0 (STATUS already 0, so no 1->0 falling edge)
+             * with no further FBD to hit the 3-fail EGL threshold. Once any
+             * in-progress/queued GPU draw and loader hold finish, run the
+             * conservative hard-only watch (12 pics + 5s, with 30s cooldown). */
+            if (me->presentGpuInFlight || _HasQueuedPictureLocked(me) || loaderHoldActive) {
+                _ClearSilentStallLocked(me);
+                return;
+            }
+            me->silentStallSoft = 0;
+            if (me->silentStallLastPicMs != 0 &&
+                (nowMs < me->silentStallLastPicMs ||
+                 nowMs - me->silentStallLastPicMs > ALT_SILENT_STALL_GAP_MS)) {
+                _ClearSilentStallLocked(me);
+            }
+            if (me->silentStallPics == 0)
+                me->silentStallSinceMs = nowMs;
+            if (me->silentStallPics < ULONG_MAX)
+                ++me->silentStallPics;
+            me->silentStallLastPicMs = nowMs;
+            if (isIdr && me->silentStallSoftIdrs < ULONG_MAX)
+                ++me->silentStallSoftIdrs;
+
+            if (me->silentStallPics >= ALT_SILENT_STALL_STARTUP_PICS &&
+                nowMs >= me->silentStallSinceMs &&
+                nowMs - me->silentStallSinceMs >= ALT_SILENT_STALL_STARTUP_MS) {
+                if (inCooldown) {
+                    if (!me->silentRestartCooldownLogged) {
+                        unsigned long long rem = ALT_SILENT_RESTART_COOLDOWN_MS -
+                            (nowMs - me->silentRestartAtMs);
+                        me->silentRestartCooldownLogged = 1;
+                        fprintf(stderr,
+                                "altscreen_render[qnx]: unhealthy silent stall restart deferred "
+                                "by cooldown (%llu ms remaining; pics=%lu idrs=%lu)\n",
+                                rem, me->silentStallPics, me->silentStallSoftIdrs);
+                    }
+                } else {
+                    me->silentRestartAtMs = nowMs;
+                    me->omxError = 1;
+                    fprintf(stderr,
+                            "altscreen_render[qnx]: silent output stall stage=unhealthy-hard "
+                            "pics=%lu idrs=%lu elapsed=%llu ms in=%lu ret=%lu nonempty=%lu "
+                            "empty=%lu posted=%lu fails=%d -> decoder restart required\n",
+                            me->silentStallPics, me->silentStallSoftIdrs,
+                            (unsigned long long)(nowMs - me->silentStallSinceMs),
+                            me->inputSubmitted, me->inputReturned, me->outputNonEmptyFilled,
+                            me->outputEmptyFilled, me->outputPosted, me->presentConsecutiveFails);
+                }
+            }
+        }
+    } else {
+        /* Startup before first valid FillBufferDone: arm only after the first
+         * IDR is accepted and the PRISM loader hold has expired. A single
+         * static IDR stays protected because ALT_SILENT_STALL_STARTUP_PICS >= 12. */
+        int idrAccepted = (!me->needsIDR || isIdr);
+        int loaderHoldActive = (me->loaderHoldUntilMs != 0 &&
+                                nowMs >= me->loaderHoldStartedMs &&
+                                nowMs < me->loaderHoldUntilMs);
+        if (!idrAccepted || loaderHoldActive) {
+            _ClearSilentStallLocked(me);
+            return;
+        }
+        if (me->silentStallLastPicMs != 0 &&
+            (nowMs < me->silentStallLastPicMs ||
+             nowMs - me->silentStallLastPicMs > ALT_SILENT_STALL_GAP_MS)) {
+            _ClearSilentStallLocked(me);
+        }
+        if (me->silentStallPics == 0)
+            me->silentStallSinceMs = nowMs;
+        if (me->silentStallPics < ULONG_MAX)
+            ++me->silentStallPics;
+        me->silentStallLastPicMs = nowMs;
+        if (isIdr && me->silentStallSoftIdrs < ULONG_MAX)
+            ++me->silentStallSoftIdrs;
+
+        if (me->silentStallPics >= ALT_SILENT_STALL_STARTUP_PICS &&
+            nowMs >= me->silentStallSinceMs &&
+            nowMs - me->silentStallSinceMs >= ALT_SILENT_STALL_STARTUP_MS) {
+            if (inCooldown) {
+                if (!me->silentRestartCooldownLogged) {
+                    unsigned long long rem = ALT_SILENT_RESTART_COOLDOWN_MS -
+                        (nowMs - me->silentRestartAtMs);
+                    me->silentRestartCooldownLogged = 1;
+                    fprintf(stderr,
+                            "altscreen_render[qnx]: startup silent stall restart deferred "
+                            "by cooldown (%llu ms remaining; pics=%lu idrs=%lu)\n",
+                            rem, me->silentStallPics, me->silentStallSoftIdrs);
+                }
+            } else {
+                me->silentRestartAtMs = nowMs;
+                me->omxError = 1;
+                fprintf(stderr,
+                        "altscreen_render[qnx]: silent output stall stage=startup-hard "
+                        "pics=%lu idrs=%lu elapsed=%llu ms in=%lu ret=%lu nonempty=0 empty=%lu "
+                        "-> decoder restart required\n",
+                        me->silentStallPics, me->silentStallSoftIdrs,
+                        (unsigned long long)(nowMs - me->silentStallSinceMs),
+                        me->inputSubmitted, me->inputReturned, me->outputEmptyFilled);
+            }
+        }
+    }
+}
+
 /* feed one Annex-B buffer to the decoder (blocks for a free input buffer). */
-static int _FeedInput(ScreenSink *me, const uint8_t *data, uint32_t len, OMX_U32 flags,
-                      uint64_t received_ms) {
+static int _FeedInputEx(ScreenSink *me, const uint8_t *data, uint32_t len, OMX_U32 flags,
+                        uint64_t received_ms, unsigned nalFlags) {
     OMX_BUFFERHEADERTYPE *b; OMX_U32 idx;
     OMX_ERRORTYPE err;
     uint32_t requestedLen = len;
     uint64_t wait_started;
+    unsigned long prevNonEmptyFilled;
     struct timespec deadline;
     _AbsTimeoutMs(&deadline, ALT_INPUT_WAIT_MS);
     pthread_mutex_lock(&me->lock);
@@ -1460,6 +1777,7 @@ static int _FeedInput(ScreenSink *me, const uint8_t *data, uint32_t len, OMX_U32
     if (wait_started)
         alt_timing_elapsed(&me->input_wait_timing, wait_started, alt_timing_now_us());
     idx = me->freeIn[me->freeInHead % me->nInBufs]; me->freeInHead++;
+    prevNonEmptyFilled = me->outputNonEmptyFilled;
     pthread_mutex_unlock(&me->lock);
 
     b = me->inBufs[idx];
@@ -1498,18 +1816,57 @@ static int _FeedInput(ScreenSink *me, const uint8_t *data, uint32_t len, OMX_U32
     }
     err = OMX_EmptyThisBuffer(me->decoder, b);
     if (err == OMX_ErrorNone) {
+        int isPic = !(flags & OMX_BUFFERFLAG_CODECCONFIG) && ((nalFlags & NAL_PICTURE) != 0);
         pthread_mutex_lock(&me->lock);
-        if (received_ms > me->newestInputMs) me->newestInputMs = received_ms;
-        me->inputSubmitted++;
-        if (me->bitstreamStallArmed && !(flags & OMX_BUFFERFLAG_CODECCONFIG)) {
+        {
             unsigned long long nowMs = _NowMs();
-            if (me->bitstreamStallSinceMs == 0) {
-                me->bitstreamStallSinceMs = nowMs;
-            } else if (nowMs >= me->bitstreamStallSinceMs + 2000ULL) {
-                me->omxError = 1;
-                fprintf(stderr,
-                        "altscreen_render[qnx]: bitstream error stall >2000 ms after input #%lu; decoder restart required\n",
-                        me->inputSubmitted);
+            if (received_ms > me->newestInputMs) me->newestInputMs = received_ms;
+            me->inputSubmitted++;
+            if (me->bitstreamStallArmed) {
+                _ClearSilentStallLocked(me);
+                if (isPic) {
+                    if (me->outputNonEmptyFilled != prevNonEmptyFilled) {
+                        /* Synchronous non-empty FBD handled recovery inside _OnFillDone. */
+                    } else if (nowMs == 0) {
+                        me->bitstreamStallSinceMs = 0;
+                        me->bitstreamStallLastPicMs = 0;
+                        me->bitstreamStallUnansweredIdrs = 0;
+                    } else {
+                        if ((nalFlags & NAL_IDR) && me->bitstreamStallUnansweredIdrs < ULONG_MAX)
+                            ++me->bitstreamStallUnansweredIdrs;
+                        if (me->bitstreamStallUnansweredIdrs >= 2u &&
+                            me->bitstreamStallSinceMs != 0 &&
+                            nowMs >= me->bitstreamStallSinceMs &&
+                            nowMs - me->bitstreamStallSinceMs >= 2000ULL) {
+                            /* Multiple unanswered recovery IDRs (sent 2/4/8 s apart in a
+                             * static scene) prove the decoder is stuck despite gaps >1.5 s. */
+                            me->omxError = 1;
+                            fprintf(stderr,
+                                    "altscreen_render[qnx]: bitstream error stall after %lu unanswered IDRs (input #%lu); decoder restart required\n",
+                                    me->bitstreamStallUnansweredIdrs, me->inputSubmitted);
+                        } else if (me->bitstreamStallLastPicMs != 0 &&
+                                   (nowMs < me->bitstreamStallLastPicMs ||
+                                    nowMs - me->bitstreamStallLastPicMs > ALT_SILENT_STALL_GAP_MS)) {
+                            /* Rebase after an idle gap so the first recovery IDR after a
+                             * static pause is not killed before asynchronous decode can run. */
+                            me->bitstreamStallSinceMs = nowMs;
+                            me->bitstreamStallLastPicMs = nowMs;
+                        } else {
+                            if (me->bitstreamStallSinceMs == 0) {
+                                me->bitstreamStallSinceMs = nowMs;
+                            } else if (nowMs >= me->bitstreamStallSinceMs &&
+                                       nowMs - me->bitstreamStallSinceMs >= 2000ULL) {
+                                me->omxError = 1;
+                                fprintf(stderr,
+                                        "altscreen_render[qnx]: bitstream error stall >2000 ms after input #%lu; decoder restart required\n",
+                                        me->inputSubmitted);
+                            }
+                            me->bitstreamStallLastPicMs = nowMs;
+                        }
+                    }
+                }
+            } else if (isPic) {
+                _NoteSilentStallInputLocked(me, nalFlags, prevNonEmptyFilled, nowMs);
             }
         }
         pthread_mutex_unlock(&me->lock);
@@ -1532,6 +1889,12 @@ static int _FeedInput(ScreenSink *me, const uint8_t *data, uint32_t len, OMX_U32
         pthread_mutex_unlock(&me->lock);
     }
     return err == OMX_ErrorNone ? 0 : -1;
+}
+
+static int __attribute__((unused)) _FeedInput(ScreenSink *me, const uint8_t *data, uint32_t len,
+                                              OMX_U32 flags, uint64_t received_ms) {
+    unsigned nalFlags = (flags & OMX_BUFFERFLAG_CODECCONFIG) ? 0u : _AnnexBFlags(data, len);
+    return _FeedInputEx(me, data, len, flags, received_ms, nalFlags);
 }
 
 /* ---- sink API ------------------------------------------------------------- */
@@ -1557,8 +1920,6 @@ int av_sink_open(void) {
             (unsigned long long)(_NowMs() - begin), result);
     return result;
 }
-
-enum { NAL_PARAMETER_SET = 1, NAL_PICTURE = 2, NAL_IDR = 4 };
 
 /* A picture may contain in-band SPS/PPS as well as AUD/SEI. Recognise the
  * entire access unit; any parameter set alone does not make it config-only.
@@ -1752,40 +2113,87 @@ int av_sink_frame(const uint8_t *annexb, uint32_t len, uint64_t received_ms) {
     /* Preserve SPS/PPS across a failed decoder-start attempt.  Otherwise the
      * next IDR would be mislabeled CODECCONFIG and the retry could never decode. */
     if (!g_ss.fedConfig) {
+        int latchedError;
         if (g_ss.configLen == 0) return -1;
-        if (_FeedInput(&g_ss, g_ss.config, g_ss.configLen,
-                       OMX_BUFFERFLAG_ENDOFFRAME | OMX_BUFFERFLAG_CODECCONFIG, 0) != 0)
+        if (_FeedInputEx(&g_ss, g_ss.config, g_ss.configLen,
+                         OMX_BUFFERFLAG_ENDOFFRAME | OMX_BUFFERFLAG_CODECCONFIG, 0, 0u) != 0)
             return -1;
         g_ss.fedConfig = 1;
+        pthread_mutex_lock(&g_ss.lock);
+        latchedError = g_ss.omxError;
+        pthread_mutex_unlock(&g_ss.lock);
+        if (latchedError) {
+            fprintf(stderr,
+                    "altscreen_render[qnx]: decoder error latched on config -> immediate VIDEO_OFF + bounded restart\n");
+            return -1;
+        }
     }
     if (!isConfig) {
+        int latchedError;
         if ((nalFlags & NAL_PICTURE) && g_ss.needsIDR && !(nalFlags & NAL_IDR))
             return -1;
-        if (_FeedInput(&g_ss, annexb, len, OMX_BUFFERFLAG_ENDOFFRAME,
-                       (nalFlags & NAL_PICTURE) ? received_ms : 0) != 0)
+        if (_FeedInputEx(&g_ss, annexb, len, OMX_BUFFERFLAG_ENDOFFRAME,
+                         (nalFlags & NAL_PICTURE) ? received_ms : 0, nalFlags) != 0)
             return -1;
         if (nalFlags & NAL_IDR) g_ss.needsIDR = 0;
+        pthread_mutex_lock(&g_ss.lock);
+        latchedError = g_ss.omxError;
+        pthread_mutex_unlock(&g_ss.lock);
+        if (latchedError) {
+            fprintf(stderr,
+                    "altscreen_render[qnx]: decoder error latched on input -> immediate VIDEO_OFF + bounded restart\n");
+            return -1;
+        }
     }
     return 0;
 }
 
+/* Caller holds g_ss.lock. Check callbacksClosing BEFORE touching any field
+ * reset by teardown, and sample _NowMs() inside the lock so a concurrent ETB
+ * cannot advance silentStallLastPicMs ahead of our sample. */
+static void _PresentSnapshotLocked(int *video_ready, int *loader_ready, int *output_stalled) {
+    int ready = 0, loader = 0, stalled = 0;
+    if (!g_ss.callbacksClosing && !g_ss.omxError) {
+        ready = g_ss.started && g_ss.presentationHealthy;
+        loader = g_ss.loaderReady;
+        if (ready && g_ss.silentStallSoft) {
+            unsigned long long nowMs = _NowMs();
+            if (nowMs == 0 || g_ss.silentStallLastPicMs == 0 ||
+                nowMs < g_ss.silentStallLastPicMs ||
+                nowMs - g_ss.silentStallLastPicMs > ALT_SILENT_STALL_GAP_MS) {
+                _ClearSilentStallLocked(&g_ss);
+            } else {
+                stalled = 1;
+            }
+        }
+    }
+    if (video_ready) *video_ready = ready;
+    if (loader_ready) *loader_ready = loader;
+    if (output_stalled) *output_stalled = stalled;
+}
+
+void av_sink_present_snapshot(int *video_ready, int *loader_ready, int *output_stalled) {
+    pthread_mutex_lock(&g_ss.lock);
+    _PresentSnapshotLocked(video_ready, loader_ready, output_stalled);
+    pthread_mutex_unlock(&g_ss.lock);
+}
+
 int av_sink_video_ready(void) {
     int ready;
-    pthread_mutex_lock(&g_ss.lock);
-    /* The control thread also samples during startup/teardown. Closing is
-     * published before teardown resets fields outside the callback lock. */
-    ready = !g_ss.callbacksClosing && g_ss.started &&
-        !g_ss.omxError && g_ss.presentationHealthy;
-    pthread_mutex_unlock(&g_ss.lock);
+    av_sink_present_snapshot(&ready, NULL, NULL);
     return ready;
 }
 
+int av_sink_output_stalled(void) {
+    int stalled;
+    av_sink_present_snapshot(NULL, NULL, &stalled);
+    return stalled;
+}
+
 int av_sink_loader_ready(void) {
-    int ready;
-    pthread_mutex_lock(&g_ss.lock);
-    ready = !g_ss.callbacksClosing && !g_ss.omxError && g_ss.loaderReady;
-    pthread_mutex_unlock(&g_ss.lock);
-    return ready;
+    int loader;
+    av_sink_present_snapshot(NULL, &loader, NULL);
+    return loader;
 }
 
 void av_sink_set_layout(int mode, int style, int rawSkin) {

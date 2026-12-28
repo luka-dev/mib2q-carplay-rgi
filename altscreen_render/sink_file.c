@@ -80,6 +80,13 @@ int av_sink_video_ready(void) {
 }
 
 int av_sink_loader_ready(void) { return 0; }
+int av_sink_output_stalled(void) { return 0; }
+void av_sink_present_snapshot(int *video_ready, int *loader_ready, int *output_stalled) {
+    int ready = av_sink_video_ready();
+    if (video_ready) *video_ready = ready;
+    if (loader_ready) *loader_ready = 0;
+    if (output_stalled) *output_stalled = 0;
+}
 
 void av_sink_session_end(void) {
     pthread_mutex_lock(&g_ready_lock);

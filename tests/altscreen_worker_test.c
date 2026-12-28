@@ -34,7 +34,13 @@ int av_sink_frame_ex(const uint8_t *b, uint32_t n, uint64_t stamp, const alt_fra
 }
 void av_sink_session_end(void) { }
 int av_sink_loader_ready(void) { return 0; }
+int av_sink_output_stalled(void) { return 0; }
 int av_sink_video_ready(void) { return 0; }
+void av_sink_present_snapshot(int *v, int *l, int *s) {
+    if (v) *v = 0;
+    if (l) *l = 0;
+    if (s) *s = 0;
+}
 const char *av_sink_omx_stage(void) { return 0; }
 void av_sink_fatal_exit(int code, const char *reason) {
     /* test seam: remember the last watchdog death instead of exiting */
@@ -85,9 +91,43 @@ int main(void) {
     assert(read(replacement[1], &byte, 1) == 1 && byte == fresh);
     assert(decode_queue_frame(next, &fresh, 1) == 0);
     wait_for_calls(2);
+    /* Idle-to-work burst after >20 s static scene must NOT charge idle time to
+     * workerStuck fatal 90 when the worker was idle with an empty queue. */
     decode_queue_end(next);
     close(replacement[0]); close(replacement[1]);
     decode_worker_stop();
+    {
+        int idle_pair[2];
+        uint32_t idle_gen;
+        g_decode_stop = 0; /* worker intentionally stopped to test burst before schedule */
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, idle_pair) == 0);
+        idle_gen = decode_queue_begin(idle_pair[0]);
+        assert(idle_gen);
+        pthread_mutex_lock(&g_decode_lock);
+        g_decode_worker_busy = 0;
+        decode_queue_clear_locked();
+        g_decode_last_progress_ms = decode_now_ms() > 25000ULL ? decode_now_ms() - 25000ULL : 1ULL;
+        pthread_mutex_unlock(&g_decode_lock);
+        last_fatal_code = 0;
+        last_fatal_reason = NULL;
+        assert(decode_queue_frame(idle_gen, &fresh, 1) == 0);
+        assert(decode_queue_frame(idle_gen, &fresh, 1) == 0);
+        assert(decode_queue_frame(idle_gen, &fresh, 1) == 0);
+        assert(last_fatal_code == 0);
+        /* Whereas a genuinely busy worker stuck >20 s still triggers fatal 90. */
+        pthread_mutex_lock(&g_decode_lock);
+        g_decode_worker_busy = 1;
+        g_decode_last_progress_ms = decode_now_ms() > 25000ULL ? decode_now_ms() - 25000ULL : 1ULL;
+        pthread_mutex_unlock(&g_decode_lock);
+        assert(decode_queue_frame(idle_gen, &fresh, 1) == 0);
+        assert(last_fatal_code == 90);
+        pthread_mutex_lock(&g_decode_lock);
+        g_decode_worker_busy = 0;
+        decode_queue_clear_locked();
+        decode_pool_clear_locked();
+        pthread_mutex_unlock(&g_decode_lock);
+        close(idle_pair[0]); close(idle_pair[1]);
+    }
     assert(sink_calls == 2 && last_byte == fresh); /* old dependent pictures never reached the sink */
     alarm(0);
     puts("altscreen_worker_test: sink failure -> queue discard + EOF, stale failure and new generation PASS");

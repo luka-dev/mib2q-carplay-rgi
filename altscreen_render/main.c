@@ -466,6 +466,7 @@ static int decode_queue_frame_ex(uint32_t generation, const uint8_t *data, uint3
          * generation (socket shutdown, decoder teardown, PRISM loader): every
          * stall of a second became a 1.7 s black cluster in the car.  Never
          * filter decoded output age, a final frame, or an idle static scene. */
+        int was_idle = !g_decode_worker_busy && g_decode_items == 0;
         backlogged = alt_queue_has_backlog(
             g_decode_steady, g_decode_items,
             g_decode_head ? decode_origin_ms(g_decode_head, nowMs) : 0, nowMs);
@@ -473,8 +474,14 @@ static int decode_queue_frame_ex(uint32_t generation, const uint8_t *data, uint3
             dropped = decode_queue_drop_frames_locked();
         result = decode_queue_push_ex_locked(DECODE_FRAME, generation, data, len, meta,
                                              owned, owned_cap);
-        if (result == 0 && len)
-            g_decode_latest_input_ms = decode_origin_ms(g_decode_tail, nowMs);
+        if (result == 0) {
+            /* Do not charge static-scene idle time to workerStuck when a fresh
+             * burst arrives before the idle worker thread is scheduled. */
+            if (was_idle && nowMs != 0)
+                g_decode_last_progress_ms = nowMs;
+            if (len)
+                g_decode_latest_input_ms = decode_origin_ms(g_decode_tail, nowMs);
+        }
         if (backlogged && !g_decode_backlog_reported) {
             g_decode_backlog_reported = 1;
             report = 1;
@@ -569,7 +576,7 @@ static int decode_startup_drained_locked(int ready, uint64_t now) {
 }
 
 static int decode_presentation_state(void) {
-    int ready, loader = 0, current, backlogged = 0;
+    int ready = 0, loader = 0, current, backlogged = 0, soft_stalled = 0;
     uint32_t generation;
     pthread_mutex_lock(&g_decode_lock);
     /* Keep the generation and sink snapshot together. The sink readiness lock
@@ -577,8 +584,11 @@ static int decode_presentation_state(void) {
      * or queued END must never make a new/unconnected stream appear ready. */
     current = !g_decode_stop && !g_decode_failed && g_decode_client_fd >= 0 &&
         g_decode_active_generation == g_decode_generation;
-    ready = current && av_sink_video_ready();
-    if (current && !ready) loader = av_sink_loader_ready();
+    if (current) {
+        av_sink_present_snapshot(&ready, &loader, &soft_stalled);
+        if (ready) loader = 0;
+        else soft_stalled = 0;
+    }
     {
         uint64_t now = decode_now_ms();
         if (!g_decode_steady && decode_startup_drained_locked(ready, now))
@@ -588,10 +598,10 @@ static int decode_presentation_state(void) {
             alt_queue_has_backlog(g_decode_steady, g_decode_items,
                                   g_decode_head ? decode_origin_ms(g_decode_head, now) : 0, now);
     }
-    /* STATUS 0 while backlogged makes the hook request an IDR (its recovery
-     * policy, no link change); the video stays ON and the generation stays
-     * valid: see decode_queue_frame_ex. */
-    decode_health_send_locked(backlogged ? 0 : ready);
+    /* STATUS 0 while backlogged or silently output-stalled makes the hook
+     * request an IDR (its recovery policy, no link change); the video stays ON
+     * and the generation stays valid: see decode_queue_frame_ex. */
+    decode_health_send_locked((backlogged || soft_stalled) ? 0 : ready);
     pthread_mutex_unlock(&g_decode_lock);
     (void)generation;
     return ready ? ALT_PRESENT_VIDEO : (loader ? ALT_PRESENT_LOADER : ALT_PRESENT_OFF);

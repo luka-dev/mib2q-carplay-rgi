@@ -37,6 +37,15 @@ int  av_sink_video_ready(void);
 /* A fresh waiting frame was posted for the current session. False at teardown
  * and after video takes over; the control channel also fences decode generations. */
 int  av_sink_loader_ready(void);
+/* True when a running, ready decoder has stopped producing decoded output
+ * while picture frames are actively arriving (soft stage). Keeps Java VIDEO_ON
+ * intact while main.c sends STATUS 0 so the hook requests a fresh IDR. Auto-
+ * expires once picture input goes idle. */
+int  av_sink_output_stalled(void);
+/* Atomic locked snapshot of (video_ready, loader_ready, output_stalled) so
+ * control-thread health publishing never splits readiness from teardown or
+ * soft-stall state. Any output pointer may be NULL. */
+void av_sink_present_snapshot(int *video_ready, int *loader_ready, int *output_stalled);
 
 enum { ALT_PRESENT_OFF = 0, ALT_PRESENT_VIDEO = 1, ALT_PRESENT_LOADER = 2 };
 

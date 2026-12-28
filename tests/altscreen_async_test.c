@@ -141,11 +141,63 @@ int main(void) {
     altav_shutdown_if_owner(1);
     assert(altav_is_owner(2));
     assert(!altav_enqueue_config(2, config, sizeof(config)));
+    /* WAIT_IDR race (#250): if forwarder fails between receiver's take_failure
+     * and admission of an IDR, admitting that IDR into the new epoch must
+     * consume the matching failure atomically while keeping recovery active. */
     {
         alt_frame_meta_t m = {0};
+        alt_avcc_frame_t prepared;
+        uint8_t *buf = malloc(sizeof(idr));
+        uint32_t cap = sizeof(idr);
+        assert(buf);
+        pthread_mutex_lock(&g_forward.lock);
+        av_fail_locked(2, 1);
+        /* Hold forwarder connect briefly while asserting queue/failure atomicity. */
+        g_forward.recovery.connect_due_us = alt_timing_now_us() + 10000000u;
+        assert(g_forward.failure == 2 && g_forward.need_idr && g_forward.recovery.active);
+        pthread_mutex_unlock(&g_forward.lock);
+        /* A P-frame while failed must be rejected and preserve the failure flag. */
+        memcpy(buf, delta, sizeof(delta));
+        assert(!alt_avcc_prepare(buf, sizeof(delta), 4, 1, &prepared));
         m.sequence = 1;
         m.received_us = alt_timing_now_us();
-        assert(!altav_enqueue_frame(2, idr, sizeof(idr), 4, &m));
+        assert(altav_enqueue_owned(2, &buf, &cap, &prepared, &m) == -1);
+        pthread_mutex_lock(&g_forward.lock);
+        assert(g_forward.failure == 2 && g_forward.need_idr);
+        pthread_mutex_unlock(&g_forward.lock);
+        /* An IDR entering the new epoch atomically clears the matching failure
+         * (preventing a stale WAIT_IDR gate closure on the next P-frame), while
+         * recovery stays active until healthy presentation. */
+        if (cap < sizeof(idr)) {
+            buf = realloc(buf, sizeof(idr));
+            assert(buf);
+            cap = sizeof(idr);
+        }
+        memcpy(buf, idr, sizeof(idr));
+        assert(!alt_avcc_prepare(buf, sizeof(idr), 4, 1, &prepared));
+        m.sequence = 2;
+        m.received_us = alt_timing_now_us();
+        assert(altav_enqueue_owned(2, &buf, &cap, &prepared, &m) == 0);
+        assert(!altav_take_failure(2));
+        pthread_mutex_lock(&g_forward.lock);
+        assert(!g_forward.need_idr && g_forward.recovery.active);
+        /* A later failure AFTER IDR admission must still be reported. */
+        av_fail_locked(2, 1);
+        g_forward.recovery.connect_due_us = 0;
+        pthread_mutex_unlock(&g_forward.lock);
+        assert(altav_take_failure(2));
+        /* Final IDR for the 3rd server connection expected by server(). */
+        if (cap < sizeof(idr)) {
+            buf = realloc(buf, sizeof(idr));
+            assert(buf);
+            cap = sizeof(idr);
+        }
+        memcpy(buf, idr, sizeof(idr));
+        assert(!alt_avcc_prepare(buf, sizeof(idr), 4, 1, &prepared));
+        m.sequence = 3;
+        m.received_us = alt_timing_now_us();
+        assert(altav_enqueue_owned(2, &buf, &cap, &prepared, &m) == 0);
+        free(buf);
     }
     pthread_join(thread, NULL);
     altav_shutdown();
