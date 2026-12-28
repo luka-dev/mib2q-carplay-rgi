@@ -126,7 +126,12 @@ static void *alt_command_worker_main(void *unused) {
             (void)alt_dispatch_zoom(&zoom);
             continue;
         }
-        rc = alt_send_locked_for_gen(item.gen, item.cmd, item.completion, item.ctx);
+        /* A recovery request can enter the queue while stopUI is awaiting
+         * its ACK. Recheck at dispatch before committing the SDK call. */
+        if (item.key == ALT_COMMAND_IDR && altav_keyframes_paused(item.gen))
+            rc = ALT_CMD_SUPERSEDED;
+        else
+            rc = alt_send_locked_for_gen(item.gen, item.cmd, item.completion, item.ctx);
         alt_command_dispose(&item, rc, rc != 0);
         alt_ui_flush_deferred_retry();
     }
@@ -158,7 +163,7 @@ static uint64_t g_alt_cmd_ui_seq;
  * generation. Guard these fields with g_alt_cmd_lock. */
 static int g_alt_map_hidden;
 static uint32_t g_alt_stop_gen, g_alt_stop_token, g_alt_resume_gen;
-static int g_alt_stop_acked, g_alt_resume_retried, g_alt_resume_deferred, g_alt_resume_failed;
+static int g_alt_resume_retried, g_alt_resume_deferred, g_alt_resume_failed;
 static unsigned alt_command_evict_show_ui_locked(alt_cmd_item_t out[ALT_COMMAND_CAPACITY]) {
     unsigned i, w = 0, evicted = 0;
     for (i = 0; i < g_alt_commands.count; ++i) {
@@ -231,7 +236,7 @@ static int alt_send_async_for_gen_key_seq(uint32_t gen, void *cmd, void *complet
         /* Recheck at admission: a builder can race a tab switch. Layout,
          * suggestion and RGI changes cannot wake a hidden map. */
         if ((key == ALT_COMMAND_SHOW_UI && g_alt_map_hidden) ||
-            (key == ALT_COMMAND_IDR && g_alt_stop_acked && g_alt_stop_gen == gen) ||
+            (key == ALT_COMMAND_IDR && altav_keyframes_paused(gen)) ||
             (key == ALT_COMMAND_STOP_UI && (!g_alt_map_hidden || g_alt_stop_gen == gen))) {
             rc = ALT_CMD_SUPERSEDED;
         } else if (key == ALT_COMMAND_NIGHT_MODE && seq != 0 &&
@@ -272,7 +277,7 @@ static int alt_send_async_for_gen_key_seq(uint32_t gen, void *cmd, void *complet
                 /* A rejected stale producer must not invalidate a newer stop's ACK. */
                 g_alt_stop_token = (uint32_t)(uintptr_t)item.ctx;
                 g_alt_stop_gen = gen;
-                g_alt_stop_acked = 0;
+                altav_pause_keyframes(0);
             }
         }
     }

@@ -645,12 +645,22 @@ static void av_fail_locked(uint32_t gen, int transport) {
     av_pending_clear_locked();
     alt_recovery_fault(&g_forward.recovery, alt_timing_now_us(), transport);
 }
+/* A single generation tag avoids nesting the command and forward locks.
+ * A replacement receiver is never paused by the previous phone's ACK. */
+static uint32_t av_paused_gen;
+void altav_pause_keyframes(uint32_t gen) {
+    __atomic_store_n(&av_paused_gen, gen, __ATOMIC_RELEASE);
+}
+int altav_keyframes_paused(uint32_t gen) {
+    return gen && __atomic_load_n(&av_paused_gen, __ATOMIC_ACQUIRE) == gen;
+}
 static void av_request_recovery(uint32_t gen) {
     void (*cb)(uint32_t, void *) = NULL;
     void *context = NULL;
     pthread_mutex_lock(&g_forward.lock);
     if (gen && gen == g_forward.generation && g_forward.open && g_forward.enabled &&
         !g_forward.stop && g_forward.recovery.active && g_forward.failed_cb &&
+        !altav_keyframes_paused(gen) &&
         alt_recovery_request(&g_forward.recovery, gen, ALT_KEYFRAME_RECOVERY,
                              alt_timing_now_us())) {
         cb = g_forward.failed_cb;
@@ -974,7 +984,8 @@ out:
 int altav_keyframe_permit(uint32_t gen, unsigned kind) {
     int permit = 0;
     pthread_mutex_lock(&g_forward.lock);
-    if (gen == g_forward.generation && g_forward.open && g_forward.enabled && !g_forward.stop)
+    if (gen == g_forward.generation && g_forward.open && g_forward.enabled && !g_forward.stop &&
+        !altav_keyframes_paused(gen))
         permit = alt_recovery_request(&g_forward.recovery, gen, kind, alt_timing_now_us());
     pthread_cond_signal(g_forward.cond);
     pthread_mutex_unlock(&g_forward.lock);

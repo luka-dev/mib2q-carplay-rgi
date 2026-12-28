@@ -21,6 +21,7 @@ static uint64_t test_night_seq;
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t test_cond = PTHREAD_COND_INITIALIZER;
 static int hold, entered, fail_view, fail_show_ui, reject_stop_ui;
+static int queue_idr_before_stop_ack, saturate_on_reject;
 static struct {
     char type[48], url[128];
     int value, session;
@@ -167,6 +168,11 @@ static int dict_integer(void *dict, const void *key, int64_t value) {
     release_object(number);
     return 0;
 }
+static uint32_t paused_gen;
+void altav_pause_keyframes(uint32_t gen) { __atomic_store_n(&paused_gen, gen, __ATOMIC_RELEASE); }
+int altav_keyframes_paused(uint32_t gen) {
+    return gen && __atomic_load_n(&paused_gen, __ATOMIC_ACQUIRE) == gen;
+}
 int altav_keyframe_permit(uint32_t gen, unsigned kind) {
     (void)gen;
     return kind == ALT_KEYFRAME_UI;
@@ -186,6 +192,20 @@ hook_result_t bus_send(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     pthread_cond_broadcast(&test_cond);
     pthread_mutex_unlock(&test_lock);
     return 0;
+}
+static void fill_urgent_queue(void) {
+    fake_cf_t *busy = make_object();
+    snprintf(busy->type, sizeof(busy->type), "busy");
+    pthread_mutex_lock(&g_alt_cmd_lock);
+    for (unsigned i = 0; i < ALT_COMMAND_CAPACITY; ++i) {
+        alt_cmd_item_t item = { .gen = 1, .cmd = retain_object(busy), .key = ALT_COMMAND_IDR };
+        alt_cmd_item_t replaced;
+        int replaced_any;
+        assert(!alt_command_offer(&g_alt_commands, item, &replaced, &replaced_any));
+        assert(!replaced_any);
+    }
+    pthread_mutex_unlock(&g_alt_cmd_lock);
+    release_object(busy);
 }
 static int send_command(void *session, void *command, void *completion, void *ctx) {
     fake_cf_t *s = session, *c = command;
@@ -219,8 +239,18 @@ static int send_command(void *session, void *command, void *completion, void *ct
     }
     pthread_cond_broadcast(&test_cond);
     pthread_mutex_unlock(&test_lock);
+    if (result && saturate_on_reject && !strcmp(c->type, "showUI")) {
+        saturate_on_reject = 0;
+        fill_urgent_queue();
+    }
     if (!result && completion) {
         int status = !strcmp(c->type, "stopUI") && reject_stop_ui ? -6700 : 0;
+        if (queue_idr_before_stop_ack && !strcmp(c->type, "stopUI")) {
+            /* Recovery races the phone's reply while the worker is still
+             * inside SendCommand. Admission is valid until the ACK. */
+            queue_idr_before_stop_ack = 0;
+            assert(!alt_send_cluster_idr_raw(1, "coordinated-recovery"));
+        }
         ((void (*)(int, void *, void *))completion)(status, NULL, ctx);
     }
     return result;
@@ -832,13 +862,35 @@ int main(void) {
         uint8_t off = 0, on = 1, bad = 2;
         unsigned shown, start;
         expect_show_ui_total(0, &shown);
-        start = sent_count;
         setenv("ALTSCREEN_PAUSE_HIDDEN", "0", 1);
         map_visible_on_cmd(0, 0, &off, 1, NULL);
         setenv("ALTSCREEN_PAUSE_HIDDEN", "1", 1);
         map_visible_on_cmd(0, 0, &bad, 1, NULL);
         map_visible_on_cmd(0, 0, &off, 0, NULL);
         assert(!g_alt_map_hidden);
+
+        /* Reject the Right prime. Fail its Left fallback by either an
+         * allocation failure or a full queue. Neither has a completion.
+         * One visible report must still recover with a single bounded retry. */
+        for (int full = 0; full <= 1; ++full) {
+            map_visible_on_cmd(0, 0, &off, 1, NULL);
+            expect_show_ui_total(shown, NULL);
+            assert(altav_keyframes_paused(1));
+            block_worker();
+            map_visible_on_cmd(0, 0, &on, 1, NULL);
+            fail_show_ui = 1;
+            fault_hit = 0;
+            fail_allocation_at = !full;
+            saturate_on_reject = full;
+            unblock_worker();
+            assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_OFF_RIGHT));
+            assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_OFF_RIGHT));
+            assert(!strcmp(wait_show_ui(++shown), ALT_CLUSTER_URL_RGI_OFF_LEFT));
+            expect_show_ui_total(shown, NULL);
+            assert((full ? !saturate_on_reject : fault_hit) && g_alt_resume_retried && !g_alt_resume_gen);
+        }
+
+        start = sent_count;
         block_worker();
         assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "suggestUI"));
         map_visible_on_cmd(0, 0, &off, 1, NULL);
@@ -846,17 +898,20 @@ int main(void) {
         alt_rgi_active_set(1);
         alt_kick_show_ui(1);
         assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "suggestUI"));
-        assert(!g_alt_stop_acked);
+        assert(!altav_keyframes_paused(1));
+        queue_idr_before_stop_ack = 1;
         unblock_worker();
         pthread_mutex_lock(&test_lock);
         while (entered) pthread_cond_wait(&test_cond, &test_lock);
         pthread_mutex_unlock(&test_lock);
         expect_show_ui_total(shown, NULL);
         unsigned stops = 0;
-        for (unsigned i = start; i < sent_count; ++i)
+        for (unsigned i = start; i < sent_count; ++i) {
             if (!strcmp(sent[i].type, "stopUI")) ++stops;
-        assert(stops == 1);
-        assert(g_alt_stop_acked);
+            assert(strcmp(sent[i].type, "forceKeyFrame"));
+        }
+        assert(stops == 1 && !queue_idr_before_stop_ack);
+        assert(altav_keyframes_paused(1));
         assert(alt_send_cluster_idr_raw(1, "coordinated-recovery") == ALT_CMD_SUPERSEDED);
         map_visible_on_cmd(0, 0, &on, 1, NULL);
         map_visible_on_cmd(0, 0, &on, 1, NULL);
@@ -888,19 +943,19 @@ int main(void) {
         map_visible_on_cmd(0, 0, &off, 1, NULL);
         expect_show_ui_total(shown, NULL);
         uint32_t rejected = g_alt_stop_token;
-        assert(!g_alt_stop_gen && !g_alt_stop_acked);
+        assert(!g_alt_stop_gen && !altav_keyframes_paused(1));
         assert(!alt_send_cluster_idr_raw(1, "coordinated-recovery"));
         reject_stop_ui = 0;
         block_worker();
         map_visible_on_cmd(0, 0, &off, 1, NULL);
         alt_stopui_done(0, NULL, (void *)(uintptr_t)rejected);
-        assert(!g_alt_stop_acked);
+        assert(!altav_keyframes_paused(1));
         unblock_worker();
         pthread_mutex_lock(&test_lock);
         while (entered) pthread_cond_wait(&test_cond, &test_lock);
         pthread_mutex_unlock(&test_lock);
         expect_show_ui_total(shown, NULL);
-        assert(g_alt_stop_acked);
+        assert(altav_keyframes_paused(1));
         /* A failed builder never receives a completion. After one bounded
          * retry an identical LVDS Status can safely wake the map. */
         fail_string = "url";
@@ -916,18 +971,7 @@ int main(void) {
         map_visible_on_cmd(0, 0, &off, 1, NULL);
         expect_show_ui_total(shown, NULL);
         block_worker();
-        fake_cf_t *busy = make_object();
-        snprintf(busy->type, sizeof(busy->type), "busy");
-        pthread_mutex_lock(&g_alt_cmd_lock);
-        for (unsigned i = 0; i < ALT_COMMAND_CAPACITY; ++i) {
-            alt_cmd_item_t item = { .gen = 1, .cmd = retain_object(busy), .key = ALT_COMMAND_IDR };
-            alt_cmd_item_t replaced;
-            int replaced_any;
-            assert(!alt_command_offer(&g_alt_commands, item, &replaced, &replaced_any));
-            assert(!replaced_any);
-        }
-        pthread_mutex_unlock(&g_alt_cmd_lock);
-        release_object(busy);
+        fill_urgent_queue();
         map_visible_on_cmd(0, 0, &on, 1, NULL);
         assert(g_alt_resume_deferred);
         unblock_worker();
@@ -940,7 +984,7 @@ int main(void) {
             uint8_t zone[3] = {rejected ? ALT_ZONE_FULLSCREEN : ALT_ZONE_SPORTSCREEN, 0, 0};
             map_visible_on_cmd(0, 0, &off, 1, NULL);
             expect_show_ui_total(shown, NULL);
-            assert(g_alt_stop_acked);
+            assert(altav_keyframes_paused(1));
             block_worker();
             map_visible_on_cmd(0, 0, &on, 1, NULL);
             fail_view = rejected;
@@ -957,7 +1001,7 @@ int main(void) {
                              edge == 1 ? ALT_LAYOUT_RIGHT : ALT_LAYOUT_LEFT, 0, 0};
             map_visible_on_cmd(0, 0, &off, 1, NULL);
             expect_show_ui_total(shown, NULL);
-            assert(g_alt_stop_acked);
+            assert(altav_keyframes_paused(1));
             if (!edge) alt_rgi_active_set(0);
             block_worker();
             map_visible_on_cmd(0, 0, &on, 1, NULL);
@@ -1022,13 +1066,13 @@ int main(void) {
         block_worker();
         cf_ret = reconnect_on_stop;
         assert(alt_ship(3, "stopUI", alt_params_new(1)) == kUnsupportedErr);
-        assert(g_alt_stop_gen == 4 && !g_alt_stop_acked);
+        assert(g_alt_stop_gen == 4 && !altav_keyframes_paused(4));
         unblock_worker();
         pthread_mutex_lock(&test_lock);
         while (entered) pthread_cond_wait(&test_cond, &test_lock);
         pthread_mutex_unlock(&test_lock);
         expect_show_ui_total(shown, NULL);
-        assert(g_alt_stop_acked);
+        assert(altav_keyframes_paused(4));
         alt_layout_set(ALT_LAYOUT_RIGHT);
         /* Last rapid area change selected classic. Its cards stay centered
          * regardless of the fullscreen preference. */

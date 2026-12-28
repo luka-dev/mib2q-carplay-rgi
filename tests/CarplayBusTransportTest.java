@@ -200,6 +200,8 @@ public final class CarplayBusTransportTest {
         set(bus, "out", new ByteArrayOutputStream());
         /* Enqueue an ACK first, then overflow the 32-slot queue with non-ACK traffic. */
         check(bus.sendBinary(CarplayBus.CMD_AUDIO_TYPE_ACK, new byte[] {4}), "enqueue ACK");
+        check(bus.sendBinaryForGeneration(1, CarplayBus.CMD_ALT_MAP_VISIBLE, new byte[] {0}), "enqueue hide");
+        check(bus.sendBinaryForGeneration(1, CarplayBus.CMD_ALT_MAP_VISIBLE, new byte[] {1}), "enqueue resume");
         for (int i = 0; i < 35; i++) {
             check(bus.sendBinary(CarplayBus.CMD_ALT_ZOOM, new byte[] {(byte)i}), "enqueue zoom");
         }
@@ -207,7 +209,7 @@ public final class CarplayBusTransportTest {
         int head = ((Integer)get(bus, "writeHead")).intValue();
         int count = ((Integer)get(bus, "writeCount")).intValue();
         check(count == 32, "queue should stay at capacity 32, got " + count);
-        int ackCount = 0;
+        int ackCount = 0, maps = 0;
         for (int i = 0; i < count; i++) {
             Object pw = q[(head + i) % q.length];
             Field tf = pw.getClass().getDeclaredField("type");
@@ -216,9 +218,15 @@ public final class CarplayBusTransportTest {
             if (t == CarplayBus.CMD_AUDIO_TYPE_ACK) {
                 ackCount++;
                 check(i == 0, "ACK should retain FIFO position at head, got idx=" + i);
+            } else if (t == CarplayBus.CMD_ALT_MAP_VISIBLE) {
+                maps++;
+                Field packet = pw.getClass().getDeclaredField("packet");
+                packet.setAccessible(true);
+                check(((byte[])packet.get(pw))[CarplayBus.HEADER_SIZE] == 1, "stale pause survived overflow");
             }
         }
         check(ackCount == 1, "CMD_AUDIO_TYPE_ACK must survive non-ACK queue overflow");
+        check(maps == 1, "losing the final resume can leave the cluster paused");
     }
 
     private static void overlappingStopStartWithSlowClientClose() throws Exception {

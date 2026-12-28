@@ -3076,7 +3076,7 @@ static void alt_stopui_done(int status, void *resp, void *ctx)
     (void)resp;
     pthread_mutex_lock(&g_alt_cmd_lock);
     if (g_alt_map_hidden && g_alt_stop_gen && g_alt_stop_token == token) {
-        g_alt_stop_acked = status == 0;
+        altav_pause_keyframes(status == 0 ? g_alt_stop_gen : 0);
         if (status) g_alt_stop_gen = 0;
     }
     pthread_mutex_unlock(&g_alt_cmd_lock);
@@ -3117,6 +3117,29 @@ static void alt_resume_failed(uint32_t gen)
     }
     pthread_mutex_unlock(&g_alt_cmd_lock);
     alt_resume_flush();
+}
+
+static void alt_showui_followup(uint32_t gen, uint64_t seq, const char *reason)
+{
+    if (!gen || !alt_generation_is_current(gen) || !alt_user_enable_get() ||
+        alt_zone_mode_get() != ALT_ZONE_FULLSCREEN || alt_ui_intent_get() != seq)
+        return;
+    const char *want_url = alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN);
+    if (!alt_show_ui_needs_auto_prime(ALT_ZONE_FULLSCREEN, want_url))
+        return;
+    int rc = alt_show_ui_url(gen, ALT_ZONE_FULLSCREEN, want_url, reason, 0, seq);
+    if (rc && rc != ALT_CMD_SUPERSEDED && alt_ui_intent_get() == seq && alt_resume_needed(gen)) {
+        /* There will be no completion to wake the map. The bounded resume
+         * retry also rechecks capacity in case the worker already drained. */
+        alt_resume_failed(gen);
+    } else if (rc == kNoResourcesErr) {
+        pthread_mutex_lock(&g_alt_ui_lock);
+        if (g_alt_ui_intent_seq == seq) {
+            g_alt_ui_retry_gen = gen;
+            g_alt_ui_retry_seq = seq;
+        }
+        pthread_mutex_unlock(&g_alt_ui_lock);
+    }
 }
 
 /* showUI passes a ring token in ctx (heap-free, full 32-bit gen + 64-bit intent_seq).
@@ -3182,25 +3205,8 @@ static void alt_showui_done(int status, void *resp, void *ctx)
     }
     if (!valid || !info.chain_followup || status == ALT_CMD_SUPERSEDED)
         return;
-    if (!info.gen || !alt_generation_is_current(info.gen) ||
-        !alt_user_enable_get() || alt_zone_mode_get() != ALT_ZONE_FULLSCREEN)
-        return;
-    if (alt_ui_intent_get() != info.intent_seq)
-        return;
-    const char *want_url = alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN);
-    if (!alt_show_ui_needs_auto_prime(ALT_ZONE_FULLSCREEN, want_url))
-        return;
-    int rc = alt_show_ui_url(info.gen, ALT_ZONE_FULLSCREEN, want_url,
-                             status == 0 ? "eta-settle" : "eta-prime-fallback",
-                             0, info.intent_seq);
-    if (rc == kNoResourcesErr) {
-        pthread_mutex_lock(&g_alt_ui_lock);
-        if (g_alt_ui_intent_seq == info.intent_seq) {
-            g_alt_ui_retry_gen = info.gen;
-            g_alt_ui_retry_seq = info.intent_seq;
-        }
-        pthread_mutex_unlock(&g_alt_ui_lock);
-    }
+    alt_showui_followup(info.gen, info.intent_seq,
+                        status == 0 ? "eta-settle" : "eta-prime-fallback");
 }
 
 static void alt_ui_flush_deferred_retry(void)
@@ -3216,21 +3222,7 @@ static void alt_ui_flush_deferred_retry(void)
         g_alt_ui_retry_seq = 0;
     }
     pthread_mutex_unlock(&g_alt_ui_lock);
-    if (!gen || !alt_generation_is_current(gen) || !alt_user_enable_get() ||
-        alt_zone_mode_get() != ALT_ZONE_FULLSCREEN || alt_ui_intent_get() != seq)
-        return;
-    const char *want_url = alt_cluster_url_for_mode(ALT_ZONE_FULLSCREEN);
-    if (!alt_show_ui_needs_auto_prime(ALT_ZONE_FULLSCREEN, want_url))
-        return;
-    int rc = alt_show_ui_url(gen, ALT_ZONE_FULLSCREEN, want_url, "eta-retry", 0, seq);
-    if (rc == kNoResourcesErr) {
-        pthread_mutex_lock(&g_alt_ui_lock);
-        if (g_alt_ui_intent_seq == seq) {
-            g_alt_ui_retry_gen = gen;
-            g_alt_ui_retry_seq = seq;
-        }
-        pthread_mutex_unlock(&g_alt_ui_lock);
-    }
+    if (gen) alt_showui_followup(gen, seq, "eta-retry");
 }
 
 /* new params dict (uuid preset when wantUuid); NULL if CF syms not ready. */
@@ -3752,7 +3744,7 @@ static void alt_map_visibility_set(int hidden, uint32_t observed_gen)
     g_alt_resume_gen = 0;
     g_alt_resume_retried = g_alt_resume_deferred = g_alt_resume_failed = 0;
     g_alt_stop_gen = 0;
-    g_alt_stop_acked = 0;
+    altav_pause_keyframes(0);
     pthread_mutex_unlock(&g_alt_cmd_lock);
     (void)alt_ui_intent_bump();
     /* A replacement session may already have seen its first IDR with the
@@ -3925,6 +3917,10 @@ static void altscreen_init(void)
     bus_on(CMD_ALT_RGI, rgi_on_cmd, NULL);
     bus_on(CMD_ALT_CFG, cfg_on_cmd, NULL);
     bus_on(CMD_ALT_MAP_VISIBLE, map_visible_on_cmd, NULL);
+    /* Modules register before bus_init. The empty sticky request is replayed
+     * in each connection's snapshot, including after a Java restart. */
+    if (env_on("ALTSCREEN_PAUSE_HIDDEN"))
+        bus_send(EVT_ALT_MAP_SUB, BUS_FLAG_STICKY, NULL, 0);
     LOG_INFO(LOG_MODULE, "AltScreen injector loaded (control negotiation + self-contained stream 111; cluster ZOOM/ZONE/RGI registered; NIGHT mirrored from stock /info + SetNightMode)");
 }
 

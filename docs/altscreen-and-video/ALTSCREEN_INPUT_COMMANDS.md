@@ -22,21 +22,25 @@ on the vehicle during this work.[^validation]
 ## Optional pause outside the map tab (#200)
 
 `ALTSCREEN_PAUSE_HIDDEN=1` opts into a phone-side cluster pause. The default
-is off. After a stock Fct44 update, Java replays the main LVDS visibility
-bit as sticky `CMD_ALT_MAP_VISIBLE` (0x0121, one byte, 0 hidden or 1 visible).
-The supplementary KDK plane can change independently. Until the first
-report, the hook leaves the map visible.
+is off. Only an enabled hook requests visibility through a sticky, empty
+`EVT_ALT_MAP_SUB` (0x004B) in its connection snapshot. Java sends the last
+known stock Fct44 main LVDS bit, then subsequent updates, to that connection
+as `CMD_ALT_MAP_VISIBLE` (0x0121, one byte, 0 hidden or 1 visible). A new
+connection must subscribe again. The supplementary KDK plane can change
+independently. Until the first report, the hook leaves the map visible.
 
 On hide the normal command worker sends `stopUI` with the cluster UUID.
 Layout and guidance changes still update the desired URL. Cluster recovery
 requests are suppressed only after a successful stop acknowledgement.
+Hidden frames then consume no further keyframe retry budget.
 On return the hook sends the current `showUI`, preserving ETA priming, and
 requests a keyframe after acceptance through the existing rate limiter.
 The main screen, navigation data and decoder lifecycle are unchanged.
 
 Host checks use the stock Java listener and a simulated command endpoint.
-They cover duplicate and invalid reports, a hidden start, rapid tab changes,
-late and rejected acknowledgements, a full queue and allocation failures.
+They cover opt-in and reconnect, duplicate and invalid reports, a hidden
+start, rapid tab changes, late and rejected acknowledgements, full queues
+and allocation failures during recovery.
 Before enabling by default, measure stream 111 arrivals and phone load while
 switching between map, music and trip tabs. Check resume with active guidance,
 different maps, a reconnect and a changed layout. An ACK alone cannot prove
