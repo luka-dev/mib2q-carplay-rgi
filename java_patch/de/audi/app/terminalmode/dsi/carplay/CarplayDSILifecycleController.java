@@ -1764,6 +1764,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                             this.this$0.announcementAudible());
                     } catch (Throwable t) {
                         hook = false;
+                        try { com.luka.carplay.core.NavPromptMixing.onDuckError(); } catch (Throwable ignored) { }
                     }
                     if (hook) {
                         return;

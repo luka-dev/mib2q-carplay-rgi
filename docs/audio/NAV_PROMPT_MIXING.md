@@ -56,8 +56,8 @@ flowchart LR
 
 - **The depth comes from the setting, capped by iOS.** If iOS asks for a shallower duck than the setting, the shallower level wins. A `volume` between 0 and 1 is read as linear. A negative value down to −40 dB is read as dB. Anything else is ignored.
 - **The ramp uses iOS's duration, clamped to 50–500 ms.** If iOS gives no duration, the ramp is 300 ms.
-- **Each duck is released by whoever took it.** Java records two things separately: "the hook may be lowered" and "stock may hold LOWERING". The unduck goes to each one that is set, even when the setting or the source changed in between. A second duck while the hook holds one only retargets it. A second duck while stock holds one stays with stock.
-- **A failed send never strands a duck.** If the first send fails, stock takes the duck. If the send for a second, nested duck fails, stock takes that duck too, and the unduck then releases both: unity to the hook and the unduck to stock.
+- **Each duck is released by whoever took it.** Java records two things separately: "the hook may be lowered" and "stock may hold LOWERING". The unduck goes to each one that is set, even when the setting or the source changed in between. A second duck while the hook holds one checks the conditions again (the setting excepted). If they still hold, it only retargets the hook; a switch to Stock in between keeps the old level. If radio or another source took over, a call or Siri started, ANNOUNCEMENT is no longer audible or the hook is not connected, stock takes the second duck so the new source still dips. The hook stays lowered from the first duck, and the unduck releases both: unity to the hook and the unduck to stock. A second duck while stock holds one stays with stock.
+- **A failed send never strands a duck.** If the first send fails, stock takes the duck. If the send for a second, nested duck fails, stock takes that duck too, and the unduck then releases both: unity to the hook and the unduck to stock. A send that throws counts as a failed send. If anything throws before the decision (a DSI getter, the bus), the duck goes to stock and is recorded as stock's, so the unduck still releases LOWERING.
 - **A session reset keeps the stock record.** `CarPlayApp.publishDeactivate` (also on a transient TMDevice INVALID → ACTIVE bounce) and the DSI listener reset (`resetPlaybackState`, also on a `startService` rebind) release a hook duck at once. They keep "stock may hold LOWERING", because stock did not necessarily release it. The next duck then stays with stock and its unduck reaches stock. A release without a hold is a stock no-op.
 - **One lock orders every decision and its send.** `onDuck`, `onUnduck` and `onSessionEnd` decide and enqueue under the same lock. A session-end release on CarPlayApp's lifecycle thread therefore cannot be overtaken by a lowered duck from the DSI dispatcher.
 - **The bus cannot drop the release.** Java's writer queue keeps at most one `CMD_NAV_DUCK` per connection (the latest target wins) and never evicts it when the 32-slot queue is full.
@@ -77,7 +77,7 @@ flowchart LR
 - **The ramp is click-free.** The gain is linear in amplitude and changes per frame. Every channel gets the same gain, and the ramp ends exactly on its target.
 - **The gain never exceeds 1.0**, so no sample can overflow.
 - **Control threads only publish a command word.** The ramp state belongs to the media writer and is updated under its I/O lock. The bus handler, the heartbeat poll and the disconnect callback all only publish.
-- **Some unexpanded writes are passed through, with no duck at all.** The stock-sink path lowers only interleaved S16 in the committed stock geometry, in writes of whole frames up to 16 KB (the 8192-sample staging buffer). A write in another format, before `snd_pcm_plugin_params` has committed a geometry, or larger than 16 KB goes to QSA untouched. Because LOWERING was skipped, that prompt then gets no dip at all. The hook logs `nav duck: stock write … cannot be lowered; passing it through` once. The host fixture uses stock's 3072-byte fragments; the sizes stock writes in a car have not been logged.
+- **Some unexpanded writes are passed through, with no duck at all.** The stock-sink path lowers only interleaved S16 of whole frames in the committed stock geometry. A write larger than the 16 KB staging buffer (8192 samples) is lowered and written in whole-frame pieces that carry one continuous ramp. It returns the total bytes written, and a short or failed piece ends it with the bytes written so far. A write in another format, of partial frames, or before `snd_pcm_plugin_params` has committed a geometry goes to QSA untouched. Because LOWERING was skipped, that prompt then gets no dip at all. The hook logs `nav duck: stock write … cannot be lowered; passing it through` once. The host fixture uses stock's 3072-byte fragments; the sizes stock writes in a car have not been logged.
 
 ## ⚠️ Known limits
 
@@ -99,6 +99,7 @@ flowchart LR
   - the S16 path matches S32
 - `tests/audio_interposer_test.c` (`scripts/test_audio_interposers.sh`) drives the real `audio_hook.c` and `upmix_level.c`:
   - the stock sink writes a scaled copy while ducked and stock's own buffer at unity
+  - a 40 000-byte stock write is ducked in three pieces with one continuous ramp, returns the total, stops at a short or failed piece, and is one untouched write at unity
   - the expanded bridge applies the ramp
   - `CMD_NAV_DUCK` with a wrong length, version or a target above unity is rejected
   - the disconnect callback returns a lowered duck to unity, and so does the heartbeat poll while the bus is down (`bus_is_connected()` is a host stub here)
@@ -107,6 +108,7 @@ flowchart LR
 - `tests/NavPromptMixingTest.java` (`scripts/test_java_transports.sh`) checks:
   - levels, the iOS ceiling and the payload
   - duck/unduck symmetry across setting and source changes, calls, Siri, the ANNOUNCEMENT gate, a hook that is not ready and send failures (first and nested)
+  - a nested duck after radio takes over, a call or Siri starts or ANNOUNCEMENT goes silent goes to stock, and the unduck releases both
   - a session reset after a stock duck still forwards the next unduck to stock
   - a session end racing `onDuck` on another thread is always the last word to the hook
 - `tests/CarPlaySettingsAvailabilityTest.java` checks that the row exists on every firmware and amplifier, and that the settings model bank covers every extra model index.

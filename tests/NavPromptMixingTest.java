@@ -84,11 +84,45 @@ public final class NavPromptMixingTest {
         /* Whoever took the duck takes the unduck, whatever changed in between. */
         d = new NavPromptMixing.Decider();
         check(d.duck(G, true, false, true, true, 300, 0.2) == HOOK, "hook duck");
-        check(d.duck(S, false, true, false, false, 300, 0.2) == HOOK, "nested duck stays with the hook");
+        check(d.duck(S, true, false, true, true, 300, 0.2) == HOOK, "nested duck stays with the hook");
         check(d.targetQ15() == NavPromptMixing.GENTLE_Q15, "Stock meanwhile keeps the old level");
         check(d.duck(M, true, false, true, true, 300, 0.2) == HOOK && d.targetQ15() == NavPromptMixing.MINIMAL_Q15,
             "nested duck retargets to the new setting");
         check(d.unduck(300) == HOOK, "hook unduck after a setting change");
+
+        /* Bug: a nested duck stayed with the hook whatever changed since the first one, so a
+         * source or call that took over between two ducks got no dip (the hook lowers only
+         * CarPlay media).  Stock takes the nested duck; the unduck releases both. */
+        d = new NavPromptMixing.Decider();
+        check(d.duck(G, true, false, true, true, 300, 0.2) == HOOK, "hook duck before radio takes over");
+        check(d.duck(G, false, false, true, true, 300, 0.2) == FWD, "radio took over: nested duck to stock");
+        check(d.hookHeld() && d.stockHeld(), "radio: the hook stays marked, stock holds the nested duck");
+        check(d.targetQ15() == NavPromptMixing.GENTLE_Q15, "radio: the hook keeps its level");
+        check(d.unduck(300) == BOTH, "radio: the unduck releases the hook and stock");
+        check(!d.hookHeld() && !d.stockHeld() && d.unduck(300) == FWD, "radio: nothing left");
+
+        d = new NavPromptMixing.Decider();
+        check(d.duck(G, true, false, true, true, 300, 0.2) == HOOK, "hook duck before a call / Siri");
+        check(d.duck(G, true, true, true, true, 300, 0.2) == FWD, "call / Siri started: nested duck to stock");
+        check(d.hookHeld() && d.stockHeld(), "call / Siri: both marked");
+        check(d.unduck(300) == BOTH, "call / Siri: the unduck releases the hook and stock");
+        check(d.unduck(300) == FWD, "call / Siri: nothing left");
+
+        d = new NavPromptMixing.Decider();
+        check(d.duck(M, true, false, true, true, 300, 0.2) == HOOK, "hook duck before ANNOUNCEMENT drops");
+        check(d.duck(M, true, false, true, false, 300, 0.2) == FWD, "ANNOUNCEMENT not audible: nested duck to stock");
+        check(d.hookHeld() && d.stockHeld(), "ANNOUNCEMENT: both marked");
+        check(d.unduck(300) == BOTH, "ANNOUNCEMENT: the unduck releases the hook and stock");
+        check(d.unduck(300) == FWD, "ANNOUNCEMENT: nothing left");
+
+        /* Once stock holds a nested duck, a third duck with the hook allowed again goes to the
+         * hook, and the unduck still reaches stock. */
+        d = new NavPromptMixing.Decider();
+        check(d.duck(G, true, false, true, true, 300, 0.2) == HOOK, "duck 1 to the hook");
+        check(d.duck(G, false, false, true, true, 300, 0.2) == FWD, "duck 2 to stock (radio)");
+        check(d.duck(M, true, false, true, true, 300, 0.2) == HOOK && d.targetQ15() == NavPromptMixing.MINIMAL_Q15,
+            "duck 3 back with the hook");
+        check(d.unduck(300) == BOTH, "the unduck still releases both");
 
         d = new NavPromptMixing.Decider();
         check(d.duck(S, true, false, true, true, 300, 0.2) == FWD, "stock duck");
@@ -203,6 +237,26 @@ public final class NavPromptMixingTest {
             check(!NavPromptMixing.onUnduck(300), "failed send: stock releases");
             bus.accept = true;
 
+            /* An exception before the decision (a DSI getter, the bus): the caller
+             * forwards to stock and reports it, so the unduck releases stock too. */
+            check(NavPromptMixing.onDuck(300, 0.2, MEDIA, false, true), "hook duck before the error");
+            NavPromptMixing.onDuckError();
+            check(!NavPromptMixing.onUnduck(300), "after an error the unduck also reaches stock");
+            check(u16(bus.last(), 1) == 32768, "and the hook gets unity");
+            check(!NavPromptMixing.onUnduck(300), "nothing left after the error");
+            {
+                NavPromptMixing.Sender throwing = new NavPromptMixing.Sender() {
+                    public boolean ready() { return true; }
+                    public boolean send(byte[] payload) { throw new IllegalStateException("bus"); }
+                };
+                NavPromptMixing.setSenderForTest(throwing);
+                check(!NavPromptMixing.onDuck(300, 0.2, MEDIA, false, true), "a throwing send falls back to stock");
+                check(NavPromptMixing.deciderForTest().stockHeld()
+                    && !NavPromptMixing.deciderForTest().hookHeld(), "a throwing send is a failed send");
+                NavPromptMixing.setSenderForTest(bus);
+                check(!NavPromptMixing.onUnduck(300), "and stock releases it");
+            }
+
             /* failed nested send: the unduck still sends unity AND reaches stock */
             check(NavPromptMixing.onDuck(300, 0.2, MEDIA, false, true), "hook duck 1");
             bus.accept = false;
@@ -212,6 +266,30 @@ public final class NavPromptMixingTest {
             check(!NavPromptMixing.onUnduck(250), "the unduck is forwarded to stock");
             check(bus.sent.size() == before + 1 && u16(bus.last(), 1) == 32768 && u16(bus.last(), 3) == 250,
                 "and the hook gets its unity release");
+
+            /* radio takes over between two ducks: stock lowers it, the unduck releases both */
+            check(NavPromptMixing.onDuck(300, 0.2, MEDIA, false, true), "hook duck before radio");
+            NavPromptMixing.setEntertainmentSourceForTest(0);
+            before = bus.sent.size();
+            check(!NavPromptMixing.onDuck(300, 0.2, MEDIA, false, true), "radio: nested duck forwarded to stock");
+            check(bus.sent.size() == before, "radio: nothing sent to the hook");
+            NavPromptMixing.setEntertainmentSourceForTest(1);
+            check(!NavPromptMixing.onUnduck(300), "radio: the unduck is forwarded to stock");
+            check(bus.sent.size() == before + 1 && u16(bus.last(), 1) == 32768, "radio: and the hook gets unity");
+
+            /* a call starts between two ducks */
+            check(NavPromptMixing.onDuck(300, 0.2, MEDIA, false, true), "hook duck before a call");
+            before = bus.sent.size();
+            check(!NavPromptMixing.onDuck(300, 0.2, MEDIA, true, true), "call: nested duck forwarded to stock");
+            check(!NavPromptMixing.onUnduck(300), "call: the unduck is forwarded to stock");
+            check(bus.sent.size() == before + 1 && u16(bus.last(), 1) == 32768, "call: and the hook gets unity");
+
+            /* ANNOUNCEMENT goes silent between two ducks */
+            check(NavPromptMixing.onDuck(300, 0.2, MEDIA, false, true), "hook duck before ANNOUNCEMENT drops");
+            before = bus.sent.size();
+            check(!NavPromptMixing.onDuck(300, 0.2, MEDIA, false, false), "ANNOUNCEMENT: nested duck forwarded");
+            check(!NavPromptMixing.onUnduck(300), "ANNOUNCEMENT: the unduck is forwarded to stock");
+            check(bus.sent.size() == before + 1 && u16(bus.last(), 1) == 32768, "ANNOUNCEMENT: and the hook gets unity");
 
             /* session reset after a stock duck: the unduck still reaches stock */
             NavPromptMixing.setEntertainmentSourceForTest(0);
@@ -245,6 +323,7 @@ public final class NavPromptMixingTest {
         glue();
         sessionEndRace();
         System.out.println("NavPromptMixingTest: PASS (levels, iOS ceiling, payload, ownership symmetry, fallbacks,"
-            + " ANNOUNCEMENT gate, reset keeps stock, failed nested send, session-end race)");
+            + " ANNOUNCEMENT gate, nested duck re-checks the conditions, errors reach stock, reset keeps stock, failed nested send,"
+            + " session-end race)");
     }
 }

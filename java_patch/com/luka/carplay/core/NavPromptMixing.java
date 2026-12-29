@@ -25,7 +25,9 @@
  * hook connection, ANNOUNCEMENT not audible, or a failed send.
  *
  * Symmetry: whoever took the duck also takes its unduck, even when the setting
- * or the source changes in between.  The two holders are tracked separately:
+ * or the source changes in between.  A nested duck re-checks the source, call /
+ * Siri and ANNOUNCEMENT conditions: if they no longer allow the hook, it goes to
+ * stock and the unduck releases both.  The two holders are tracked separately:
  * "the hook may be lowered" and "stock may hold LOWERING".  A session end
  * releases a hook duck but keeps the stock flag, so a later unduck still reaches
  * stock (a release without a hold is a stock no-op).  Every decision and its
@@ -135,7 +137,8 @@ public final class NavPromptMixing {
      *            unduck has been forwarded since.  Survives reset(): stock's own
      *            session teardown does not always release LOWERING (a transient
      *            TMDevice bounce or a DSI rebind resets this state mid-session).
-     * Both can be set after a nested duck whose hook send failed.
+     * Both can be set after a nested duck whose hook send failed, or one that went
+ * to stock because radio, a call / Siri or a silent ANNOUNCEMENT took over.
      */
     public static final class Decider {
         private boolean hookHeld;
@@ -156,15 +159,24 @@ public final class NavPromptMixing {
                                      int durationMs, double volume) {
             rampMs = clampRampMs(durationMs);
             lastDuckNested = hookHeld;
+            boolean hookAllowed = carPlayMedia && !phoneOrSpeech && hookReady && announcementAudible;
             if (hookHeld) {
-                /* A second duck while ours is active: keep it with the hook; retarget
-                 * unless the row was set to Stock meanwhile (keep the old level). */
+                if (!hookAllowed) {
+                    /* A second duck after radio, a call / Siri or a silent ANNOUNCEMENT
+                     * took over: the hook would dip only CarPlay media, so stock lowers the
+                     * new source.  The hook stays marked (it is still lowered by the first
+                     * duck) and the unduck releases both. */
+                    stockHeld = true;
+                    return ACTION_FORWARD;
+                }
+                /* A second duck while ours is active and nothing else changed: keep it
+                 * with the hook; retarget unless the row was set to Stock meanwhile
+                 * (keep the old level). */
                 if (mode != MODE_STOCK) targetQ15 = NavPromptMixing.targetQ15(mode, volume);
                 return ACTION_HOOK;
             }
             if (stockHeld) return ACTION_FORWARD;
-            if (mode == MODE_STOCK || !carPlayMedia || phoneOrSpeech || !hookReady
-                    || !announcementAudible) {
+            if (mode == MODE_STOCK || !hookAllowed) {
                 stockHeld = true;
                 return ACTION_FORWARD;
             }
@@ -184,6 +196,11 @@ public final class NavPromptMixing {
                 hookHeld = false;
                 targetQ15 = UNITY_Q15;
             }
+        }
+
+        /** The caller forwarded a duck to stock after an exception: stock may hold LOWERING. */
+        public synchronized void stockTook() {
+            stockHeld = true;
         }
 
         /** unduckAudio from iOS: ACTION_HOOK, ACTION_BOTH or ACTION_FORWARD. */
@@ -273,7 +290,9 @@ public final class NavPromptMixing {
             if (action == ACTION_HOOK) {
                 int target = DECIDER.targetQ15();
                 int ramp = DECIDER.rampMs();
-                if (s.send(encode(target, ramp))) {
+                boolean sent;
+                try { sent = s.send(encode(target, ramp)); } catch (RuntimeException e) { sent = false; }
+                if (sent) {
                     Log.i(TAG, "duck dur=" + durationMs + " vol=" + volume + " -> hook target_q15="
                         + target + " ramp_ms=" + ramp + " (mode=" + m + ")");
                     return true;
@@ -285,8 +304,19 @@ public final class NavPromptMixing {
             }
             Log.i(TAG, "duck dur=" + durationMs + " vol=" + volume + " -> stock lowering (mode=" + m
                 + " carplay_media=" + carPlayMedia + " phone_or_speech=" + phoneOrSpeech
-                + " announcement=" + announcementAudible + " stock_held=" + DECIDER.stockHeld() + ")");
+                + " announcement=" + announcementAudible + " stock_held=" + DECIDER.stockHeld()
+                + " hook_held=" + DECIDER.hookHeld() + ")");
             return false;
+        }
+    }
+
+    /**
+     * DSICarplayListenerImpl.duckAudio forwarded to stock because onDuck or one of
+     * its arguments threw: record it, so the unduck releases stock's LOWERING.
+     */
+    public static void onDuckError() {
+        synchronized (DECIDER) {
+            DECIDER.stockTook();
         }
     }
 

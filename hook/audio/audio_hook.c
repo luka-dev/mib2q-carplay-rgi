@@ -5852,7 +5852,10 @@ static void spa_nav_duck_period_s32(int32_t *samples, size_t frames, unsigned ch
 
 /* Unexpanded stock media (S16 interleaved, stock geometry).  Caller holds
  * ioLock.  At unity, or for a geometry this cannot lower, the stock buffer goes
- * to QSA untouched. */
+ * to QSA untouched.  A write larger than `staged` is lowered and written in
+ * whole-frame pieces; it returns the bytes written in all, and stops at the
+ * first short or failed piece (with that piece's errno) so the caller sees one
+ * short write, as from a single QSA call. */
 static ssize_t spa_nav_duck_write_stock(spa_snd_write_t real, snd_pcm_t *handle,
                                         const void *buffer, size_t size,
                                         int format, unsigned channels)
@@ -5860,10 +5863,10 @@ static ssize_t spa_nav_duck_write_stock(spa_snd_write_t real, snd_pcm_t *handle,
     static int16_t staged[8192];
     static int warned;
     size_t frameBytes = (size_t)channels * sizeof(int16_t);
-    size_t frames;
+    size_t frames, pieceFrames, done = 0;
 
     if (!buffer || !channels || format != SND_PCM_SFMT_S16_LE ||
-        size % frameBytes != 0 || size > sizeof(staged)) {
+        size % frameBytes != 0 || frameBytes > sizeof(staged)) {
         if (!warned && spa_nav_duck_lowered(&spa_nav_duck)) {
             warned = 1;
             LOG_WARN(LOG_MODULE,
@@ -5873,10 +5876,26 @@ static ssize_t spa_nav_duck_write_stock(spa_snd_write_t real, snd_pcm_t *handle,
         return real(handle, buffer, size);
     }
     frames = size / frameBytes;
-    if (!spa_nav_duck_apply_s16(&spa_nav_duck, (const int16_t *)buffer, staged,
-                                frames, channels))
-        return real(handle, buffer, size);
-    return real(handle, staged, size);
+    if (!frames) return real(handle, buffer, size);
+    pieceFrames = sizeof(staged) / frameBytes;
+    while (frames) {
+        const int16_t *src = (const int16_t *)((const uint8_t *)buffer + done);
+        size_t n = frames < pieceFrames ? frames : pieceFrames;
+        size_t bytes = n * frameBytes;
+        ssize_t rc;
+
+        if (spa_nav_duck_apply_s16(&spa_nav_duck, src, staged, n, channels))
+            rc = real(handle, staged, bytes);
+        else if (!done)
+            return real(handle, buffer, size);  /* unity: stock's own buffer, one write */
+        else
+            rc = real(handle, src, bytes);      /* the ramp reached unity in an earlier piece */
+        if (rc < 0) return done ? (ssize_t)done : rc;
+        done += (size_t)rc;
+        if ((size_t)rc < bytes) break;
+        frames -= n;
+    }
+    return (ssize_t)done;
 }
 
 /* ---- realtime (type-100) media upmix ----------------------------------------
