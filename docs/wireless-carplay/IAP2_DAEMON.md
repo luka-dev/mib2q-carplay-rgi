@@ -315,6 +315,15 @@ restart on the HU remain outstanding. The parser follows the `Index`,
 
 ## 🌐 CarPlay Control discovery
 
+During recovery without RFCOMM, the daemon first discovers an eligible
+phone and checks TCP reachability. If SI accepts the synthetic START within
+two seconds of that check and before the probe deadline, the first Connect
+can use the open probe socket once. The matched phone, generation and
+configuration must still agree. A reset, BSS stop or standby discards the
+socket. A closed socket, pending data or a failed nonblocking check triggers
+fresh discovery. HTTP failures retain the usual retry pause and subsequent
+attempts use fresh discovery. RFCOMM probes still close their sockets.
+
 After sending `CarPlayStartSession`, a separate
 worker browses `_carplay-ctrl._tcp` on `uap0` through the firmware's
 `libdns_sd.so.1`, resolves the phone's IPv4 address, and sends
