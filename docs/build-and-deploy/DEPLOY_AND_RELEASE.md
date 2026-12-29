@@ -54,6 +54,8 @@ Until 2026-09-24 the package shipped only `custom.sh`, so on a release-zip M.I.B
 
 The installer runs on MMX, remounts the target filesystems, checks the payload list and firmware, then activates files by rename. It removes conflicting NavActiveIgnore jars, applies the stock component patches, records the audio capabilities and configures the SI child, NCM, firewall, DIO and language resources. A fresh wireless installation also requests clearing saved CarPlay and Bluetooth pairings by default, and both fresh installs and upgrades request enabling MMI Wi-Fi hotspot SSID visibility. [Installer](../../install_MoreIncredibleBash/mod/custom.sh)
 
+If the power goes away during an install or an uninstall, run the same card again. The next run first removes the temporary files and the Wi-Fi patch lock the interrupted run left (`clean_leftovers` in `stock_guard.sh`), then finishes the job. `tests/test_install_power_cut.py` cuts a synthetic unit at every file operation and checks that both a second install and an uninstall end in the exact expected state.
+
 After a successful install the script flushes persistence and waits 20 seconds by default. On QNX it then requests a clean IOC reboot. When automatic reboot is disabled or the IOC command is unavailable or fails, the console asks for a clean manual restart.
 
 #### Wi-Fi defaults

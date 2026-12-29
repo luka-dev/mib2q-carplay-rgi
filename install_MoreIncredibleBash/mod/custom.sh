@@ -131,6 +131,8 @@ stock_text_src() {
 
 STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
 STOCK_TMP=/tmp/
+APP_DIR=/mnt/app/
+ETC_DIR=/mnt/system/etc/
 . "$RES/stock_guard.sh" || exit 1
 
 E2P_AMP_READ=${E2P_AMP_READ:-"on -f rcc /usr/apps/modifyE2P r FC 1"}
@@ -770,6 +772,13 @@ ncm_lua() {
     done < "$1" > "$2" || return 1
     [ $n_start = 1 ] && { [ $block = 1 ] || [ $n_stop = 1 ]; }
 }
+# Backup from a known stock copy. The rename keeps a power cut from leaving half a backup,
+# which the uninstaller would then restore.
+backup_from() {
+    _btmp=$2.carplay-stock.tmp.$$
+    cp "$1" "$_btmp" && chmod $(mode_for "$2") "$_btmp" && mv -f "$_btmp" "$2.carplay-stock" ||
+        { rm -f "$_btmp"; echo "FAILED backup $2"; return 1; }
+}
 patch_ncm() {
     ok=1
     for dest in $NCM_SCRIPTS; do
@@ -781,8 +790,7 @@ patch_ncm() {
     [ $ok = 1 ] && for dest in $NCM_SCRIPTS; do
         n=${dest##*/}
         if [ ! -e "$dest.carplay-stock" ]; then
-            cp "$RES/ncm/stock/$n" "$dest.carplay-stock" && chmod $(mode_for "$dest") "$dest.carplay-stock" ||
-                { echo "FAILED backup $dest"; rm -f "$dest.carplay-stock"; return 1; }
+            backup_from "$RES/ncm/stock/$n" "$dest" || return 1
         fi
         if same_text "$dest" "$RES/ncm/payload/$n"; then echo "  $dest already fenced"; continue; fi
         tmp=$dest.carplay-new.$$
@@ -800,8 +808,7 @@ patch_ncm() {
         src=$dest
         grep -q 'stopncm.sh carplay0' "$dest" && src=$RES/ncm/stock/${dest##*/}
         grep -q 'iopkt_instance .. " $(busno)' "$dest" && src=$RES/ncm/stock/${dest##*/}
-        cp "$src" "$dest.carplay-stock" && chmod $(mode_for "$dest") "$dest.carplay-stock" ||
-            { echo "FAILED backup $dest"; rm -f "$tmp" "$dest.carplay-stock"; return 1; }
+        backup_from "$src" "$dest" || { rm -f "$tmp"; return 1; }
     fi
     chmod $(mode_for "$dest") "$tmp" && mv -f "$tmp" "$dest" || { echo "FAILED install $dest"; rm -f "$tmp"; return 1; }
     echo "  $dest (NCM commands patched)"
@@ -1369,6 +1376,7 @@ if [ -f "$RES/build_info.txt" ]; then
         esac
     done < "$RES/build_info.txt"
 fi
+single_run || exit 1
 echo "Remounting app and system read-write..."
 mount -uw /mnt/app    2>/dev/null || true
 mount -uw /mnt/system 2>/dev/null || true
@@ -1463,6 +1471,7 @@ EOF
         fi
         echo "  WARN another CarPlay mod is installed ($MODS) - installing anyway (second run)"
     fi
+    clean_leftovers
     wifi_runtime_action check && record_train || { rm -f "$LIST"; exit 1; }
     rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch
 
@@ -1591,6 +1600,7 @@ uninstall)
     read_train
     repair_legacy_si_stock || { rm -f "$LIST"; exit 1; }
     check_stock || { rm -f "$LIST"; exit 1; }
+    clean_leftovers
     RESTORE_FAIL=0
     # Restore stock SI first before uninstall_wireless removes $SI_WIRELESS_DIR.
     if [ -e "$SI_BIN.carplay-stock" ]; then
@@ -1624,9 +1634,6 @@ uninstall)
             esac
             rm -f "$dest" "$dest.carplay-stock"
         done < "$LIST"
-        rm -f "$SI_BIN.carplay-new" "$BT_BIN.carplay-new" "$AIRPLAY_LIB.carplay-new" \
-              "$DEVA_LIB.carplay-new" "$ACDB_FILE.carplay-new" "$DM_LIB.carplay-new" \
-              "$MCD_BIN.carplay-new" "$LANG_ZIP.carplay-new"
         rm -rf /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
     fi
     rm -f "$LIST"

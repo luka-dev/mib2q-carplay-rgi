@@ -15,7 +15,7 @@ fail() { echo "FAIL ($1): $2"; exit 1; }
 { echo 'set -u'
   sed -n '/^mode_for()/,/^}/p;/^count_char()/,/^}/p;/^backup_once()/,/^}/p;/^commit_patched()/,/^}/p;/^stock_text_src()/,/^}/p' "$SRC"
   sed -n "/^NCM_MARK=/p;/^same_text()/p" "$SRC"
-  sed -n '/^ncm_known()/,/^}/p;/^ncm_lua()/,/^}/p' "$SRC"
+  sed -n '/^ncm_known()/,/^}/p;/^ncm_lua()/,/^}/p;/^backup_from()/,/^}/p' "$SRC"
   sed -n '/^patch_ncm()/,/^}/p;/^OTG_CLEANUP=/p;/^patch_json()/,/^}/p' "$SRC"
   echo 'RES=$1; CFG=$2; NCM_SCRIPTS="$3/startncm.sh $3/stopncm.sh"; NCM_LUA=$3/usblauncher_otg.lua; patch_ncm; patch_json'
 } > "$T/h.sh"
