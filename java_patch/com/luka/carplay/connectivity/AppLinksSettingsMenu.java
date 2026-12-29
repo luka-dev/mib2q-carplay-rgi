@@ -63,11 +63,14 @@ import java.util.List;
 import java.util.Timer;
 import java.util.TimerTask;
 
-final class AppLinksSettingsMenu implements AppLinksManager.Listener {
+final class AppLinksSettingsMenu implements AppLinksManager.Listener, ModUpdateMenu.View {
     private static final String TAG = "AppLinksUi";
 
     static final int PAGE_MAIN = 0;
     static final int PAGE_PICK_APP = 1;
+    private static final int PAGE_UPDATE = 2;
+    private static final int INTERNAL_ID_UPDATE = 2509966;
+    private static final int INTERNAL_ID_UPDATE_ROWS = 2511000;
 
     /* 4,000 dynamic text IDs (>7x 256 apps * 2 strings + headers). */
     static final int DYNAMIC_TEXT_BASE = 2501700;
@@ -99,7 +102,8 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
     private static String[] dynamicTexts = new String[256];
     private static int dynamicCount = 0;
-    private static AppLinksSettingsMenu activeInstance;
+    private static volatile AppLinksSettingsMenu activeInstance;
+    private volatile String updateTitle;
 
     private final IFrameworkAccess fw;
     private final AbstractScreenWidget screen;
@@ -109,6 +113,9 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
     private AbstractWidget[] mainItems = null;
     private MenuItemController mainEntryItem = null;
+    private MenuItemController updateEntry;
+    private ModUpdateMenu update;
+    private boolean returnToUpdate;
     private int mainBreadcrumbTextId = -1;
 
     private int page = PAGE_MAIN;
@@ -131,6 +138,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         AppLinksSettingsMenu prev = activeInstance;
         activeInstance = this;
         if (prev != null && prev != this) {
+            prev.closeUpdate();
             prev.detachListener();
         }
     }
@@ -166,12 +174,17 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     }
 
     static synchronized boolean hasDynamicText(int id) {
+        if (id == ModUpdateText.TITLE_ID) return getDynamicText(id) != null;
         if (id < DYNAMIC_TEXT_BASE) return false;
         int idx = id - DYNAMIC_TEXT_BASE;
         return idx >= 0 && idx < dynamicCount && dynamicTexts[idx] != null;
     }
 
     static synchronized String getDynamicText(int id) {
+        if (id == ModUpdateText.TITLE_ID) {
+            AppLinksSettingsMenu active = activeInstance;
+            return active == null ? null : active.updateTitle;
+        }
         if (id < DYNAMIC_TEXT_BASE) return null;
         int idx = id - DYNAMIC_TEXT_BASE;
         if (idx >= 0 && idx < dynamicCount) return dynamicTexts[idx];
@@ -205,25 +218,74 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
     /** Creates the native TYPE_SUBMENU entry row placed inside Main Settings Controls section. */
     MenuItemController createMainEntryItem(int labelId, int hintId, int internalId) {
-        DynamicMenuItem item = new DynamicMenuItem(this, null, -1, null, new Runnable() {
+        mainEntryItem = createEntry(labelId, hintId, internalId, new Runnable() {
             public void run() {
                 openPickAppPage(-1);
             }
-        }, false);
+        });
+        return mainEntryItem;
+    }
+
+    MenuItemController createUpdateEntry(final String[] words) {
+        updateTitle = words[ModUpdateText.TITLE];
+        updateEntry = createEntry(ModUpdateText.TITLE_ID, -1, INTERNAL_ID_UPDATE, new Runnable() {
+            public void run() {
+                if (page != PAGE_MAIN || !isScreenConnected() || activeInstance != AppLinksSettingsMenu.this) return;
+                captureMainStateIfNeeded();
+                page = PAGE_UPDATE;
+                returnToUpdate = true;
+                update = new ModUpdateMenu(fw, AppLinksSettingsMenu.this, words, new ModUpdateClient());
+                renderCurrentPage(false, -1);
+                update.start();
+            }
+        });
+        return updateEntry;
+    }
+
+    private MenuItemController createEntry(int labelId, int hintId, int internalId, Runnable action) {
+        DynamicMenuItem item = new DynamicMenuItem(this, null, -1, null, action, false);
         CompositeRendererHigh r = new CompositeRendererHigh(item);
         item.setRenderer(r);
         r.setFonts(FontFactory.getFonts(0, terminal, fw));
         item.setBitmaps(SUBMENU_BITMAPS);
         item.setLabelId(labelId);
-        item.setInfolineTextIdEnabled(hintId);
+        if (hintId >= 0) item.setInfolineTextIdEnabled(hintId);
         item.setHasInfolineDisclaimer(false);
         item.setGlassplateInsetsTop(7);
         item.setGlassplateInsetsBottom(6);
         item.setInternalID(internalId);
         item.setType(MenuItemController.TYPE_SUBMENU);
         item.setWidgetID(1);
-        mainEntryItem = item;
         return item;
+    }
+
+    private void closeUpdate() {
+        if (update != null) {
+            update.close();
+            update = null;
+        }
+    }
+
+    public void redraw(ModUpdateMenu source) {
+        if (source != update || page != PAGE_UPDATE) return;
+        if (!isScreenConnected()) { closeUpdate(); return; }
+        renderCurrentPage(false, -1);
+    }
+
+    private void buildUpdatePage(final ModUpdateMenu source) {
+        ModUpdateMenu.Row[] rows = source.rows();
+        for (int i = 0; i < rows.length; i++) {
+            final ModUpdateMenu.Row row = rows[i];
+            // Even informational rows must be reachable with the rotary controller.
+            MenuItemController item = createActionItem(allocText(row.text), -1, -1, null, new Runnable() {
+                public void run() {
+                    if (source != update || page != PAGE_UPDATE || !isScreenConnected()) return;
+                    if ("BACK".equals(row.action)) handleBack();
+                    else source.choose(row);
+                }
+            }, INTERNAL_ID_UPDATE_ROWS + i);
+            menu.addWithPosition(item, i);
+        }
     }
 
     private TimerTask newRefreshTask() {
@@ -312,6 +374,8 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     }
 
     private void openPickAppPage(int focusAppIndex) {
+        if (page == PAGE_UPDATE) return;
+        returnToUpdate = false;
         captureMainStateIfNeeded();
         page = PAGE_PICK_APP;
         setListenerActive(true);
@@ -320,7 +384,8 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
     }
 
     boolean handleBack() {
-        if (page == PAGE_PICK_APP) {
+        if (page == PAGE_PICK_APP || page == PAGE_UPDATE) {
+            closeUpdate();
             page = PAGE_MAIN;
             setListenerActive(false);
             renderCurrentPage(false, -1);
@@ -347,10 +412,13 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
             if (page == PAGE_MAIN) {
                 setTitleAndBreadcrumb(CarPlaySettingsUi.TEXT_TITLE, mainBreadcrumbTextId);
                 restoreMainItems();
-                restoreWidget = mainEntryItem;
+                restoreWidget = returnToUpdate ? updateEntry : mainEntryItem;
             } else if (page == PAGE_PICK_APP) {
                 setTitleAndBreadcrumb(CarPlaySettingsUi.TEXT_FAV_BUTTONS, CarPlaySettingsUi.TEXT_TITLE);
                 defaultFocusId = buildPickAppPage();
+            } else if (page == PAGE_UPDATE && update != null) {
+                setTitleAndBreadcrumb(ModUpdateText.TITLE_ID, CarPlaySettingsUi.TEXT_TITLE);
+                buildUpdatePage(update);
             }
 
             if (targetFocusId < 0) targetFocusId = defaultFocusId;
@@ -706,6 +774,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
 
     private void onItemDisconnecting() {
         if (rebuilding) return;
+        closeUpdate();
         if (page == PAGE_MAIN) {
             setListenerActive(false);
             return;
@@ -721,7 +790,7 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
                 d.postEvent(new RunnableEvent(new Runnable() {
                     public void run() {
                         disconnectResetPending = false;
-                        if (isScreenConnected()) {
+                        if (isScreenConnected() && page != PAGE_UPDATE) {
                             /* Screen re-connected before teardown ran: restore live listener. */
                             if (page == PAGE_PICK_APP) {
                                 setListenerActive(true);
