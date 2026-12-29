@@ -1,5 +1,7 @@
 package com.luka.carplay.rgd;
 
+import com.luka.carplay.aa.AaManeuverMap;
+import com.luka.carplay.aa.AaRgState;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.framework.Log;
 import de.audi.atip.interapp.combi.bap.navi.CombiBAPServiceNavi;
@@ -27,7 +29,7 @@ public final class RgiDeliveryRecoveryTest {
         Method m=c.getDeclaredMethod(name,args);m.setAccessible(true);return m;
     }
     static class HUD implements InvocationHandler {
-        String failMethod;int failures;boolean lanes;int direction;int laneWrites;int bar;
+        String failMethod;int failures;boolean lanes;int direction;int laneWrites;int bar;int distance;
         final List<String> syncCalls = new ArrayList<String>();
         int exitVariant;
         public Object invoke(Object proxy,Method m,Object[] args) {
@@ -35,7 +37,7 @@ public final class RgiDeliveryRecoveryTest {
             if(m.getName().equals("updateLaneGuidance")){lanes=(Boolean)args[0];laneWrites++;}
             if(m.getName().equals("updateManeuverDescriptor"))
                 direction=((CombiBAPNaviManeuverDescriptor[])args[0])[0].direction;
-            if(m.getName().equals("updateDistanceToNextManeuver"))bar=(Integer)args[3];
+            if(m.getName().equals("updateDistanceToNextManeuver")){distance=(Integer)args[0];bar=(Integer)args[3];}
             String name = m.getName();
             if (name.equals("updateRGStatus") || name.equals("updateActiveRGType")) {
                 syncCalls.add(name + "=" + args[0]);
@@ -270,8 +272,26 @@ public final class RgiDeliveryRecoveryTest {
         f.feed("time_remaining_seconds:n:601\n");
         check((Long)remaining.invoke(f.bridge)>=600 && f.state.timeRemainingSampleSeconds>=sampled,"fresh estimate kept old age");
     }
+    static void session(String name,boolean on)throws Exception {
+        Field f=com.luka.carplay.core.CarPlayApp.class.getDeclaredField(name);f.setAccessible(true);f.set(null,Boolean.valueOf(on));
+    }
+    /** Android Auto events to the BAP output, through the frame AaBridge delivers. */
+    static void androidAutoTurns()throws Exception {
+        Fixture f=new Fixture();AaRgState aa=new AaRgState();f.state.reset();   /* new session */
+        session("androidAuto",true);session("active",true);
+        try {
+            check(aa.onTurn("Main St",1,AaManeuverMap.EV_TURN,0,0,1),"first turn");f.feed(aa.snapshot());
+            check(aa.onDistance(120,10,1),"first distance");f.hud.direction=-1;f.hud.distance=-1;f.feed(aa.snapshot());
+            check(f.hud.direction==ManeuverMapper.DIR_LEFT && f.hud.distance>0,"first turn on the HUD");
+            check(aa.onTurn("Oak Ave",2,AaManeuverMap.EV_TURN,0,0,1),"second turn");f.feed(aa.snapshot());
+            check(f.hud.direction!=ManeuverMapper.DIR_LEFT,"first turn kept, now "+f.hud.direction);
+            check(f.hud.distance<=0,"previous turn's distance under the new arrow: "+f.hud.distance);
+            check(aa.onDistance(100,8,1),"second distance");f.feed(aa.snapshot());
+            check(f.hud.direction==ManeuverMapper.DIR_RIGHT && f.hud.distance>0,"second turn on the HUD, now "+f.hud.direction);
+        } finally { session("active",false);session("androidAuto",false); }
+    }
     public static void main(String[] args)throws Exception {
-        Log.setLevel(-1);failedHudHide();failedManeuverAndSupersession();blinkPhase();coldFirstRoute();workerRetry();generationTransition();sourceTimeAge();
-        System.out.println("RgiDeliveryRecoveryTest: shared HUD/renderer retry, latest state, no duplicate travel/flicker, backpressure, generation and source-time age PASS");
+        Log.setLevel(-1);failedHudHide();failedManeuverAndSupersession();blinkPhase();coldFirstRoute();workerRetry();generationTransition();sourceTimeAge();androidAutoTurns();
+        System.out.println("RgiDeliveryRecoveryTest: shared HUD/renderer retry, latest state, no duplicate travel/flicker, backpressure, generation, source-time age and Android Auto turns PASS");
     }
 }

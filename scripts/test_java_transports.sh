@@ -255,8 +255,24 @@ JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$STOCK_JAR" -d "$
     "$PROJECT_DIR/tests/stubs/app-lifecycle/com/luka/carplay/pdc/PdcSmallStageGuard.java" \
     "$PROJECT_DIR/tests/stubs/app-lifecycle/de/audi/app/terminalmode/IContext.java" \
     "$PROJECT_DIR/tests/stubs/app-lifecycle/de/audi/atip/base/IFrameworkAccess.java"
-for scenario in publication during-start replug failure bounce; do
+for scenario in publication during-start replug failure bounce android-auto handover; do
     JAVA -cp "$TEST_DIR/lifecycle:$STOCK_JAR" com.luka.carplay.core.CarPlayAppLifecycleTest "$scenario"
+done
+
+# Android Auto guidance: stock classes of every firmware in front of the real bridge.
+mkdir -p "$TEST_DIR/aa"
+JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$STOCK_JAR" -d "$TEST_DIR/aa" \
+    "$PROJECT_DIR/tests/stubs/aa-bridge/com/luka/carplay/core/CarPlayApp.java" \
+    "$PROJECT_DIR/tests/AaRouteStateTest.java" "$PROJECT_DIR/tests/AaBridgeTest.java"
+JAVA -cp "$TEST_DIR/aa:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.aa.AaRouteStateTest
+for stock in US_MU1316 EU_MU1329 CN_MU1003 CN_MU1301 CN_MU1404; do
+    case "$stock" in
+        CN_*) patch=carplay_hook_cn.jar; mode=stock ;;
+        *) patch=carplay_hook.jar; mode=patched ;;
+    esac
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR/aa:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/${stock}_lsd.jar:$OSGI_CP" \
+        com.luka.carplay.aa.AaBridgeTest "$mode"
 done
 
 # Parking resource policy also uses the freshly built shipping JAR.

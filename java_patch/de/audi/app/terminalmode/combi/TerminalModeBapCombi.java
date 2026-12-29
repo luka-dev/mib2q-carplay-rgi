@@ -289,7 +289,9 @@ public class TerminalModeBapCombi implements ITerminalModeComponent {
              * ACTIVATING / ACTIVE) report carplay=true, so this only fires on a genuine drop.  onDeactivate()
              * is idempotent (no-op unless active), so it is safe.  It also releases the cluster pin
              * (AltScreenModule.isConnected()), so the stock map and the View button work again. */
-            if (!tmdevice.isCarplayDevice() && com.luka.carplay.core.CarPlayApp.isActive()) {
+            if (!tmdevice.isCarplayDevice() && (com.luka.carplay.core.CarPlayApp.isActive()
+                    || com.luka.carplay.core.CarPlayApp.isAndroidAutoActive()
+                        && this.activeCarPlayDeviceId != null)) {
                 try {
                     this.activeCarPlayDeviceId = null;
                     this.this$0.clearActiveSourceTracking();

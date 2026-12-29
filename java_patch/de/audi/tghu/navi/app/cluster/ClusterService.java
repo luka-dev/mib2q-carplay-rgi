@@ -1077,7 +1077,13 @@ public class ClusterService implements NaviMoKoKDKConstants, PowerEventListener 
         this.mapScaleTimer.cancel();
     }
 
+    /* true = Android Auto navigates: the VC leaves its map view.  See VcMapViewGate. */
     public void updateGALState(boolean flag) {
+        this.combiBAPListener.setGALState(com.luka.carplay.aa.VcMapViewGate.onStockGalState(
+            com.luka.carplay.aa.ClusterGalSink.of(this), flag));
+    }
+
+    public void forwardGALState(boolean flag) {
         this.combiBAPListener.setGALState(flag);
     }
 

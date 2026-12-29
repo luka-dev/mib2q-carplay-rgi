@@ -1,5 +1,6 @@
 package com.luka.carplay.core;
 
+import com.luka.carplay.input.ConsoleKeyCarPlay;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import de.audi.app.terminalmode.IContext;
@@ -65,6 +66,11 @@ public final class CarPlayAppLifecycleTest {
             LifecycleTestModule.gate.notifyAll();
         }
     }
+    private static void modules(int alt, int rgd, int others, String what) {
+        int[] want = {alt, rgd, others, others, others};
+        for (int i = 0; i < want.length; ++i)
+            check(LifecycleTestModule.count(i) == want[i], what + ": module " + i + " starts");
+    }
     public static void main(String[] args) throws Exception {
         stateLock = value("lock");
         IContext context = new IContext() { };
@@ -108,6 +114,31 @@ public final class CarPlayAppLifecycleTest {
             CarPlayApp.onDeactivate(); Thread.sleep(25); CarPlayApp.onActivate(context); settled();
             for (int i = 0; i < LifecycleTestModule.starts.length; ++i)
                 check(LifecycleTestModule.count(i) == 2, "existing debounce restart behavior changed");
+        } else if (scenario.equals("android-auto")) {
+            CarPlayApp.onActivateAndroidAuto(context); settled();
+            check(CarPlayApp.isAndroidAutoActive() && !CarPlayApp.isActive(), "Android Auto seen as CarPlay");
+            modules(1, 1, 0, "Android Auto modules");
+            CarPlayApp.onDeactivate(); settled();   /* stock reports "no CarPlay phone" */
+            check(CarPlayApp.isAndroidAutoActive(), "CarPlay departure ended Android Auto");
+            CarPlayApp.onDeactivateAndroidAuto(); settled();
+            check(!CarPlayApp.isAndroidAutoActive(), "Android Auto remained active");
+            check(LifecycleTestModule.stops[0] > 0 && LifecycleTestModule.stops[1] > 0, "modules left running");
+            check(ConsoleKeyCarPlay.installs == 0 && ConsoleKeyCarPlay.uninstalls == 0,
+                "CarPlay keys touched by Android Auto");
+        } else if (scenario.equals("handover")) {
+            CarPlayApp.onActivate(context); settled();
+            check(CarPlayApp.isActive(), "CarPlay not active");
+            check(ConsoleKeyCarPlay.installs == 1, "CarPlay keys not installed");
+            CarPlayApp.onActivateAndroidAuto(context); settled();
+            check(!CarPlayApp.isActive() && CarPlayApp.isAndroidAutoActive(), "Android Auto did not take over");
+            check(ConsoleKeyCarPlay.uninstalls == 1, "CarPlay keys kept under Android Auto");
+            modules(2, 2, 1, "takeover by Android Auto");
+            CarPlayApp.onActivate(context); settled();
+            check(CarPlayApp.isActive() && !CarPlayApp.isAndroidAutoActive(), "CarPlay did not take over");
+            check(ConsoleKeyCarPlay.installs == 2, "CarPlay keys not reinstalled");
+            modules(3, 3, 2, "takeover by CarPlay");
+            CarPlayApp.onDeactivateAndroidAuto(); settled();   /* late departure of the old phone */
+            check(CarPlayApp.isActive(), "Android Auto departure ended CarPlay");
         } else throw new AssertionError("unknown scenario");
         CarPlayApp.onDeactivateAndWait(); settled();
         check(!CarPlayApp.isActive(), "disconnect remained active");
