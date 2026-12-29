@@ -65,6 +65,7 @@ STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
 STOCK_TMP=/tmp/
 APP_DIR=/mnt/app/
 ETC_DIR=/mnt/system/etc/
+RUN_DIR=/ramdisk/
 . "$RES/stock_guard.sh" || exit 1
 single_run || exit 1
 read_train

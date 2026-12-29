@@ -133,6 +133,7 @@ STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
 STOCK_TMP=/tmp/
 APP_DIR=/mnt/app/
 ETC_DIR=/mnt/system/etc/
+RUN_DIR=/ramdisk/
 . "$RES/stock_guard.sh" || exit 1
 
 E2P_AMP_READ=${E2P_AMP_READ:-"on -f rcc /usr/apps/modifyE2P r FC 1"}

@@ -109,6 +109,7 @@ class Unit:
         self.shell = shell
         self.mnt = self.base / 'mnt'
         self.bin = self.base / 'bin'
+        self.rules = self.base / 'rules'
         self.env = {
             'PATH': os.environ.get('PATH', ''), 'CARPLAY_SAVE_WAIT': '0', 'CARPLAY_WIFI_WAIT': '0',
             'CARPLAY_MICROPYTHON': str(self.bin / 'micropython'), 'CARPLAY_MFI_PROBE': str(self.bin / 'no_mfi'),
@@ -119,6 +120,10 @@ class Unit:
         put(self.base / 'e2p', b'0x000003a0 ' + train.hex(' ').encode() + b'\n')
         for name in ('mount', 'slay'):
             put(self.bin / name, b'#!/bin/sh\nexit 0\n', 0o755)
+        # /tmp is /dev/shmem on the unit, where mkdir fails, and there is no rmdir (docs/LANDMINES.md)
+        put(self.rules / 'mkdir', ('#!/bin/sh\nfor a; do case $a in "%s"/tmp/*) echo "mkdir: $a: Function not implemented" >&2; '
+                                   'exit 1;; esac; done\nexec /bin/mkdir "$@"\n' % self.base).encode(), 0o755)
+        put(self.rules / 'rmdir', b'#!/bin/sh\necho "rmdir: not found" >&2\nexit 127\n', 0o755)
         put(self.bin / 'no_mfi', b'#!/bin/sh\nexit 1\n', 0o755)
         mp = Path(__file__).with_name('mp.py')
         put(self.bin / 'micropython',
@@ -127,7 +132,7 @@ class Unit:
     def shell_text(self, path):
         """A card script with every unit path moved below this tree."""
         text = path.read_text()
-        text = text.replace('PATH=/proc/boot:', 'PATH=@UNIT@/bin:/proc/boot:')
+        text = text.replace('PATH=/proc/boot:', 'PATH=@UNIT@/bin:@UNIT@/rules:/proc/boot:')
         text = text.replace('dest=/${f#./}', 'dest=@UNIT@/${f#./}')
         text = text.replace('WIFI_STACK=/sbin/', 'WIFI_STACK=@UNIT@/sbin/')
         text = text.replace('sleep 1', '/bin/sleep 0.02')   # polls for a finished E2P read
