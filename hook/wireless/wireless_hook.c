@@ -183,9 +183,10 @@ static void receiver_on_queue(void *opaque)
                     if(cp_media_events_take_recovery(session,now_ms,&ev_stall)) {
                         c->health.expired=1;
                         LOG_WARN(LOG_MODULE,
-                                 "wireless events stall deadline expired (fd=%d seq=%u kind=%s age_ms=%llu write_done=%d tx_eagain=%u rx_eagain=%u completed=%u); closing control, screen and events sockets",
+                                 "wireless events stall deadline expired (fd=%d seq=%u kind=%s age_ms=%llu write_done=%d write_ms=%llu tx_eagain=%u rx_eagain=%u completed=%u); closing control, screen and events sockets",
                                  ev_stall.fd, ev_stall.seq, ev_stall.kind,
                                  (unsigned long long)ev_stall.age_ms, ev_stall.write_done,
+                                 (unsigned long long)ev_stall.write_ms,
                                  ev_stall.tx_eagain, ev_stall.rx_eagain, ev_stall.completed);
                         (void)shutdown(c->fd,SHUT_RDWR);
                         (void)cp_media_shutdown_screen(session);

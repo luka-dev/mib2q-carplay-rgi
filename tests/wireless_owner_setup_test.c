@@ -9,6 +9,7 @@ static void *fixture_pointer(const void *p,size_t offset) {
     return NULL;
 }
 static int mock_writev_rc;
+void test_media_write_result(int rc) { mock_writev_rc = rc; }
 static int mock_read_msg_rc;
 static int mock_read_msg_calls;
 static int mock_writev_calls;
@@ -43,7 +44,8 @@ void *test_media_request(void);
 void test_media_reset(void);
 void test_media_encrypted(int);
 void test_media_register_event_fd(int fd);
-void test_media_arm_stalled_event(int fd, void *session, uint64_t age_ms);
+void test_media_arm_stalled_event(int fd, void *session, uint64_t age_ms, uint64_t write_ms);
+void test_media_screen_socket(void *session, int fd);
 void test_media_clear_event_fd(void);
 void test_media_event_lock(int acquire);
 int run_altscreen_owner_tests(void);
@@ -211,50 +213,73 @@ int main(int argc,char **argv) {
     {
         /* receiver_on_queue(op=5) Events stall recovery:
          * 1) Pre-RECORD (started=0) must NOT trigger Events recovery.
-         * 2) Started session with live timing (peer_health healthy) MUST shut down
-         *    both control and events sockets once when Events stalls >= 10s and latch expired=1. */
+         * 2) A slow write must leave time for a reply.
+         * 3) A stalled reply must close all three sockets with live timing. */
         int ctrl_sp[2] = { -1, -1 };
         int ev_sp[2] = { -1, -1 };
+        int screen_sp[2];
         assert(socketpair(AF_UNIX, SOCK_STREAM, 0, ctrl_sp) == 0);
         assert(socketpair(AF_UNIX, SOCK_STREAM, 0, ev_sp) == 0);
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, screen_sp) == 0);
         memset(session_object, 0, sizeof(session_object));
         memset(connections, 0, sizeof(connections));
         connections[0].http = &http_object;
         connections[0].fd = ctrl_sp[0];
         connections[0].pair = (void *)3;
         test_media_encrypted(1);
-        test_media_arm_stalled_event(ev_sp[0], session_object, CP_EVENTS_RECOVERY_MS + 1000u);
+        test_media_screen_socket(session_object, screen_sp[0]);
+        test_media_arm_stalled_event(ev_sp[0], session_object, CP_EVENTS_RECOVERY_MS + 1000u, 0);
         /* Pre-RECORD: started == 0 -> must not shut down control or events. */
         struct receiver_operation op = { NULL, 5, -1 };
         session_object[702] = 0;
         receiver_on_queue(&op);
         assert(op.result == 5 && !connections[0].health.expired);
-        /* Started with advancing timing: peer_health stays healthy, Events recovery fires! */
+        /* 9.9s of send backpressure and 200ms of waiting for a reply. */
         session_object[702] = 1;
         cp210_set(session_object, 564, 100u);
+        test_media_arm_stalled_event(ev_sp[0], session_object, CP_EVENTS_RECOVERY_MS + 100u,
+                                     CP_EVENTS_RECOVERY_MS - 100u);
         receiver_on_queue(&op);
-        assert(op.result == 7 && connections[0].health.expired == 1);
+        assert(op.result == 7 && !connections[0].health.expired);
         char b = 0;
-        assert(recv(ctrl_sp[1], &b, 1, 0) == 0);
-        assert(recv(ev_sp[1], &b, 1, 0) == 0);
-        /* Subsequent op=5 with advancing timing must stay expired (latched once). */
+        assert(recv(screen_sp[1], &b, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+        assert(recv(ctrl_sp[1], &b, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+        assert(recv(ev_sp[1], &b, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+        uint8_t msg[8400] = {0};
+        int result = -1;
+        mock_read_msg_rc = 0;
+        assert(wireless_read(ev_sp[0], msg, &result) && result == 0);
+        /* A later command completed its write but has no reply for 11s. */
+        test_media_arm_stalled_event(ev_sp[0], session_object, CP_EVENTS_RECOVERY_MS + 1000u, 0);
         cp210_set(session_object, 564, 101u);
         receiver_on_queue(&op);
         assert(op.result == 7 && connections[0].health.expired == 1);
+        assert(recv(screen_sp[1], &b, 1, MSG_DONTWAIT) == 0);
+        assert(recv(ctrl_sp[1], &b, 1, 0) == 0);
+        assert(recv(ev_sp[1], &b, 1, 0) == 0);
+        /* Subsequent op=5 with advancing timing must stay expired (latched once). */
+        cp210_set(session_object, 564, 102u);
+        receiver_on_queue(&op);
+        assert(op.result == 7 && connections[0].health.expired == 1);
         test_media_clear_event_fd();
+        test_media_screen_socket(NULL, -1);
+        assert(close(screen_sp[0]) == 0 && close(screen_sp[1]) == 0);
         assert(close(ctrl_sp[0]) == 0 && close(ctrl_sp[1]) == 0);
         assert(close(ev_sp[0]) == 0 && close(ev_sp[1]) == 0);
         /* M2-a retry: when peer-health expires while event_lock is busy, op=5 must not
          * block, sets events_shutdown_pending=1, and shuts down events on the next op=5. */
         assert(socketpair(AF_UNIX, SOCK_STREAM, 0, ctrl_sp) == 0);
         assert(socketpair(AF_UNIX, SOCK_STREAM, 0, ev_sp) == 0);
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, screen_sp) == 0);
+        test_media_screen_socket(session_object, screen_sp[0]);
         memset(session_object, 0, sizeof(session_object));
         memset(connections, 0, sizeof(connections));
         connections[0].http = &http_object;
         connections[0].fd = ctrl_sp[0];
         connections[0].pair = (void *)3;
         session_object[702] = 1;
-        test_media_arm_stalled_event(ev_sp[0], session_object, 1000u);
+        test_media_arm_stalled_event(ev_sp[0], session_object, CP_EVENTS_RECOVERY_MS + 100u,
+                                     CP_EVENTS_RECOVERY_MS - 100u);
         /* Prime peer_health baseline, then backdate last_ms so peer_health expires now. */
         receiver_on_queue(&op);
         assert(!connections[0].health.expired);
@@ -263,12 +288,15 @@ int main(int argc,char **argv) {
         receiver_on_queue(&op);
         test_media_event_lock(0);
         assert(connections[0].health.expired == 1 && connections[0].events_shutdown_pending == 1);
+        assert(recv(screen_sp[1], &b, 1, MSG_DONTWAIT) == 0);
         assert(recv(ctrl_sp[1], &b, 1, 0) == 0);
         /* Next op=5 retries and shuts down the events socket cleanly. */
         receiver_on_queue(&op);
         assert(connections[0].events_shutdown_pending == 0);
         assert(recv(ev_sp[1], &b, 1, 0) == 0);
         test_media_clear_event_fd();
+        test_media_screen_socket(NULL, -1);
+        assert(close(screen_sp[0]) == 0 && close(screen_sp[1]) == 0);
         assert(close(ctrl_sp[0]) == 0 && close(ctrl_sp[1]) == 0);
         assert(close(ev_sp[0]) == 0 && close(ev_sp[1]) == 0);
         puts("wireless events recovery: receiver_on_queue(op=5) closes stalled session once while timing stays live + EBUSY retry PASS");
