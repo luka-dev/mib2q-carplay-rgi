@@ -510,7 +510,10 @@ Every release includes a separate `logging_*.zip` in **Assets** ([latest release
 2. Run it from the same Green Engineering Menu option used for installation — this saves existing logs and enables verbose logging.
 3. Reconnect your iPhone and reproduce the issue.
 4. Run the logging script again **before restarting the MMI** (restarting clears session logs).
-5. Attach the newest numbered folder inside `carplay_logs` on the SD card to your bug report, along with your full MMI firmware version, release package, iPhone model and iOS version.
+5. Attach the newest numbered folder inside `carplay_logs` on the SD card (for example `003`) to your bug report, along with your full MMI firmware version, release package, iPhone model and iOS version.
+6. Keep the matching `-private` folder (`003-private`) to yourself: it holds the crash dumps, which cannot be cleaned of personal data. Issues are public. Send one of its files only if a developer asks for it, and privately.
+
+Phone and Wi-Fi names, addresses, serial numbers, coordinates and destinations are replaced by placeholders in the numbered folder. The names of the roads you were guided along remain, so read through it before you post it if that matters to you.
 
 **The problem comes and goes, or the MMI restarts.** Verbose logging stops when the MMI restarts. Run the script once after each start, then drive as usual and run it again when the problem appears.
 

@@ -114,11 +114,18 @@ flowchart LR
 |---|---|
 | `tmp/` | `/tmp/*.log*`, `carplay_*`, `spatial_*`, `*.pid`; never the shared-memory objects that also live in `/tmp` |
 | `config/` | `dio_manager.json`, `smartphone_integrator.json`, `pf.conf`, `pf.ecm0.conf` |
-| `core/` | cores of `dio_manager`, both renderers and `smartphone_integrator` from `/mnt/ota/system/core` |
 | `*.txt` | `sloginfo` of MMX and RCC, `pidin ar` / `info`, `mount`, `df`, `ifconfig`, `netstat -rn`, `pfctl -sr`, the hook and jar listing, every `*.carplay-stock`, the `/tmp` and core listings |
 
+| In `NNN-private/` | Content |
+|---|---|
+| `core/` | crash dumps from `/mnt/ota/system/core`, except those already in the previous save |
+| `si_errors/` | the five newest `smartphone_integrator_error_*.tar.gz` |
+| `tmp/*.bplist` | binary property lists exchanged with the phone |
+| `placeholders.txt` | what each placeholder stands for |
+
+- **Personal data:** `NNN/` is what users attach to public issues, so the run ends by cleaning its text files. The same value gets the same placeholder in every file (`<mac-1>`, `<name-1>`, `<wifi-1>`, `<ipv6-1>`, `<udid-1>`, `<vin-1>`, `<mail-1>`, `<tel-1>`), so a phone can still be followed from one log to another. Serial numbers, passwords, coordinates, NMEA positions and destinations are removed. Road and maneuver names stay, because guidance bugs cannot be read without them. A file that could not be cleaned is moved to `NNN-private/`, never left in `NNN/`.
 - **Verbose:** the run ends by creating `/tmp/carplay_verbose` ([what it switches on](BUILD_SYSTEM.md)). The hook and the Java log read it at the next phone connect, `altscreen_render` at its next report. The marker is in RAM, so a reboot turns verbose off again.
-- **Check:** `scripts/test_logging_mib.sh` runs it on a fake card under every shell found (ksh93, mksh from the pdksh line like QNX 6.5 `/bin/sh`, dash, sh).
+- **Check:** `scripts/test_logging_mib.sh` runs it on a fake card under every shell found (ksh93, mksh from the pdksh line like QNX 6.5 `/bin/sh`, dash, sh), and the cleaning with every awk found (mawk, gawk, BWK awk, BusyBox).
 
 ## 🔧 Manual install (without M.I.B.)
 
