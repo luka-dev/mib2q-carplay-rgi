@@ -584,7 +584,7 @@ bash scripts/audit_java_variants.sh
 printf '%-32s ' binpatch_test
 bash scripts/test_binpatch.sh
 printf '%-32s ' stock_guard_test
-python3 -m unittest discover -s tests -p test_stock_guard.py
+python3 tests/test_stock_guard.py
 printf '%-32s ' airplay_profile_test
 python3 -m unittest discover -s tests -p test_airplay_profile.py
 printf '%-32s ' airplay_layout_test
