@@ -1037,7 +1037,7 @@ static int save_artwork(const uint8_t* data, size_t len, uint32_t generation, ui
     /* A slow decode from a retired Identify generation must never overwrite
      * or notify the new session. Reset and publication share this lock. */
     pthread_mutex_lock(&worker_mutex);
-    current = generation == worker_generation && owner == track.transfer;
+    current = generation == worker_generation && owner && owner == track.transfer;
     pthread_mutex_unlock(&worker_mutex);
     if (!current) {
         free(png);

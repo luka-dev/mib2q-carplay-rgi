@@ -317,6 +317,17 @@ int main(void)
     assert(!decode_result && !track.claimed && !notifications && g_coverart.images_found == 0);
     assert(access(COVERART_FILE, F_OK) != 0);
     assert(access(COVERART_DIR "/coverart.part", F_OK) != 0);
+
+    /* Session reset during the PNG write must also discard and remove the staging file. */
+    start_paused_decode(&decoder, begin_artwork_transfer(128), PAUSE_WRITE);
+    assert(pthread_mutex_trylock(&worker_mutex) == 0);
+    pthread_mutex_unlock(&worker_mutex);
+    coverart_reset_recv_stream();
+    finish_paused_decode(decoder);
+    assert(!decode_result && !track.claimed && !notifications && g_coverart.images_found == 0);
+    assert(access(COVERART_FILE, F_OK) != 0);
+    assert(access(COVERART_DIR "/coverart.part", F_OK) != 0);
+    announce("C", "Singer", 128);
     write_calls = 0;
 
     interrupt_write = 1;
