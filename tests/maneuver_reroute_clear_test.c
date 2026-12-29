@@ -41,6 +41,25 @@ void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned type, vo
 #include <stdio.h>
 #include <string.h>
 
+/* Joined arrow (#232): a pair belongs to the current maneuver it was sent for,
+ * and CLEAR drops it. */
+static int t_joined_clear(void) {
+    cr_cmd_t cmd;
+    maneuver_state_t cur;
+    int fails = 0;
+    memset(&cmd, 0, sizeof(cmd)); memset(&cur, 0, sizeof(cur));
+    cmd.cmd = CMD_JOINED; cmd.flags = MAN_FLAG_BAP_GEOMETRY;
+    cmd.payload[0] = ICON_TURN; cmd.payload[2] = 0xff; cmd.payload[3] = 0x4c;   /* -180 = left */
+    cmd.payload[42] = ICON_TURN; cmd.payload[44] = 0; cmd.payload[45] = 180;     /* 90 = right */
+    cur.icon = ICON_TURN; cur.exit_angle = 90;
+    if (!cr_decode_joined(&cmd, &g_joined)) { printf("joined: pair not decoded\n"); fails++; }
+    if (!cr_joined_belongs(&g_joined, &cur) || !cr_joined_pair_ok(&cur, &g_joined.next))
+        { printf("joined: right > left refused\n"); fails++; }
+    clear_maneuver();
+    if (g_joined.next.icon != ICON_NONE) { printf("joined: CLEAR kept the pair\n"); fails++; }
+    return fails;
+}
+
 /* ------------------------------------------------------------------ */
 /* Recording state                                                     */
 /* ------------------------------------------------------------------ */
@@ -131,9 +150,6 @@ void render_set_debug_grid(int on) { (void)on; }
 int render_is_debug_grid(void) { return 0; }
 void render_debug_grid(void) {}
 void render_set_perspective(int on) { (void)on; }
-static int t_perspective = 1;
-int render_get_perspective(void) { return t_perspective; }
-void render_build_view_matrix(float out[16], float aspect, float dolly) { (void)aspect; (void)dolly; memset(out, 0, 16 * sizeof(float)); }
 void render_set_frame_step(float f) { (void)f; }
 float render_frame_step(void) { return 1.0f; }
 void render_get_layout_matrix(float out[16]) {
@@ -172,21 +188,22 @@ void maneuver_draw(const maneuver_state_t *s, const maneuver_state_t *n) {
 }
 int maneuver_is_animating(void) { return 0; }
 int maneuver_is_debug(void) { return 0; }
-int maneuver_is_pushing(void) { return 0; }
+/* Pushes finish at once, except in the joined runs, which hold each push for a few
+ * calls so the render pass sees ENGINE_PUSHING. */
+static int t_slow_push, t_push_left;
+int maneuver_is_pushing(void) { return t_push_left > 0 ? t_push_left-- : 0; }
 int maneuver_needs_redraw(void) { return 0; }
 void maneuver_prepare_frame(const maneuver_state_t *s, const maneuver_state_t *n) { (void)s; (void)n; }
 void maneuver_set_scene_provider(const maneuver_scene_provider_t *p) { (void)p; }
 void maneuver_set_slide(float t) { (void)t; }
-void maneuver_start_push(void) {}
+void maneuver_start_push(void) { if (t_slow_push) t_push_left = 6; }
 void maneuver_toggle_debug(void) {}
 /* Joined arrow (#232): the sequences never join; the last request is recorded. */
-static int t_joined_set, t_joined_showing;
-static maneuver_state_t t_joined_second_seen;
+static int t_joined_showing, t_joined_pushes, t_joined_in_push;
 void maneuver_set_joined(const maneuver_state_t *f, const maneuver_state_t *s, float r) {
     (void)f; (void)r;
-    t_joined_set++;
     t_joined_showing = s != NULL;
-    if (s) t_joined_second_seen = *s;
+    if (g_engine.phase == ENGINE_PUSHING) { t_joined_pushes++; if (s) t_joined_in_push++; }
 }
 int maneuver_joined_showing(void) { return t_joined_showing; }
 
@@ -210,132 +227,6 @@ void cr_lane_panel_draw(const cr_lane_panel_t *p, cr_rect_t v, double now) { (vo
 void cr_lane_panel_framing(cr_lane_panel_t *p, const cr_scene_t *c, const cr_scene_t *n, float out[3]) {
     (void)p; (void)c; (void)n;
     out[0] = out[1] = out[2] = 0.0f;
-}
-/* Following Turn card (#232): never shown in the sequences, so placement stays
- * inert there. t_then_live makes placement try Java's corner (left), then the
- * right, the order cr_then_chip_place uses for the full card. */
-struct cr_then_chip { int unused; };
-static struct cr_then_chip t_then_chip;
-static int t_overlap_calls, t_then_live;
-static const float t_then_left[4] = {4, 4, 124, 30}, t_then_right[4] = {200, 4, 320, 30};
-cr_then_chip_t *cr_then_chip_create(void) { return &t_then_chip; }
-void cr_then_chip_destroy(cr_then_chip_t *c) { (void)c; }
-void cr_then_chip_clear(cr_then_chip_t *c) { (void)c; }
-int cr_then_chip_update(cr_then_chip_t *c, const cr_then_t *t, double now) { (void)c; (void)t; (void)now; return 0; }
-int cr_then_chip_animating(const cr_then_chip_t *c, double now) { (void)c; (void)now; return 0; }
-void cr_then_chip_draw(const cr_then_chip_t *c, cr_rect_t v, double now) { (void)c; (void)v; (void)now; }
-int cr_then_chip_place(cr_then_chip_t *c, cr_rect_t v, cr_then_blocked_fn f, void *ctx) {
-    (void)c; (void)v;
-    if (!t_then_live) return -1;
-    if (!f(ctx, t_then_left)) return CR_THEN_LEFT;
-    if (!f(ctx, t_then_right)) return CR_THEN_RIGHT;
-    return -1;
-}
-/* Scene A's arrow covers the right-hand rects, scene B's the left-hand ones. */
-int cr_scene_route_overlaps(const cr_scene_t *scene, const float m[16], float px, float py, const float rect[4]) {
-    (void)m; (void)px; (void)py;
-    t_overlap_calls++;
-    return scene == &t_scene_b ? rect[0] < 100.0f : rect[0] > 100.0f;
-}
-
-/* Placement cache (#232): the four rects one placement can ask for (full and
- * icon-only card in each corner), for both scenes during a push, must all stay
- * cached; perspective, framing and scene builds are part of the key. */
-static int t_then_cache(void) {
-    static const float rects[4][4] = {
-        {200, 4, 320, 30}, {4, 4, 124, 30}, {290, 4, 320, 30}, {4, 4, 34, 30}};
-    int fails = 0, i, loop;
-    memset(g_then_hits, 0, sizeof(g_then_hits));
-    memset(g_then_frame, 0, sizeof(g_then_frame));
-    t_overlap_calls = 0; t_perspective = 1;
-    for (loop = 0; loop < 3; loop++)
-        for (i = 0; i < 4; i++)
-            if (then_scene_blocked(&t_scene_a, rects[i]) != (rects[i][0] > 100.0f)) fails++;
-    if (t_overlap_calls != 4) { printf("then cache: %d projections for 3 loops of 4 rects (want 4)\n", t_overlap_calls); fails++; }
-    t_perspective = 0;
-    then_scene_blocked(&t_scene_a, rects[0]);
-    if (t_overlap_calls != 5) { printf("then cache: 2D/3D change must re-project\n"); fails++; }
-    g_then_frame[2] = 0.5f;
-    then_scene_blocked(&t_scene_a, rects[0]);
-    if (t_overlap_calls != 6) { printf("then cache: framing change must re-project\n"); fails++; }
-    t_scene_info.builds++;
-    then_scene_blocked(&t_scene_a, rects[0]);
-    if (t_overlap_calls != 7) { printf("then cache: scene rebuild must re-project\n"); fails++; }
-    t_scene_info.builds--; g_then_frame[2] = 0.0f; t_perspective = 1;
-    /* A push asks for the same rects against both scenes: still one projection
-     * each, and scene B's answers are its own, never scene A's. */
-    memset(g_then_hits, 0, sizeof(g_then_hits));
-    t_overlap_calls = 0;
-    for (loop = 0; loop < 3; loop++)
-        for (i = 0; i < 8; i++) {
-            const cr_scene_t *s = i & 1 ? &t_scene_b : &t_scene_a;
-            const float *r = rects[i / 2];
-            if (then_scene_blocked(s, r) != (s == &t_scene_b ? r[0] < 100.0f : r[0] > 100.0f)) fails++;
-        }
-    if (t_overlap_calls != 8) { printf("then cache: %d projections for 3 loops of 2 scenes x 4 rects (want 8)\n", t_overlap_calls); fails++; }
-    memset(g_then_hits, 0, sizeof(g_then_hits));
-    return fails;
-}
-
-/* Remark on PR #288: during a push the card shows the new pair, so it must
- * clear the incoming arrow as well as the outgoing one. Java's corner (left)
- * is free of the current scene (A) but covered by the incoming one (B), which
- * becomes current when the push ends; choosing it would overlap B now and
- * flip sides then. */
-static int t_then_push_place(void) {
-    cr_engine_t saved = g_engine;
-    const cr_rect_t visible = {0, 0, 328, 181};
-    int fails = 0, corner;
-    memset(g_then_hits, 0, sizeof(g_then_hits));
-    memset(g_then_frame, 0, sizeof(g_then_frame));
-    t_then_live = 1;
-    g_engine.current_scene = &t_scene_a; g_engine.next_scene = &t_scene_b;
-    g_engine.has_next = 0;
-    corner = then_place(visible);
-    if (corner != CR_THEN_LEFT) { printf("then push: idle placement %d (want left)\n", corner); fails++; }
-    g_engine.has_next = 1;
-    corner = then_place(visible);
-    if (corner == CR_THEN_LEFT) { printf("then push: left corner chosen over the incoming arrow\n"); fails++; }
-    if (corner != -1) { printf("then push: placement %d with both corners covered (want -1)\n", corner); fails++; }
-    g_engine.current_scene = &t_scene_b; g_engine.next_scene = &t_scene_a;
-    g_engine.has_next = 0;                       /* the push ended: B alone */
-    corner = then_place(visible);
-    if (corner != CR_THEN_RIGHT) { printf("then push: settled placement %d (want right)\n", corner); fails++; }
-    t_then_live = 0;
-    g_engine = saved;
-    memset(g_then_hits, 0, sizeof(g_then_hits));
-    return fails;
-}
-
-/* Joined arrow (#232): main.c builds the second maneuver from CMD_THEN and
- * asks joined_rule.h; a refused pair leaves the card in place. */
-static int t_then_joined(void) {
-    cr_then_t t;
-    maneuver_state_t cur, out;
-    int fails = 0;
-    memset(&t, 0, sizeof(t)); memset(&cur, 0, sizeof(cur));
-    t.state = CR_THEN_CLOSE; t.joined = 1; t.geometry = 1; t.icon = ICON_TURN;
-    t.exit_angle = -90; t.junction_count = 2; t.junctions[0] = 90; t.junctions[1] = 0;
-    t.has_side = 1; t.driving_side = 0; t.bap_geometry = 1;
-    cur.icon = ICON_TURN; cur.exit_angle = 135;
-    if (!then_joined_second(&t, &cur, &out)) { printf("then joined: sharp right > left refused\n"); fails++; }
-    if (out.icon != ICON_TURN || out.exit_angle != -90 || out.junction_angle_count != 2
-        || out.junction_angles[0] != 90 || !out.bap_geometry)
-        { printf("then joined: second maneuver not built from CMD_THEN\n"); fails++; }
-    cur.icon = ICON_UTURN; cur.exit_angle = -180;
-    if (then_joined_second(&t, &cur, &out)) { printf("then joined: U-turn > left joined\n"); fails++; }
-    t.exit_angle = 90;
-    if (!then_joined_second(&t, &cur, &out)) { printf("then joined: U-turn > right refused\n"); fails++; }
-    t.joined = 0;
-    if (then_joined_second(&t, &cur, &out)) { printf("then joined: not flagged by Java\n"); fails++; }
-    t.joined = 1; t.state = CR_THEN_HIDDEN;
-    if (then_joined_second(&t, &cur, &out)) { printf("then joined: hidden card joined\n"); fails++; }
-    t.state = CR_THEN_CLOSE; t.icon = ICON_COUNT;
-    if (then_joined_second(&t, &cur, &out)) { printf("then joined: bad icon joined\n"); fails++; }
-    t.icon = ICON_ROUNDABOUT_EXIT;
-    cur.icon = ICON_ROUNDABOUT; cur.exit_angle = 90;
-    if (then_joined_second(&t, &cur, &out)) { printf("then joined: same roundabout joined\n"); fails++; }
-    return fails;
 }
 
 /* ------------------------------------------------------------------ */
@@ -377,6 +268,20 @@ static void t_op(cr_cmd_t *c, char op) {
     case 'l': t_prog(c, CR_PROGRESS_BLINK_LOW, 0); break;
     case 'h': t_prog(c, CR_PROGRESS_BLINK_HIGH, 0); break;
     case 'o': t_prog(c, CR_PROGRESS_OFF, 16); break;
+    case 'S':                                            /* joined for a straight-on current */
+        memset(c, 0, sizeof(*c));
+        c->cmd = CMD_JOINED; c->flags = MAN_FLAG_BAP_GEOMETRY;
+        c->payload[0] = ICON_TURN; c->payload[2] = 0xFF; c->payload[3] = 0x4C;
+        c->payload[42] = ICON_APPROACH;                 /* direction 0, angle 0 */
+        break;
+    case 'J':                                            /* joined: maneuver 0 (right), then left */
+        memset(c, 0, sizeof(*c));
+        c->cmd = CMD_JOINED; c->flags = MAN_FLAG_BAP_GEOMETRY;
+        c->payload[0] = ICON_TURN; c->payload[1] = (uint8_t)0xFF;
+        c->payload[2] = 0xFF; c->payload[3] = 0x4C;     /* -180 half-degrees = left */
+        c->payload[42] = ICON_TURN; c->payload[43] = 1;
+        c->payload[44] = 0x00; c->payload[45] = 180;    /* 90 = maneuver 0 */
+        break;
     default:  memset(c, 0, sizeof(*c)); c->cmd = CMD_CLEAR; break;   /* 'C' */
     }
 }
@@ -456,6 +361,38 @@ static void t_run(const char *seq, int packing, const char *packing_name) {
         t_fail(seq, packing_name, "FRAME_READY not re-announced after last FRAME_CLEARED");
     else if (mans_after_clear == 1 && g_arrow.state != exp_state)
         t_fail(seq, packing_name, "arrow progress state differs from last MANEUVER/PROGRESS");
+}
+
+/* Joined arrow through the real loop: one command per frame; only the join is checked. */
+static void t_joined_run(const char *seq, int expect) {
+    int len = (int)strlen(seq), i;
+    char *argv[2];
+    memset(t_batches, 0, sizeof(t_batches));
+    for (i = 0; i < len; i++) { t_op(&t_batches[i].c[0], seq[i]); t_batches[i].n = 1; }
+    t_nb = len + T_TRAIL;
+    t_iter = t_cur = t_qpos = 0;
+    t_seq = t_last_clear_seq = t_last_ready_seq = t_ready_count = t_clear_count = 0;
+    t_alpha = 0.0f; t_draws = 0; t_draw_alpha = 0.0f;
+    memset(&t_draw_state, 0, sizeof(t_draw_state));
+    g_anim_prev_rendered = 0;
+    t_joined_showing = t_joined_pushes = t_joined_in_push = 0;
+    t_slow_push = 1; t_push_left = 0;
+    argv[0] = (char *)"maneuver_render"; argv[1] = NULL;
+    renderer_application_main(1, argv);
+    t_slow_push = 0; t_push_left = 0;
+    if (t_joined_in_push) {
+        t_failures++;
+        printf("maneuver_reroute_clear: REPRODUCED joined %s: joined during a push (maneuver.c owns the handoff)\n", seq);
+    }
+    if (strchr(seq, 'B') && !t_joined_pushes) {
+        t_failures++;
+        printf("maneuver_reroute_clear: REPRODUCED joined %s: the push was never rendered\n", seq);
+    }
+    if (t_joined_showing != expect) {
+        t_failures++;
+        printf("maneuver_reroute_clear: REPRODUCED joined %s: %s\n", seq,
+               expect ? "the pair for the current maneuver did not join" : "joined when it must not");
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -611,11 +548,18 @@ int main(void) {
     t_cap_run("captured-omitted-distance-cold/first-ever", "M", 0);
     t_failures += t_cap_failures;
     runs += 6;
-    t_failures += t_then_cache();
-    t_failures += t_then_push_place();
-    t_failures += t_then_joined();
-    if (t_joined_showing) { printf("then joined: a sequence joined\n"); t_failures++; }
-    runs += 2;
+    if (t_joined_showing) { printf("joined: a sequence joined\n"); t_failures++; }
+    t_failures += t_joined_clear();
+    /* The pair joins only while it belongs to the current maneuver and nothing cleared it. */
+    t_joined_run("AJ", 1);      /* pair for the current maneuver */
+    t_joined_run("JA", 1);      /* pair ahead of its maneuver */
+    t_joined_run("AJC", 0);     /* CLEAR drops it */
+    t_joined_run("ACJ", 0);     /* a late pair after CLEAR, before the next maneuver */
+    t_joined_run("AJCA", 0);    /* the same maneuver again needs a new pair */
+    t_joined_run("AJB", 0);     /* another maneuver: the pair is not for it */
+    t_joined_run("AJBA", 1);    /* back to it: the kept pair matches again */
+    t_joined_run("ACS", 0);     /* a late straight-on pair must not join the cleared stub */
+    runs += 8;
 
     fflush(stdout);
     if (t_failures) {

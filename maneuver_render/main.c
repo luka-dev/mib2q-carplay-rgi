@@ -39,7 +39,6 @@
 #include "scene/scene.h"
 #include "lane_guidance.h"
 #include "lane_panel.h"
-#include "then_chip.h"
 #include "joined_rule.h"
 
 #define WINDOW_W CR_DEFAULT_WIDTH
@@ -95,81 +94,8 @@ static cr_engine_t g_engine;
 static cr_lane_guidance_t g_lane_guidance;
 static cr_lane_decoder_t g_lane_decoder;
 static cr_lane_panel_t *g_lane_panel;
-static cr_then_chip_t *g_then_chip;
-
-/* Following Turn placement: does the settled main route touch a card rect?
- * During a push the card already shows the new pair, so it must clear the
- * incoming arrow too: the rect is tested against each scene in its own settled
- * pose (the one it keeps once the push ends), with the content framing that
- * already fits both. Answers are cached per scene, keyed by the whole input:
- * scene, its build, the content framing, 2D/3D and the rect. Placement asks for
- * up to four rects, two scenes during a push, so eight slots hold every answer
- * and the projection reruns only when an input changes. */
-#define THEN_HIT_SLOTS 8
-typedef struct {
-    const cr_scene_t *scene; unsigned builds; float frame[3], rect[4];
-    int perspective, blocked, valid;
-} then_hit_t;
-static then_hit_t g_then_hits[THEN_HIT_SLOTS];
-static unsigned g_then_hit_next;
-static float g_then_frame[3];
-static int g_then_corner = -2;
-static int then_scene_blocked(const cr_scene_t *scene, const float rect[4]) {
-    const cr_scene_info_t *info = scene ? cr_scene_info(scene) : NULL;
-    if (!info) return 0;                       /* no scene: nothing to avoid */
-    const int perspective = render_get_perspective();
-    for (int i = 0; i < THEN_HIT_SLOTS; ++i) {
-        const then_hit_t *h = &g_then_hits[i];
-        if (h->valid && h->scene == scene && h->builds == info->builds
-                && h->perspective == perspective
-                && !memcmp(h->frame, g_then_frame, sizeof(h->frame))
-                && !memcmp(h->rect, rect, sizeof(h->rect)))
-            return h->blocked;
-    }
-    then_hit_t *h = &g_then_hits[g_then_hit_next++ % THEN_HIT_SLOTS];
-    float m[16];
-    render_build_view_matrix(m, 328.f / 181, g_then_frame[2]);
-    h->blocked = cr_scene_route_overlaps(scene, m, g_then_frame[0], g_then_frame[1], rect);
-    h->scene = scene; h->builds = info->builds; h->perspective = perspective; h->valid = 1;
-    memcpy(h->frame, g_then_frame, sizeof(h->frame));
-    memcpy(h->rect, rect, sizeof(h->rect));
-    return h->blocked;
-}
-/* ctx: {current scene, incoming scene or NULL}. */
-static int then_route_blocked(void *ctx, const float rect[4]) {
-    const cr_scene_t *const *scenes = (const cr_scene_t *const *)ctx;
-    return then_scene_blocked(scenes[0], rect) || then_scene_blocked(scenes[1], rect);
-}
-static int then_place(cr_rect_t visible) {
-    const cr_scene_t *scenes[2] = {g_engine.current_scene,
-                                   g_engine.has_next ? g_engine.next_scene : NULL};
-    return cr_then_chip_place(g_then_chip, visible, then_route_blocked, (void *)scenes);
-}
-static cr_then_t g_then;
-
-/* Joined arrow (#232): Java flags a close following maneuver and sends its
- * icon and geometry; joined_rule.h decides whether the pair reads as one
- * arrow. A refused pair keeps the normal arrow and the card. */
-static int then_joined_second(const cr_then_t *t, const maneuver_state_t *cur,
-                              maneuver_state_t *out) {
-    int i;
-    if (!t->joined || t->state == CR_THEN_HIDDEN) return 0;
-    memset(out, 0, sizeof(*out));
-    out->icon = t->icon ? t->icon : ICON_TURN;
-    if (out->icon >= ICON_COUNT) return 0;
-    out->direction = t->man_direction;
-    out->driving_side = t->has_side ? t->driving_side : cur->driving_side;
-    out->bap_geometry = t->bap_geometry;
-    out->exit_angle = t->geometry ? t->exit_angle : (float)(t->direction * 45);
-    if (t->geometry) {
-        out->junction_angle_count = t->junction_count;
-        for (i = 0; i < t->junction_count; ++i) out->junction_angles[i] = t->junctions[i];
-    } else if (out->icon == ICON_TURN) {
-        out->junction_angle_count = 1;   /* unknown: assume the road continues */
-        out->junction_angles[0] = 0;
-    }
-    return cr_joined_pair_ok(cur, out);
-}
+/* Joined arrow (#232): the latest CMD_JOINED; icon NONE when there is no pair. */
+static cr_joined_t g_joined;
 
 static cr_scene_t *engine_scene(const maneuver_state_t *m) {
     if(m==&g_engine.current)return g_engine.current_scene;
@@ -221,7 +147,7 @@ static void prepare_engine_scenes(void) {
 typedef enum {
     WATCH_STARTUP, WATCH_POLL, WATCH_COMMANDS, WATCH_ENGINE, WATCH_LANE_UPDATE,
     WATCH_LANE_FRAMING, WATCH_PREPARE, WATCH_BEGIN_FRAME,
-    WATCH_SCENE_DRAW, WATCH_LANE_DRAW, WATCH_THEN_DRAW, WATCH_END_FRAME,
+    WATCH_SCENE_DRAW, WATCH_LANE_DRAW, WATCH_END_FRAME,
     WATCH_SCREENSHOT, WATCH_SWAP, WATCH_WINDOW_PROBE,
     WATCH_HEARTBEAT, WATCH_WARMUP, WATCH_SLEEP, WATCH_IDLE
 } renderer_watch_stage_t;
@@ -246,7 +172,6 @@ static const char *watch_stage_name(int stage) {
     case WATCH_BEGIN_FRAME: return "begin-frame";
     case WATCH_SCENE_DRAW: return "scene-draw";
     case WATCH_LANE_DRAW: return "lane-draw";
-    case WATCH_THEN_DRAW: return "then-draw";
     case WATCH_END_FRAME: return "end-frame";
     case WATCH_SCREENSHOT: return "screenshot";
     case WATCH_SWAP: return "egl-swap";
@@ -405,8 +330,7 @@ static void engine_apply_presentation(void) {
 static void clear_maneuver(void) {
     cr_lane_clear(&g_lane_decoder, &g_lane_guidance);
     cr_lane_panel_clear(g_lane_panel);
-    memset(&g_then, 0, sizeof(g_then));
-    cr_then_chip_clear(g_then_chip);
+    memset(&g_joined, 0, sizeof(g_joined));
     render_reset_content_offset();
     memset(&g_engine.current, 0, sizeof(g_engine.current));
     g_engine.current.icon = ICON_APPROACH;
@@ -566,8 +490,6 @@ int main(int argc, char **argv) {
     g_engine.current_scene=cr_scene_create();g_engine.next_scene=cr_scene_create();
     g_lane_panel=cr_lane_panel_create();
     if(!g_lane_panel)fprintf(stderr,"lanes: panel allocation failed\n");
-    g_then_chip=cr_then_chip_create();
-    if(!g_then_chip)fprintf(stderr,"then: chip allocation failed\n");
     if(!g_engine.current_scene || !g_engine.next_scene) {
         fprintf(stderr,"scene: allocation failed; retaining ordinary renderer\n");
         cr_scene_destroy(g_engine.current_scene);cr_scene_destroy(g_engine.next_scene);
@@ -740,15 +662,13 @@ int main(int argc, char **argv) {
                 }
                 g_engine.dirty = 1;
                 break;
-            case CMD_THEN: {
-                cr_then_t then;
-                cr_then_decode(cmd.payload, &then);
-                if (memcmp(&then, &g_then, sizeof(then))) {
-                    if (then.state != g_then.state || then.kind != g_then.kind
-                        || then.direction != g_then.direction || then.corner != g_then.corner)
-                        fprintf(stderr, "then: state=%d kind=%d dir=%d corner=%d\n",
-                            then.state, then.kind, then.direction, then.corner);
-                    g_then = then;
+            case CMD_JOINED: {
+                cr_joined_t joined;
+                cr_decode_joined(&cmd, &joined);
+                if (memcmp(&joined, &g_joined, sizeof(joined))) {
+                    if (joined.next.icon != g_joined.next.icon)
+                        fprintf(stderr, "joined: next icon=%d\n", joined.next.icon);
+                    g_joined = joined;
                     g_engine.dirty = 1;
                 }
                 break;
@@ -861,32 +781,27 @@ int main(int argc, char **argv) {
         watch_stage(WATCH_LANE_UPDATE);
         if(cr_lane_panel_update(g_lane_panel,&g_lane_guidance,panel_target.w,progress_now))
             g_engine.dirty=1;
-        if(cr_then_chip_update(g_then_chip,&g_then,progress_now))
-            g_engine.dirty=1;
         float content_frame[3];
         watch_stage(WATCH_LANE_FRAMING);
         cr_lane_panel_framing(g_lane_panel,g_engine.current_scene,
                              g_engine.has_next?g_engine.next_scene:NULL,content_frame);
         {
-            maneuver_state_t joined_second;
+            /* Joined arrow: only for the pair Java sent for this maneuver, outside a
+             * push (maneuver.c runs the handoff itself) and when the pair reads as
+             * one route. The joined fit replaces the lane framing. */
             int joined = g_engine.phase != ENGINE_PUSHING && !g_cleared
-                && then_joined_second(&g_then, &g_engine.current, &joined_second);
+                && cr_joined_belongs(&g_joined, &g_engine.current)
+                && cr_joined_pair_ok(&g_engine.current, &g_joined.next);
             float reserve = content_frame[2] > 0
                 ? (float)(CR_LANE_PANEL_HEIGHT + CR_LANE_PANEL_FADE_Y + 3) : 0.0f;
-            maneuver_set_joined(&g_engine.current, joined ? &joined_second : NULL, reserve);
+            maneuver_set_joined(&g_engine.current, joined ? &g_joined.next : NULL, reserve);
             if (maneuver_joined_showing())
                 content_frame[0] = content_frame[1] = content_frame[2] = 0;
         }
         render_set_content_framing(content_frame[0],content_frame[1],content_frame[2]);
-        memcpy(g_then_frame,content_frame,sizeof(g_then_frame));
-        {
-            int corner=then_place(panel_target);
-            if(corner!=g_then_corner) {g_then_corner=corner;g_engine.dirty=1;}
-        }
         watch_stage(WATCH_IDLE);
         if (g_engine.dirty || render_is_animating() || maneuver_needs_redraw() || got_screenshot
             || cr_lane_panel_animating(g_lane_panel,progress_now)
-            || cr_then_chip_animating(g_then_chip,progress_now)
 #ifdef CR_DEBUG_GRID
             || 1  /* always render when grid is compiled in */
 #endif
@@ -929,14 +844,6 @@ int main(int argc, char **argv) {
                 render_get_visible_area(&panel_visible,NULL);
                 watch_stage(WATCH_LANE_DRAW);
                 cr_lane_panel_draw(g_lane_panel,panel_visible,progress_now);
-                watch_stage(WATCH_THEN_DRAW);
-                /* No second distance for a joinable pair, also while the push
-                 * into its first turn is still running. */
-                maneuver_state_t pending_second;
-                int pair_pending = then_joined_second(&g_then,
-                    g_engine.has_next ? &g_engine.next : &g_engine.current, &pending_second);
-                if (!maneuver_joined_showing() && !pair_pending)
-                    cr_then_chip_draw(g_then_chip,panel_visible,progress_now);
                 watch_stage(WATCH_IDLE);
                 render_debug_grid();
                 watch_stage(WATCH_END_FRAME);
@@ -1023,7 +930,6 @@ int main(int argc, char **argv) {
 
             dirty = render_is_animating() || maneuver_needs_redraw() || g_fade_active
                  || cr_lane_panel_animating(g_lane_panel,progress_now)
-                 || cr_then_chip_animating(g_then_chip,progress_now)
                  || g_arrow.active || g_arrow.tint_active;
         }
 
@@ -1170,7 +1076,6 @@ int main(int argc, char **argv) {
     maneuver_set_scene_provider(NULL);
     cr_scene_destroy(g_engine.current_scene);cr_scene_destroy(g_engine.next_scene);
     cr_lane_panel_destroy(g_lane_panel);
-    cr_then_chip_destroy(g_then_chip);
     render_shutdown();
     platform_shutdown();
     g_renderer_running = 0;

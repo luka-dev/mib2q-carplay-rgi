@@ -58,7 +58,7 @@ final class ManeuverPresentation {
         return resolveSlot(s, currentSlot(s), fallbackDrivingSide);
     }
 
-    /** The list entry after the current one, or -1. Only NextTurnPreview reads it;
+    /** The list entry after the current one, or -1. Only JoinedTurn reads it;
      * the primary arrow and HUD never borrow it. */
     static int followingSlot(RouteGuidance.State s) {
         if (s.maneuverOrder == null || s.maneuverOrder.length < 2) return -1;

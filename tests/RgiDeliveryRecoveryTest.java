@@ -97,19 +97,19 @@ public final class RgiDeliveryRecoveryTest {
         public boolean sendClear() { clears++; return true; }
         public void dispose() { disposals++; }
     }
-    /* #232: a surface kept across route end still holds the last Following Turn card;
-     * the primer for the next route must hide it first, so the old pair's card never
-     * shows over the new route. A failed hide stays pending for the next update. */
-    static void thenCardHiddenOnPrime() throws Exception {
+    /* #232: a surface kept across route end still holds the last joined pair; the
+     * primer for the next route must drop it first, so the old pair never joins on the
+     * new route. A failed drop stays pending for the next update. */
+    static void joinedPairDroppedOnPrime() throws Exception {
         Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
         unsafeField.setAccessible(true);
         Cluster cluster = (Cluster)((Unsafe)unsafeField.get(null)).allocateInstance(Cluster.class);
         final java.util.List<String> order = new java.util.ArrayList<String>();
-        final boolean[] failThen = {true};
+        final boolean[] failJoined = {true};
         ColdRenderer renderer = new ColdRenderer() {
-            boolean sendThen(NextTurnPreview then) {
-                if (failThen[0]) return false;
-                order.add(then.visible() ? "then-visible" : "then-hidden"); return true;
+            boolean sendJoined(JoinedTurn joined) {
+                if (failJoined[0]) return false;
+                order.add(joined.joined() ? "joined" : "joined-drop"); return true;
             }
             public boolean sendManeuver(int icon, int dir, int exit, int side, int[] roads,
                     int level, int mode, int perspective) {
@@ -119,19 +119,19 @@ public final class RgiDeliveryRecoveryTest {
         BAPBridge bridge = new BAPBridge();
         set(bridge, "csRef", cluster);
         set(bridge, "rendererClient", renderer);
-        set(bridge, "crThenMayShow", true);
+        set(bridge, "crJoinedMaySend", true);
         Method start = method(BAPBridge.class, "startCustomRenderer", boolean.class);
         start.invoke(bridge, false);
-        check(order.equals(Arrays.asList("primer")) && Boolean.TRUE.equals(get(bridge, "crThenMayShow")),
-            "a failed hide must stay pending: " + order);
+        check(order.equals(Arrays.asList("primer")) && Boolean.TRUE.equals(get(bridge, "crJoinedMaySend")),
+            "a failed drop must stay pending: " + order);
         set(bridge, "rendererPrimed", false);
-        failThen[0] = false; order.clear();
+        failJoined[0] = false; order.clear();
         start.invoke(bridge, false);
-        check(order.equals(Arrays.asList("then-hidden", "primer")), "the primer must hide the kept card first: " + order);
-        check(Boolean.FALSE.equals(get(bridge, "crThenMayShow")), "an accepted hide clears the flag");
+        check(order.equals(Arrays.asList("joined-drop", "primer")), "the primer must drop the kept pair first: " + order);
+        check(Boolean.FALSE.equals(get(bridge, "crJoinedMaySend")), "an accepted drop clears the flag");
         set(bridge, "rendererPrimed", false); order.clear();
         start.invoke(bridge, false);
-        check(order.equals(Arrays.asList("primer")), "no card shown: the primer sends no CMD_THEN: " + order);
+        check(order.equals(Arrays.asList("primer")), "no pair sent: the primer sends no CMD_JOINED: " + order);
     }
     static void feed(RouteGuidance rg, String text) throws Exception {
         byte[] payload = text.getBytes("UTF-8");
@@ -307,7 +307,7 @@ public final class RgiDeliveryRecoveryTest {
         check((Long)remaining.invoke(f.bridge)>=600 && f.state.timeRemainingSampleSeconds>=sampled,"fresh estimate kept old age");
     }
     public static void main(String[] args)throws Exception {
-        Log.setLevel(-1);failedHudHide();failedManeuverAndSupersession();blinkPhase();coldFirstRoute();thenCardHiddenOnPrime();workerRetry();generationTransition();sourceTimeAge();
+        Log.setLevel(-1);failedHudHide();failedManeuverAndSupersession();blinkPhase();coldFirstRoute();joinedPairDroppedOnPrime();workerRetry();generationTransition();sourceTimeAge();
         System.out.println("RgiDeliveryRecoveryTest: shared HUD/renderer retry, latest state, no duplicate travel/flicker, backpressure, generation and source-time age PASS");
     }
 }

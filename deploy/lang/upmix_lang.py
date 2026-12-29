@@ -2006,7 +2006,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1607 in HMIConnectivityEvoHigh (text ids 2501525..2501607),
+# Slots 1525..1605 in HMIConnectivityEvoHigh (text ids 2501525..2501605),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY            (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT       (2501526)
@@ -2081,10 +2081,8 @@ CM_TEXTS = {
 # 95: TEXT_ALT_SCALE_HINT              (2501595)
 # 96: TEXT_WIRED_REMINDER_ONLY         (2501596)
 # 97: TEXT_WIRED_REMINDER_ONLY_HINT    (2501597)
-# 104: TEXT_THEN_TURN                   (2501604)
-# 105: TEXT_THEN_TURN_CLOSE             (2501605)
-# 106: TEXT_THEN_TURN_ALWAYS            (2501606)
-# 107: TEXT_THEN_TURN_HINT              (2501607)
+# 104: TEXT_JOINED_TURN                 (2501604)
+# 105: TEXT_JOINED_TURN_HINT            (2501605)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2168,9 +2166,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
         "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay.",
         "Following Turn",
-        "Close turns",
-        "Always",
-        "Show the turn after next on the cockpit turn card",
+        "Join two close turns into one cockpit arrow",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2252,9 +2248,7 @@ CM_TEXTS_EXTRA = {
         "WLAN-SSID ausgeblendet - Sichtbarkeit in MMI-WLAN aktivieren",
         "Die WLAN-Hotspot-SSID ist ausgeblendet. Sichtbarkeit in den MMI-WLAN-Einstellungen f\u00fcr Wireless CarPlay aktivieren.",
         "Folgeman\u00f6ver",
-        "Kurz aufeinander",
-        "Immer",
-        "\u00dcbern\u00e4chstes Man\u00f6ver auf der Abbiegekarte im Cockpit anzeigen",
+        "Zwei kurz aufeinanderfolgende Abbiegungen als einen Pfeil im Cockpit zeigen",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2336,9 +2330,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi \u0441\u043a\u0440\u044b\u0442 - \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0432\u0438\u0434\u0438\u043c\u043e\u0441\u0442\u044c \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 Wi-Fi MMI",
         "SSID \u0442\u043e\u0447\u043a\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u0430 Wi-Fi \u0441\u043a\u0440\u044b\u0442. \u0412\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0432\u0438\u0434\u0438\u043c\u043e\u0441\u0442\u044c \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 Wi-Fi MMI \u0434\u043b\u044f \u0431\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0433\u043e CarPlay.",
         "\u041f\u043e\u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0438\u0439 \u043c\u0430\u043d\u0451\u0432\u0440",
-        "\u0411\u043b\u0438\u0437\u043a\u0438\u0435",
-        "\u0412\u0441\u0435\u0433\u0434\u0430",
-        "\u041f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0442\u044c \u043c\u0430\u043d\u0451\u0432\u0440 \u043f\u043e\u0441\u043b\u0435 \u0441\u043b\u0435\u0434\u0443\u044e\u0449\u0435\u0433\u043e \u043d\u0430 \u043a\u0430\u0440\u0442\u043e\u0447\u043a\u0435 \u043f\u0440\u0438\u0431\u043e\u0440\u043d\u043e\u0439 \u043f\u0430\u043d\u0435\u043b\u0438",
+        "\u041e\u0431\u044a\u0435\u0434\u0438\u043d\u044f\u0442\u044c \u0434\u0432\u0430 \u0431\u043b\u0438\u0437\u043a\u0438\u0445 \u043c\u0430\u043d\u0451\u0432\u0440\u0430 \u0432 \u043e\u0434\u043d\u0443 \u0441\u0442\u0440\u0435\u043b\u043a\u0443 \u043d\u0430 \u043f\u0440\u0438\u0431\u043e\u0440\u043d\u043e\u0439 \u043f\u0430\u043d\u0435\u043b\u0438",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2420,9 +2412,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e - \u0443\u0432\u0456\u043c\u043a\u043d\u0456\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u0456\u0441\u0442\u044c \u0443 Wi-Fi MMI",
         "SSID \u0442\u043e\u0447\u043a\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u0443 Wi-Fi \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e. \u0423\u0432\u0456\u043c\u043a\u043d\u0456\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u0456\u0441\u0442\u044c \u0443 \u043d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f\u0445 Wi-Fi MMI \u0434\u043b\u044f \u0431\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u043e\u0433\u043e CarPlay.",
         "\u041f\u043e\u0434\u0430\u043b\u044c\u0448\u0438\u0439 \u043c\u0430\u043d\u0435\u0432\u0440",
-        "\u0411\u043b\u0438\u0437\u044c\u043a\u0456",
-        "\u0417\u0430\u0432\u0436\u0434\u0438",
-        "\u041f\u043e\u043a\u0430\u0437\u0443\u0432\u0430\u0442\u0438 \u043c\u0430\u043d\u0435\u0432\u0440 \u043f\u0456\u0441\u043b\u044f \u043d\u0430\u0441\u0442\u0443\u043f\u043d\u043e\u0433\u043e \u043d\u0430 \u043a\u0430\u0440\u0442\u0446\u0456 \u043f\u0440\u0438\u043b\u0430\u0434\u043e\u0432\u043e\u0457 \u043f\u0430\u043d\u0435\u043b\u0456",
+        "\u041f\u043e\u0454\u0434\u043d\u0443\u0432\u0430\u0442\u0438 \u0434\u0432\u0430 \u0431\u043b\u0438\u0437\u044c\u043a\u0456 \u043c\u0430\u043d\u0435\u0432\u0440\u0438 \u0432 \u043e\u0434\u043d\u0443 \u0441\u0442\u0440\u0456\u043b\u043a\u0443 \u043d\u0430 \u043f\u0440\u0438\u043b\u0430\u0434\u043e\u0432\u0456\u0439 \u043f\u0430\u043d\u0435\u043b\u0456",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2504,9 +2494,7 @@ CM_TEXTS_EXTRA = {
         "\u0627\u0633\u0645 \u0634\u0628\u0643\u0629 Wi-Fi \u0645\u062e\u0641\u064a - \u0641\u0639\u0651\u0644 \u0627\u0644\u0638\u0647\u0648\u0631 \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a Wi-Fi",
         "\u0627\u0633\u0645 \u0646\u0642\u0637\u0629 \u0627\u062a\u0635\u0627\u0644 Wi-Fi \u0645\u062e\u0641\u064a. \u0641\u0639\u0651\u0644 \u0627\u0644\u0638\u0647\u0648\u0631 \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a Wi-Fi \u0644\u0640 CarPlay \u0627\u0644\u0644\u0627\u0633\u0644\u0643\u064a.",
         "\u0627\u0644\u0645\u0646\u0639\u0637\u0641 \u0627\u0644\u0644\u0627\u062d\u0642",
-        "\u0627\u0644\u0645\u062a\u0642\u0627\u0631\u0628\u0629",
-        "\u062f\u0627\u0626\u0645\u064b\u0627",
-        "\u0639\u0631\u0636 \u0627\u0644\u0645\u0646\u0639\u0637\u0641 \u0628\u0639\u062f \u0627\u0644\u062a\u0627\u0644\u064a \u0639\u0644\u0649 \u0628\u0637\u0627\u0642\u0629 \u0627\u0644\u0645\u0646\u0639\u0637\u0641 \u0641\u064a \u0644\u0648\u062d\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a",
+        "\u062f\u0645\u062c \u0645\u0646\u0639\u0637\u0641\u064a\u0646 \u0645\u062a\u0642\u0627\u0631\u0628\u064a\u0646 \u0641\u064a \u0633\u0647\u0645 \u0648\u0627\u062d\u062f \u0641\u064a \u0644\u0648\u062d\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2588,9 +2576,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID je skryt\u00e9 - zapn\u011bte viditelnost v MMI Wi-Fi",
         "SSID hotspotu Wi-Fi je skryt\u00e9. Zapn\u011bte viditelnost v nastaven\u00ed Wi-Fi MMI pro bezdr\u00e1tov\u00fd CarPlay.",
         "N\u00e1sleduj\u00edc\u00ed odbo\u010den\u00ed",
-        "Bl\u00edzk\u00e1",
-        "V\u017edy",
-        "Zobrazit odbo\u010den\u00ed po p\u0159\u00ed\u0161t\u00edm na kart\u011b v p\u0159\u00edstrojov\u00e9m panelu",
+        "Spojit dv\u011b bl\u00edzk\u00e1 odbo\u010den\u00ed do jedn\u00e9 \u0161ipky v p\u0159\u00edstrojov\u00e9m panelu",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2672,9 +2658,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi-SSID er skjult - sl\u00e5 synlighed til i MMI Wi-Fi",
         "Wi-Fi-hotspot-SSID er skjult. Sl\u00e5 synlighed til i MMI Wi-Fi-indstillinger for tr\u00e5dl\u00f8s CarPlay.",
         "Efterf\u00f8lgende sving",
-        "T\u00e6tte sving",
-        "Altid",
-        "Vis svinget efter det n\u00e6ste p\u00e5 instrumentpanelets svingkort",
+        "Saml to t\u00e6tte sving i \u00e9n pil i instrumentpanelet",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2756,9 +2740,7 @@ CM_TEXTS_EXTRA = {
         "\u039a\u03c1\u03c5\u03c6\u03cc Wi-Fi SSID - \u03b5\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03bf\u03c1\u03b1\u03c4\u03cc\u03c4\u03b7\u03c4\u03b1 \u03c3\u03c4\u03bf MMI Wi-Fi",
         "\u03a4\u03bf SSID \u03c4\u03bf\u03c5 hotspot Wi-Fi \u03b5\u03af\u03bd\u03b1\u03b9 \u03ba\u03c1\u03c5\u03c6\u03cc. \u0395\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03c4\u03b7\u03bd \u03bf\u03c1\u03b1\u03c4\u03cc\u03c4\u03b7\u03c4\u03b1 \u03c3\u03c4\u03b9\u03c2 \u03c1\u03c5\u03b8\u03bc\u03af\u03c3\u03b5\u03b9\u03c2 Wi-Fi MMI \u03b3\u03b9\u03b1 \u03b1\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay.",
         "\u039c\u03b5\u03b8\u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7 \u03c3\u03c4\u03c1\u03bf\u03c6\u03ae",
-        "\u039a\u03bf\u03bd\u03c4\u03b9\u03bd\u03ad\u03c2",
-        "\u03a0\u03ac\u03bd\u03c4\u03b1",
-        "\u0395\u03bc\u03c6\u03ac\u03bd\u03b9\u03c3\u03b7 \u03c4\u03b7\u03c2 \u03bc\u03b5\u03b8\u03b5\u03c0\u03cc\u03bc\u03b5\u03bd\u03b7\u03c2 \u03c3\u03c4\u03c1\u03bf\u03c6\u03ae\u03c2 \u03c3\u03c4\u03b7\u03bd \u03ba\u03ac\u03c1\u03c4\u03b1 \u03c3\u03c4\u03c1\u03bf\u03c6\u03ae\u03c2 \u03c4\u03c9\u03bd \u03bf\u03c1\u03b3\u03ac\u03bd\u03c9\u03bd",
+        "\u0388\u03bd\u03c9\u03c3\u03b7 \u03b4\u03cd\u03bf \u03ba\u03bf\u03bd\u03c4\u03b9\u03bd\u03ce\u03bd \u03c3\u03c4\u03c1\u03bf\u03c6\u03ce\u03bd \u03c3\u03b5 \u03ad\u03bd\u03b1 \u03b2\u03ad\u03bb\u03bf\u03c2 \u03c3\u03c4\u03b1 \u03cc\u03c1\u03b3\u03b1\u03bd\u03b1",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2840,9 +2822,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi oculto - active la visibilidad en ajustes Wi-Fi MMI",
         "El SSID del punto de acceso Wi-Fi est\u00e1 oculto. Active la visibilidad en ajustes Wi-Fi del MMI para CarPlay inal\u00e1mbrico.",
         "Giro posterior",
-        "Giros cercanos",
-        "Siempre",
-        "Mostrar el giro despu\u00e9s del siguiente en la tarjeta del cuadro",
+        "Unir dos giros cercanos en una sola flecha del cuadro",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2924,9 +2904,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID piilotettu - ota n\u00e4kyvyys k\u00e4ytt\u00f6\u00f6n MMI Wi-Fi:ss\u00e4",
         "Wi-Fi-tukiaseman SSID on piilotettu. Ota n\u00e4kyvyys k\u00e4ytt\u00f6\u00f6n MMI:n Wi-Fi-asetuksissa langatonta CarPlayta varten.",
         "Sit\u00e4 seuraava k\u00e4\u00e4nn\u00f6s",
-        "L\u00e4hekk\u00e4iset",
-        "Aina",
-        "N\u00e4yt\u00e4 seuraavaa k\u00e4\u00e4nn\u00f6st\u00e4 seuraava k\u00e4\u00e4nn\u00f6s mittariston k\u00e4\u00e4nn\u00f6skortissa",
+        "Yhdist\u00e4 kaksi l\u00e4hekk\u00e4ist\u00e4 k\u00e4\u00e4nn\u00f6st\u00e4 yhdeksi mittariston nuoleksi",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -3008,9 +2986,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi masqu\u00e9 - activez la visibilit\u00e9 dans Wi-Fi MMI",
         "Le SSID du hotspot Wi-Fi est masqu\u00e9. Activez la visibilit\u00e9 dans les r\u00e9glages Wi-Fi MMI pour CarPlay sans fil.",
         "Virage suivant",
-        "Virages proches",
-        "Toujours",
-        "Afficher le virage apr\u00e8s le prochain sur la carte de guidage du combin\u00e9",
+        "R\u00e9unir deux virages proches en une seule fl\u00e8che au combin\u00e9",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -3092,9 +3068,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID rejtett - kapcsolja be a l\u00e1that\u00f3s\u00e1got az MMI Wi-Fi-ben",
         "A Wi-Fi hotspot SSID rejtett. Kapcsolja be a l\u00e1that\u00f3s\u00e1got az MMI Wi-Fi be\u00e1ll\u00edt\u00e1saiban a vezet\u00e9k n\u00e9lk\u00fcli CarPlayhez.",
         "Azt k\u00f6vet\u0151 kanyar",
-        "K\u00f6zeli kanyarok",
-        "Mindig",
-        "A k\u00f6vetkez\u0151 ut\u00e1ni kanyar megjelen\u00edt\u00e9se a m\u0171szerfal kanyark\u00e1rty\u00e1j\u00e1n",
+        "K\u00e9t k\u00f6zeli kanyar egyetlen ny\u00edlk\u00e9nt a m\u0171szerfalon",
     ],
     "it": [
         "CarPlay wireless",
@@ -3176,9 +3150,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi nascosto - attiva la visibilit\u00e0 in Wi-Fi MMI",
         "L'SSID dell'hotspot Wi-Fi \u00e8 nascosto. Attiva la visibilit\u00e0 nelle impostazioni Wi-Fi MMI per CarPlay wireless.",
         "Svolta successiva",
-        "Svolte ravvicinate",
-        "Sempre",
-        "Mostra la svolta dopo la prossima sulla scheda del cruscotto",
+        "Unisci due svolte ravvicinate in una sola freccia sul cruscotto",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -3260,9 +3232,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID\u304c\u975e\u8868\u793a\u3067\u3059 - MMI Wi-Fi\u8a2d\u5b9a\u3067\u516c\u958b\u3092\u6709\u52b9\u306b\u3057\u3066\u304f\u3060\u3055\u3044",
         "Wi-Fi\u30db\u30c3\u30c8\u30b9\u30dd\u30c3\u30c8\u306eSSID\u304c\u975e\u8868\u793a\u3067\u3059\u3002\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u306e\u305f\u3081MMI Wi-Fi\u8a2d\u5b9a\u3067\u516c\u958b\u3092\u6709\u52b9\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
         "\u6b21\u306e\u6b21\u306e\u6848\u5185",
-        "\u8fd1\u3044\u5834\u5408",
-        "\u5e38\u306b",
-        "\u30e1\u30fc\u30bf\u30fc\u306e\u6848\u5185\u30ab\u30fc\u30c9\u306b\u6b21\u306e\u6b21\u306e\u66f2\u304c\u308a\u89d2\u3092\u8868\u793a",
+        "\u8fd1\u30442\u3064\u306e\u66f2\u304c\u308a\u89d2\u3092\u30e1\u30fc\u30bf\u30fc\u306e1\u672c\u306e\u77e2\u5370\u306b\u307e\u3068\u3081\u308b",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3344,9 +3314,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi tersembunyi - aktifkan keterlihatan dalam Wi-Fi MMI",
         "SSID hotspot Wi-Fi tersembunyi. Aktifkan keterlihatan dalam tetapan Wi-Fi MMI untuk CarPlay tanpa wayar.",
         "Belokan selepas itu",
-        "Belokan dekat",
-        "Sentiasa",
-        "Tunjukkan belokan selepas yang seterusnya pada kad belokan kokpit",
+        "Gabungkan dua belokan dekat menjadi satu anak panah kokpit",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3428,9 +3396,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi-SSID er skjult - sl\u00e5 p\u00e5 synlighet i MMI Wi-Fi",
         "Wi-Fi-hotspot-SSID er skjult. Sl\u00e5 p\u00e5 synlighet i MMI Wi-Fi-innstillinger for tr\u00e5dl\u00f8s CarPlay.",
         "P\u00e5f\u00f8lgende sving",
-        "Tette sving",
-        "Alltid",
-        "Vis svingen etter den neste p\u00e5 instrumentpanelets svingkort",
+        "Sl\u00e5 sammen to tette sving til \u00e9n pil i instrumentpanelet",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3512,9 +3478,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi-SSID verborgen - schakel zichtbaarheid in bij MMI Wi-Fi",
         "De Wi-Fi-hotspot-SSID is verborgen. Schakel zichtbaarheid in bij MMI Wi-Fi-instellingen voor draadloze CarPlay.",
         "Daaropvolgende afslag",
-        "Korte afstand",
-        "Altijd",
-        "Toon de afslag na de volgende op de afslagkaart in het instrumentenpaneel",
+        "Twee korte afslagen samenvoegen tot \u00e9\u00e9n pijl in het instrumentenpaneel",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3596,9 +3560,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi ukryte - w\u0142\u0105cz widoczno\u015b\u0107 w ustawieniach Wi-Fi MMI",
         "SSID punktu dost\u0119pu Wi-Fi jest ukryte. W\u0142\u0105cz widoczno\u015b\u0107 w ustawieniach Wi-Fi MMI dla bezprzewodowego CarPlay.",
         "Manewr po nast\u0119pnym",
-        "Bliskie",
-        "Zawsze",
-        "Poka\u017c manewr po nast\u0119pnym na karcie manewru w kokpicie",
+        "Po\u0142\u0105cz dwa bliskie manewry w jedn\u0105 strza\u0142k\u0119 w kokpicie",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3680,9 +3642,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi oculto - ative a visibilidade em Wi-Fi MMI",
         "O SSID do hotspot Wi-Fi est\u00e1 oculto. Ative a visibilidade nas defini\u00e7\u00f5es Wi-Fi MMI para CarPlay sem fios.",
         "Curva seguinte",
-        "Curvas pr\u00f3ximas",
-        "Sempre",
-        "Mostrar a curva depois da pr\u00f3xima no cart\u00e3o do painel de instrumentos",
+        "Juntar duas curvas pr\u00f3ximas numa s\u00f3 seta no painel de instrumentos",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3764,9 +3724,7 @@ CM_TEXTS_EXTRA = {
         "SSID Wi-Fi ascuns - activa\u021bi vizibilitatea \u00een MMI Wi-Fi",
         "SSID-ul hotspotului Wi-Fi este ascuns. Activa\u021bi vizibilitatea \u00een set\u0103rile Wi-Fi MMI pentru CarPlay wireless.",
         "Virajul de dup\u0103",
-        "Viraje apropiate",
-        "\u00centotdeauna",
-        "Afi\u0219eaz\u0103 virajul de dup\u0103 urm\u0103torul pe cardul din bord",
+        "Une\u0219te dou\u0103 viraje apropiate \u00eentr-o singur\u0103 s\u0103geat\u0103 \u00een bord",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3848,9 +3806,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID je skrit - vklopite vidnost v MMI Wi-Fi",
         "SSID dostopne to\u010dke Wi-Fi je skrit. Vklopite vidnost v nastavitvah MMI Wi-Fi za brez\u017ei\u010dni CarPlay.",
         "Zavoj za naslednjim",
-        "Bli\u017enji",
-        "Vedno",
-        "Prika\u017ei zavoj za naslednjim na kartici zavoja v instrumentni plo\u0161\u010di",
+        "Zdru\u017ei dva bli\u017enja zavoja v eno pu\u0161\u010dico v instrumentni plo\u0161\u010di",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3932,9 +3888,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi-SSID \u00e4r dolt - aktivera synlighet i MMI Wi-Fi",
         "Wi-Fi-hotspotens SSID \u00e4r dolt. Aktivera synlighet i MMI Wi-Fi-inst\u00e4llningar f\u00f6r tr\u00e5dl\u00f6s CarPlay.",
         "Efterf\u00f6ljande sv\u00e4ng",
-        "T\u00e4ta sv\u00e4ngar",
-        "Alltid",
-        "Visa sv\u00e4ngen efter n\u00e4sta p\u00e5 instrumentpanelens sv\u00e4ngkort",
+        "Sl\u00e5 ihop tv\u00e5 t\u00e4ta sv\u00e4ngar till en pil i instrumentpanelen",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -4016,9 +3970,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID gizli - MMI Wi-Fi ayarlar\u0131nda g\u00f6r\u00fcn\u00fcrl\u00fc\u011f\u00fc a\u00e7\u0131n",
         "Wi-Fi eri\u015fim noktas\u0131 SSID gizli. Kablosuz CarPlay i\u00e7in MMI Wi-Fi ayarlar\u0131nda g\u00f6r\u00fcn\u00fcrl\u00fc\u011f\u00fc etkinle\u015ftirin.",
         "Ard\u0131ndan gelen d\u00f6n\u00fc\u015f",
-        "Yak\u0131n d\u00f6n\u00fc\u015fler",
-        "Her zaman",
-        "G\u00f6sterge panelindeki d\u00f6n\u00fc\u015f kart\u0131nda bir sonrakinden sonraki d\u00f6n\u00fc\u015f\u00fc g\u00f6ster",
+        "Yak\u0131n iki d\u00f6n\u00fc\u015f\u00fc g\u00f6sterge panelinde tek okta birle\u015ftir",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -4100,9 +4052,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID \u5df2\u9690\u85cf - \u8bf7\u5728 MMI Wi-Fi \u8bbe\u7f6e\u4e2d\u5f00\u542f\u53ef\u89c1\u6027",
         "Wi-Fi \u70ed\u70b9 SSID \u5df2\u9690\u85cf\u3002\u8bf7\u5728 MMI Wi-Fi \u8bbe\u7f6e\u4e2d\u5f00\u542f\u53ef\u89c1\u6027\u4ee5\u4f7f\u7528\u65e0\u7ebf CarPlay\u3002",
         "\u540e\u7eed\u8f6c\u5f2f",
-        "\u76f8\u90bb\u8f6c\u5f2f",
-        "\u59cb\u7ec8",
-        "\u5728\u4eea\u8868\u8f6c\u5411\u5361\u7247\u4e0a\u663e\u793a\u4e0b\u4e00\u4e2a\u4e4b\u540e\u7684\u8f6c\u5f2f",
+        "\u5c06\u4e24\u4e2a\u76f8\u90bb\u8f6c\u5f2f\u5408\u5e76\u4e3a\u4eea\u8868\u4e0a\u7684\u4e00\u4e2a\u7bad\u5934",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -4184,9 +4134,7 @@ CM_TEXTS_EXTRA = {
         "Wi-Fi SSID \u5df2\u96b1\u85cf - \u8acb\u65bc MMI Wi-Fi \u8a2d\u5b9a\u4e2d\u958b\u555f\u53ef\u898b\u5ea6",
         "Wi-Fi \u71b1\u9ede SSID \u5df2\u96b1\u85cf\u3002\u8acb\u65bc MMI Wi-Fi \u8a2d\u5b9a\u4e2d\u958b\u555f\u53ef\u898b\u5ea6\u4ee5\u4f7f\u7528\u7121\u7dda CarPlay\u3002",
         "\u5f8c\u7e8c\u8f49\u5f4e",
-        "\u76f8\u9130\u8f49\u5f4e",
-        "\u59cb\u7d42",
-        "\u5728\u5100\u8868\u8f49\u5411\u5361\u7247\u4e0a\u986f\u793a\u4e0b\u4e00\u500b\u4e4b\u5f8c\u7684\u8f49\u5f4e",
+        "\u5c07\u5169\u500b\u76f8\u9130\u8f49\u5f4e\u5408\u4f75\u70ba\u5100\u8868\u4e0a\u7684\u4e00\u500b\u7bad\u982d",
     ],
 }
 

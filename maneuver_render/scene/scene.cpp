@@ -12,48 +12,6 @@ struct cr_scene {
     bool ready;
 };
 
-namespace {
-/* Separating axes: the rect's two, then each triangle edge normal. */
-bool triangle_touches_rect(const float *p,const float *r) {
-    float lo[2]={p[0],p[1]},hi[2]={p[0],p[1]};
-    for(int k=1;k<3;++k)for(int a=0;a<2;++a) {
-        lo[a]=::fminf(lo[a],p[k*2+a]);hi[a]=::fmaxf(hi[a],p[k*2+a]);
-    }
-    if(hi[0]<r[0] || lo[0]>r[2] || hi[1]<r[1] || lo[1]>r[3])return false;
-    const float corners[8]={r[0],r[1],r[2],r[1],r[2],r[3],r[0],r[3]};
-    for(int e=0;e<3;++e) {
-        const float *a=p+e*2,*b=p+((e+1)%3)*2;
-        float nx=a[1]-b[1],ny=b[0]-a[0];
-        if(nx==0 && ny==0)continue;
-        float t0=1e30f,t1=-1e30f,c0=1e30f,c1=-1e30f;
-        for(int k=0;k<3;++k) {float d=nx*p[k*2]+ny*p[k*2+1];t0=::fminf(t0,d);t1=::fmaxf(t1,d);}
-        for(int k=0;k<4;++k) {float d=nx*corners[k*2]+ny*corners[k*2+1];c0=::fminf(c0,d);c1=::fmaxf(c1,d);}
-        if(t1<c0 || c1<t0)return false;
-    }
-    return true;
-}
-} // namespace
-
-int cr_scene_route_overlaps(const cr_scene_t *s,const float *m,float dx,float dy,const float *r) {
-    if(!s || !s->ready || !m || !r || s->input.maneuver.icon==ICON_NONE)return 0;
-    const navigation::Builder &builder=*s->builder;
-    const int n=builder.mesh.vert_count-builder.mesh.vert_count%3;
-    for(int i=0;i<n;i+=3) {
-        float p[6];bool ok=true;
-        for(int k=0;k<3 && ok;++k) {
-            const float *v=builder.mesh.verts+(i+k)*6;
-            float x=v[0]-builder.camera_x,z=v[2]-builder.camera_y;
-            float w=m[3]*x+m[7]*v[1]+m[11]*z+m[15];
-            if(!std::isfinite(w) || w<=1e-6f) {ok=false;break;}   // behind the camera
-            p[k*2]=(1+(m[0]*x+m[4]*v[1]+m[8]*z+m[12])/w)*164+dx;
-            p[k*2+1]=(1-(m[1]*x+m[5]*v[1]+m[9]*z+m[13])/w)*90.5f+dy;
-            ok=std::isfinite(p[k*2]) && std::isfinite(p[k*2+1]);
-        }
-        if(ok && triangle_touches_rect(p,r))return 1;
-    }
-    return 0;
-}
-
 int cr_scene_project_bounds(const cr_scene_t *s,const float *m,float *b,float *exit) {
     if(!s || !s->ready || !m || !b || !exit || s->input.maneuver.icon==ICON_NONE)return 0;
     const navigation::Builder &builder=*s->builder;

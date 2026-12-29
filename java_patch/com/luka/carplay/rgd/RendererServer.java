@@ -64,7 +64,7 @@ public class RendererServer {
     private static final byte CMD_LANES_BEGIN = 0x0c;
     private static final byte CMD_LANES_LANE = 0x0d;
     private static final byte CMD_LANES_COMMIT = 0x0e;
-    private static final byte CMD_THEN = 0x0f;
+    private static final byte CMD_JOINED = 0x0f;
     private int laneToken;
 
     /* CMD_MANEUVER flags */
@@ -600,43 +600,30 @@ public class RendererServer {
     }
     private static void putLaneShort(byte[] b, int p, int v) { b[p]=(byte)(v>>>8); b[p+1]=(byte)v; }
 
-    /** The "then" corner chip (#232): independent state, never maneuver geometry.
-     * The latest chip replaces any queued one; an old renderer ignores the command. */
-    boolean sendThen(NextTurnPreview then) {
-        return sendPacket(thenPacket(then));
+    /** The joined arrow (#232): the maneuver after the current one, in CMD_MANEUVER's
+     * layout, plus the current maneuver it belongs to; icon 0 = no pair. The latest
+     * packet replaces any queued one; an old renderer ignores the command. */
+    boolean sendJoined(JoinedTurn joined) {
+        return sendPacket(joinedPacket(joined));
     }
-    static byte[] thenPacket(NextTurnPreview then) {
+    static byte[] joinedPacket(JoinedTurn joined) {
         byte[] pkt = new byte[PKT_SIZE];
-        pkt[0] = CMD_THEN;
-        if (then == null || !then.visible()) return pkt; // state 0 = hidden
-        pkt[2] = (byte) then.state;
-        pkt[3] = (byte) then.direction;
-        pkt[4] = (byte) then.kind;
-        pkt[5] = (byte) then.corner;
-        int n = Math.min(then.text.length(), NextTurnPreview.MAX_TEXT);
-        for (int i = 0; i < n; i++) {
-            char c = then.text.charAt(i);
-            if (c > 0x7e) { n = 0; break; } // ASCII only; a stray char drops the text, not the icon
-            pkt[7 + i] = (byte) c;
-        }
-        pkt[6] = (byte) n;
-        if (n == 0) for (int i = 7; i < 7 + NextTurnPreview.MAX_TEXT; i++) pkt[i] = 0;
-        pkt[23] = (byte) then.leftHand;
-        RendererMapper.Mapping j = then.join;
-        if (j != null) {
-            /* Joined arrow, payload[22..45]: flags, exit angle and junctions in whole
-             * degrees (the mapping holds half-degrees), then icon, direction, side, snap. */
-            pkt[24] = 3; // bit0 joined, bit1 geometry valid
-            putLaneShort(pkt, 25, j.exitAngle / 2);
-            int jn = j.junctionAngles == null ? 0
-                : Math.min(j.junctionAngles.length, NextTurnPreview.JOIN_MAX_JUNCTIONS);
-            pkt[27] = (byte) jn;
-            for (int i = 0; i < jn; i++) putLaneShort(pkt, 28 + i * 2, j.junctionAngles[i] / 2);
-            pkt[44] = (byte) j.icon;
-            pkt[45] = (byte) j.direction;
-            pkt[46] = (byte) (0x80 | (j.drivingSide == ManeuverMapper.DRIVING_SIDE_LEFT ? 1 : 0));
-            pkt[47] = (byte) (j.snapToRoad ? 0 : 1);
-        }
+        pkt[0] = CMD_JOINED;
+        if (joined == null || !joined.joined()) return pkt;
+        RendererMapper.Mapping next = joined.next, first = joined.first;
+        byte flags = MAN_FLAG_BAP_GEOMETRY;          // half-degrees, as CMD_MANEUVER
+        if (next.snapToRoad) flags |= MAN_FLAG_SNAP_TO_ROAD;
+        pkt[1] = flags;
+        pkt[2] = (byte) next.icon;                   // payload[0..41]: CMD_MANEUVER's layout
+        pkt[3] = (byte) next.direction;
+        putLaneShort(pkt, 4, next.exitAngle);
+        pkt[6] = (byte) next.drivingSide;
+        int count = next.junctionAngles == null ? 0 : Math.min(next.junctionAngles.length, 18);
+        pkt[7] = (byte) count;
+        for (int i = 0; i < count; i++) putLaneShort(pkt, 8 + i * 2, next.junctionAngles[i]);
+        pkt[44] = (byte) first.icon;                 // payload[42..45]: the current maneuver
+        pkt[45] = (byte) first.direction;
+        putLaneShort(pkt, 46, first.exitAngle);
         return pkt;
     }
 
@@ -764,7 +751,7 @@ public class RendererServer {
                 // In particular, a lane hide must survive progress traffic.
                 // Replacing an older snapshot across CLEAR is safe: the new
                 // snapshot stays after that barrier at its original TCP order.
-                if (pkt[0] == CMD_VISIBLE_AREA || pkt[0] == CMD_LANES_BEGIN || pkt[0] == CMD_THEN) {
+                if (pkt[0] == CMD_VISIBLE_AREA || pkt[0] == CMD_LANES_BEGIN || pkt[0] == CMD_JOINED) {
                     for (int n = 0; n < writeCount; n++) {
                         if (writeQueue[(writeHead + n) % WRITE_QUEUE_CAPACITY].packet[0] != pkt[0])
                             continue;

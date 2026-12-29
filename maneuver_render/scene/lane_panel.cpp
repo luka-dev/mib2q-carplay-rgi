@@ -266,15 +266,6 @@ void cr_lane_panel_draw(const cr_lane_panel_t *p,cr_rect_t visible,double now) {
     render_end_overlay();
 }
 
-int cr_lane_glyph_triangles(float *xy,int max_vertices,int direction) {
-    static Mesh scratch;   // render thread only, like every panel mesh
-    if(!xy || max_vertices<=0 || direction<-4 || direction>4)return 0;
-    scratch.count=0;glyph(scratch,direction,0,false);
-    int n=scratch.count<max_vertices?scratch.count:max_vertices-max_vertices%3;
-    std::memcpy(xy,scratch.xy,sizeof(float)*2*n);
-    return n;
-}
-
 void cr_lane_panel_framing(cr_lane_panel_t *p,const cr_scene_t *current,
                            const cr_scene_t *next,float out[3]) {
     out[0]=out[1]=out[2]=0;

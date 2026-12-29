@@ -36,10 +36,6 @@ void cr_lane_panel_draw(const cr_lane_panel_t *panel, cr_rect_t visible, double 
  * then fit important geometry above the feathered row, including the full tip. */
 void cr_lane_panel_framing(cr_lane_panel_t *panel,const cr_scene_t *current,
                            const cr_scene_t *next,float out[3]);
-/* One HUD lane arrow (direction bucket -4..4, positive right) as solid triangles,
- * shaft base at (0,29) and tip at y=3 in lane-cell pixels. Writes at most
- * max_vertices xy pairs and returns the vertex count (a multiple of 3). */
-int cr_lane_glyph_triangles(float *xy,int max_vertices,int direction);
 
 #ifdef __cplusplus
 }

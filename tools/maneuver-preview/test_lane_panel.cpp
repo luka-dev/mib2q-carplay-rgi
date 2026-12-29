@@ -8,13 +8,6 @@
 #include "lane_fixtures.h"
 #include "fixtures.h"
 #include "render.h"
-#include "then_chip.h"
-struct RouteHit {cr_scene_t *scene;float m[16];};
-static int route_hit(void *ctx,const float r[4]) {
-    RouteHit *h=static_cast<RouteHit *>(ctx);
-    return cr_scene_route_overlaps(h->scene,h->m,0,0,r);
-}
-
 #ifdef PLATFORM_QNX
 #include <signal.h>
 #include <unistd.h>
@@ -127,51 +120,5 @@ int main() {
     float off[3];cr_lane_panel_framing(panel,scene,nullptr,off);assert(off[0]==0 && off[1]==0 && off[2]==0);
     cr_scene_destroy(scene);cr_lane_panel_destroy(panel);
     std::puts("Panel camera: always dollies with lanes; 32 maneuvers fit the SMALL safe frame above the fade in both stages; hide restores ordinary pose PASS");
-    {
-        /* Following Turn card placement against the real projected route (#232). */
-        cr_scene_t *scene=cr_scene_create();assert(scene);
-        cr_scene_view_t view={};view.compact=1;render_build_layout_matrix(view.projection,328.f/181);
-        cr_then_chip_t *chip=cr_then_chip_create();assert(chip);
-        const cr_rect_t popup={CR_POPUP_X,CR_POPUP_Y,CR_POPUP_W,CR_POPUP_H};
-        const float screen[4]={-1000,-1000,2000,2000},away[4]={-500,-500,-400,-400};
-        int outcome[4][2]={{0}},cases=0;   // [full Java, full other, icon only, hidden][Java corner]
-        for(int c=0;c<CASES;++c) {
-            cr_scene_input_t input={};input.maneuver=sample_maneuver(c);input.generation=500+c;
-            assert(cr_scene_prepare(scene,&input,&view));
-            RouteHit h={scene,{0}};render_build_view_matrix(h.m,328.f/181,0);
-            float box[4],head[4];
-            if(!cr_scene_project_bounds(scene,h.m,box,head))continue;
-            ++cases;
-            assert(cr_scene_route_overlaps(scene,h.m,0,0,screen)==1);
-            assert(cr_scene_route_overlaps(scene,h.m,0,0,away)==0);
-            /* Shifting by (dx, dy) is the same as moving the rect the other way. */
-            const float probe[4]={box[0],box[1],box[0]+20,box[1]+20},moved[4]={box[0]+7,box[1]-5,box[0]+27,box[1]+15};
-            assert(cr_scene_route_overlaps(scene,h.m,7,-5,moved)==cr_scene_route_overlaps(scene,h.m,0,0,probe));
-            for(int java=0;java<2;++java) {
-                uint8_t pkt[46]={0};const char *text="0.3 mi";
-                pkt[0]=CR_THEN_CLOSE;pkt[1]=(uint8_t)(java?2:-2);pkt[2]=CR_THEN_ARROW;pkt[3]=(uint8_t)java;
-                pkt[4]=(uint8_t)std::strlen(text);std::memcpy(pkt+5,text,std::strlen(text));
-                cr_then_t t;assert(cr_then_decode(pkt,&t));
-                cr_then_chip_update(chip,&t,c);
-                int placed=cr_then_chip_place(chip,popup,route_hit,&h);
-                int k=placed<0?3:placed>=2?2:(placed&1)==java?0:1;
-                ++outcome[k][java];
-                /* Whatever was chosen is clear of the route, padded. */
-                if(placed>=0) {
-                    float w,hh;cr_then_chip_size(&t,&w,&hh);
-                    if(placed>=2)w=hh;   // icon-only arrow card is square
-                    int corner=placed&1;
-                    float x=corner==CR_THEN_LEFT?popup.x+5:popup.x+popup.w-5-w;
-                    const float r[4]={x-3,popup.y+5-3,x+w+3,popup.y+5+hh+3};
-                    assert(!cr_scene_route_overlaps(scene,h.m,0,0,r));
-                }
-            }
-        }
-        std::printf("Following Turn placement, %d maneuvers x 2 corners in the small crop: "
-                    "full card in Java's corner %d, other corner %d, icon only %d, hidden %d PASS\n",
-                    cases,outcome[0][0]+outcome[0][1],outcome[1][0]+outcome[1][1],
-                    outcome[2][0]+outcome[2][1],outcome[3][0]+outcome[3][1]);
-        cr_then_chip_destroy(chip);cr_scene_destroy(scene);
-    }
     std::puts("Lane panel: 5/8 capacity, overflow retains best, right tie, order, unknowns, branch colours, 729 geometry combinations and reset PASS");
 }

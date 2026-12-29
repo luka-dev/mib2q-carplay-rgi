@@ -67,9 +67,6 @@ public final class CarPlayApp {
     /** Live vehicle speed in cm/s (0 at DSI standstill), or -1 when unknown. */
     public static int vehicleSpeedCms() { return vehicleData.freshSpeedCms(); }
 
-    /** Mean speed over the last 90 s including stops, or -1 until 15 s of data. */
-    public static int trafficSpeedCms() { return vehicleData.trafficSpeedCms(); }
-
     /** Current HMI framework access, or null before activate / after deactivate. */
     public static IFrameworkAccess framework() {
         FrameworkRef r = fwRef;

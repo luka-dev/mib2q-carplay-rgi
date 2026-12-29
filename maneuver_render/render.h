@@ -117,8 +117,6 @@ void render_set_content_framing(float x,float y,float dolly);
 void render_reset_content_offset(void);
 void render_get_content_framing(float *x,float *y,float *dolly);
 void render_build_framing_matrix(float out[16],float aspect,float dolly);
-/* The settled view as drawn: like the framing matrix, but flat in 2D mode. */
-void render_build_view_matrix(float out[16],float aspect,float dolly);
 /* Joined arrow (#232): extra framing (source-pixel shift + dolly) applied on
  * top of the lane framing, and a camera matrix for fitting a posed view. */
 void render_set_joined_framing(float x,float y,float dolly);

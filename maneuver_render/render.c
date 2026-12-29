@@ -1396,9 +1396,6 @@ void render_build_layout_matrix(float out[16],float aspect) {
 void render_build_framing_matrix(float out[16],float aspect,float dolly) {
     if(out)build_camera_mvp(out,aspect,0,0,0,1,dolly);
 }
-void render_build_view_matrix(float out[16],float aspect,float dolly) {
-    if(out)build_camera_mvp(out,aspect,0,0,0,g_perspective?1.0f:0.0f,dolly);
-}
 
 static void sync_camera_uniforms(void) {
     /* Animate g_persp_t toward target with ease-in-out */

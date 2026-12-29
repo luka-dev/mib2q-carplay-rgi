@@ -2324,8 +2324,8 @@ static void draw_supplied_scene(const maneuver_state_t *s,float tx,float ty,floa
 /* ================================================================
  * Joined arrow (#232, review idea on #288)
  *
- * When Java flags the following turn as close (CMD_THEN payload[22]) and
- * joined_rule.h accepts the pair, the main arrow runs
+ * When Java sends the following turn as close (CMD_JOINED, for the current
+ * maneuver) and joined_rule.h accepts the pair, the main arrow runs
  * through the first junction, a short connecting road and the second turn,
  * ending in one arrowhead. Both junctions use the ordinary built-in mask
  * painters and the same 2D rigid join the push transition uses (second

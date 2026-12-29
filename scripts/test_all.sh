@@ -117,7 +117,6 @@ for group in "${SELECTED_GROUPS[@]}"; do
             run_step "check_docs" python3 scripts/check_docs.py
             run_step "test_check_docs" python3 scripts/test_check_docs.py
             run_step "check_local_protocols" python3 scripts/check_local_protocols.py
-            run_step "then_font_source" python3 tools/bake_then_font.py --check-source
             run_step "check_model_settings" python3 scripts/check_model_settings.py \
                 deploy/smartphone_integrator/carplay.env models/*/settings.json
             run_step "mhi2q_lab_installer_zip" python3 -m unittest tests/carplay_lab/mhi2q/test_run.py
