@@ -62,6 +62,9 @@ public final class Log {
 
     public static void setLevel(int l) { level = l; }
 
+    /** True while a carplay_verbose marker is in effect. */
+    public static boolean verbose() { return level >= I; }
+
     public static void e(String tag, String msg) { out(E, "E", tag, msg); }
     public static void w(String tag, String msg) { out(W, "W", tag, msg); }
     public static void i(String tag, String msg) { out(I, "I", tag, msg); }
