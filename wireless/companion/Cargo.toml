@@ -1,0 +1,9 @@
+[package]
+name = "carplay-companion"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+# No dependencies: the QNX build is offline, and this program runs as root.
+[dependencies]

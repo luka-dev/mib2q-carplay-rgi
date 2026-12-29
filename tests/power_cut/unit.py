@@ -165,7 +165,8 @@ class Unit:
         put(wireless / 'si_startup', SI_STARTUP + version.encode(), 0o755)
         put(wireless / 'si/libsi_adapter.so', b'adapter ' + version.encode(), 0o755)
         for name in ('wireless-daemon', 'dio_owner_exec', 'wireless_runtime', 'mdns_probe',
-                     'wireless_autoconf', 'carplay_install_prep', 'wireless_si_runtime.sh'):
+                     'wireless_autoconf', 'carplay_install_prep', 'wireless_si_runtime.sh',
+                     'carplay-companion', 'carplay_companion.sh', 'carplay_report.sh'):
             put(wireless / 'hooks' / name, ('hook %s %s' % (version, name)).encode(), 0o755)
         put(wireless / 'hooks/rc_local_manage.sh', (res / 'rc_local_manage.sh').read_bytes(), 0o755)
         put(wireless / 'mfi/certificate.p7b', b'certificate')

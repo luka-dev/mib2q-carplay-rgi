@@ -175,4 +175,29 @@ sed "s|^PATH=/proc/boot:|PATH=$T/awk.none:/proc/boot:|" "$ROOT/logging_MoreIncre
 CP_LOG_SRC=$T/priv CP_CORE_SRC=$T/core /bin/sh "$T/card.none/mod/custom.sh" > "$T/awk.none/out2" 2>&1 || fail highwater "run after public delete"
 [ -d "$T/card.none/carplay_logs/002" ] && [ -d "$T/card.none/carplay_logs/002-private" ] || fail highwater "did not advance past 001-private"
 
-echo "logging M.I.B.: highest+1 numbering, /tmp logs, SI dumps, cores once, verbose marker:$shells; private data:$awks PASS"
+# "report": how the CarPlay menu runs the installed copy.  Never on the map card, the M.I.B. card
+# before another one, at low priority, and a card that was read-only is left read-only.
+mkdir -p "$T/unit" "$T/bin.report" "$T/map/navDatabase" "$T/map/mod" "$T/music" "$T/mib/mod" "$T/locked"
+printf '#!/bin/sh\nexec %s 0.02\n' "$REAL_SLEEP" > "$T/bin.report/sleep"
+printf '#!/bin/sh\n[ "$1" = -f ] && exit 1\necho "$@" >> "%s/on.log"; shift 2; exec "$@"\n' "$T" > "$T/bin.report/on"
+printf '#!/bin/sh\necho "$@" >> "%s/mount.log"; [ $# = 0 ] || [ "$1" != -uw ] || rm -f "$2/.carplay_write_test"\n' "$T" > "$T/bin.report/mount"
+chmod 755 "$T/bin.report"/*
+sed "s|^PATH=/proc/boot:|PATH=$T/bin.report:/proc/boot:|" "$ROOT/logging_MoreIncredibleBash/mod/custom.sh" > "$T/unit/carplay_report.sh"
+report() { CP_LOG_SRC=$T/priv CP_CORE_SRC=$T/core CP_REPORT_CARDS=$1 /bin/sh "$T/unit/carplay_report.sh" report 2>/dev/null | tail -n 1; }
+[ "$(report "$T/absent $T/map")" = result=no_card ] && [ ! -e "$T/map/carplay_logs" ] || fail report "written to the map card"
+[ "$(report "$T/map $T/music $T/mib")" = result=saved ] && [ -f "$T/mib/carplay_logs/001/info.txt" ] && [ ! -e "$T/music/carplay_logs" ] || fail report "not on the M.I.B. card"
+grep -q '^-p 5 /bin/sh .*/carplay_report.sh report$' "$T/on.log" || fail report "not at low priority"
+! grep -q -- '-u' "$T/mount.log" || fail report "a writable card was remounted"
+sed -i.bak 's/rm -f "$2/rm -rf "$2/' "$T/bin.report/mount"
+for sh in $shells; do                       # a run that saves, then one that cannot
+    for want in result=saved "FAILED mkdir $T/locked/carplay_logs"; do
+        rm -rf "$T/locked"; mkdir -p "$T/locked/.carplay_write_test"    # not writable until "mount -uw" removes it
+        [ "$want" = result=saved ] || echo file > "$T/locked/carplay_logs"
+        : > "$T/mount.log"
+        got=$(CP_REPORT_LOW=1 CP_LOG_SRC=$T/priv CP_CORE_SRC=$T/core CP_REPORT_CARDS=$T/locked "$sh" "$T/unit/carplay_report.sh" report 2>/dev/null | tail -n 1)
+        [ "$got" = "$want" ] || fail "$sh" "report on a read-only card: $got instead of $want"
+        [ "$(grep -- '-u' "$T/mount.log" | tr '\n' ' ')" = "-uw $T/locked -ur $T/locked " ] || fail "$sh" "read-only card not left as it was: $(cat "$T/mount.log")"
+    done
+done
+
+echo "logging M.I.B.: highest+1 numbering, /tmp logs, SI dumps, cores once, verbose marker:$shells; private data:$awks; menu report PASS"
