@@ -10,6 +10,9 @@ Implemented here:
 - Pair Setup and Pair Verify server state machines, with identity/peer store.
 - Plaintext Verify M4 completion followed by encrypted control HTTP on the
   same stock socket, with the stock message parser and response writer.
+- Pairing gate in front of the stock receiver: until Verify completes, only
+  the two pairing requests and a `GET /info` without a body are served;
+  everything else gets 403.
 - Original MFi signature/certificate exports as the real chip adapter.
 - Same-process pairing ID export for receiver bridge; ID is separate from pk.
 - Pinned 210 ABI guard, at most eight connections, bounded pairing bodies,

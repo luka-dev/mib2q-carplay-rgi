@@ -24,6 +24,7 @@ static void (*queue_async)(void *,void *,void (*)(void *));
 static struct connection {
     void *http;
     int fd, commit_pending;
+    int refusal_logged;
     void *record_pending_session;
     int record_pending_state; /* 0=none, 1=awaiting status line, 2=200 OK in flight */
     uint8_t events_shutdown_pending;
@@ -327,6 +328,32 @@ static int respond(void *http, void *request, int status, const void *body, size
     return err ? err : send_response(http);
 }
 
+/* Stock 210.81 has no pairing gate of its own. Before Pair Verify it may only
+ * see a GET /info without a body, which the receiver bridge sends over loopback
+ * as its readiness probe. A body would reach the stock plist parser. */
+static int allowed_before_pairing(void *message)
+{
+    return token(message, CP210_MSG_METHOD_PTR, CP210_MSG_METHOD_LENGTH, "GET") &&
+           token(message, CP210_MSG_PATH_PTR, CP210_MSG_PATH_LENGTH, "/info") &&
+           !cp210_get(message, CP210_MSG_BODY_OFFSET);
+}
+
+static inline int log_width(uint32_t length) { return length < 64 ? (int)length : 64; }
+
+/* Names the first refused request of a connection, to diagnose a phone that
+ * cannot connect. Later refusals on the same connection stay silent. */
+static void log_refusal(struct connection *c, void *message)
+{
+    if (c->refusal_logged) return;
+    c->refusal_logged = 1;
+    LOG_WARN(LOG_MODULE, "refused before pairing: %.*s %.*s body=%u",
+             log_width(cp210_get(message, CP210_MSG_METHOD_LENGTH)),
+             (const char *)cp210_ptr(message, CP210_MSG_METHOD_PTR),
+             log_width(cp210_get(message, CP210_MSG_PATH_LENGTH)),
+             (const char *)cp210_ptr(message, CP210_MSG_PATH_PTR),
+             (unsigned)cp210_get(message, CP210_MSG_BODY_OFFSET));
+}
+
 static int wireless_request(void *http, void *message, int *result)
 {
     typedef int (*scan_fn)(const void *, size_t, const char *, const char *, ...);
@@ -341,16 +368,19 @@ static int wireless_request(void *http, void *message, int *result)
     verify = token(message, CP210_MSG_PATH_PTR, CP210_MSG_PATH_LENGTH, "/pair-verify");
     setup = token(message, CP210_MSG_PATH_PTR, CP210_MSG_PATH_LENGTH, "/pair-setup");
     if (!verify && !setup) {
-        if (token(message, CP210_MSG_METHOD_PTR, CP210_MSG_METHOD_LENGTH, "SETUP")) {
-            if(admission_closed) {
-                *result=respond(http,message,503,NULL,0);
-                pthread_mutex_unlock(&lock);return 1;
-            }
-            if (!cp_pair_is_encrypted(c->pair)) {
-                *result = respond(http, message, 403, NULL, 0);
-                pthread_mutex_unlock(&lock);
-                return 1;
-            }
+        int media_setup = token(message, CP210_MSG_METHOD_PTR, CP210_MSG_METHOD_LENGTH, "SETUP");
+        if (media_setup && admission_closed) {
+            *result = respond(http, message, 503, NULL, 0);
+            pthread_mutex_unlock(&lock);
+            return 1;
+        }
+        if (!cp_pair_is_encrypted(c->pair) && !allowed_before_pairing(message)) {
+            log_refusal(c, message);
+            *result = respond(http, message, 403, NULL, 0);
+            pthread_mutex_unlock(&lock);
+            return 1;
+        }
+        if (media_setup) {
             int media_err = cp_media_enabled() ? cp_media_normalize_setup(message) : kUnsupportedErr;
             if (!media_err) { pthread_mutex_unlock(&lock); return 0; }
             *result = respond(http, message, 461, NULL, 0);

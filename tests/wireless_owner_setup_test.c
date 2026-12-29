@@ -3,7 +3,13 @@
 /* Only translate the ARM32 context pointers for this 64-bit host fixture. */
 static int http_object, context_object;
 static uint8_t session_object[1024];
+/* HTTP request and response of the pairing gate cases. */
+static uint8_t gate_request[8400], gate_response[8400];
+static const char *gate_method="", *gate_path="";
 static void *fixture_pointer(const void *p,size_t offset) {
+    if(p==&http_object && offset==CP210_CNX_RESPONSE)return gate_response;
+    if(p==gate_request && offset==CP210_MSG_METHOD_PTR)return (void *)gate_method;
+    if(p==gate_request && offset==CP210_MSG_PATH_PTR)return (void *)gate_path;
     if(p==&http_object && offset==8)return &context_object;
     if(p==&context_object && offset==244)return session_object;
     return NULL;
@@ -16,11 +22,34 @@ static int mock_writev_calls;
 static int mock_record_calls;
 static void *mock_record_session;
 void test_on_record(void *session) { ++mock_record_calls; mock_record_session = session; }
+/* Response helpers that the hook looks up in the stock libairplay. */
+#include <dlfcn.h>
+static int gate_status, gate_sent;
+static int stock_init_response(void *header,const char *protocol,int status,const char *reason)
+{ (void)header;(void)protocol;(void)reason;gate_status=status;return 0; }
+static int stock_set_body(void *m,const char *type,const void *body,size_t n)
+{ (void)m;(void)type;(void)body;(void)n;return 0; }
+static int stock_set_field(void *header,const char *name,const char *format,...)
+{ (void)header;(void)name;(void)format;return 0; }
+/* Only the pairing header is present, as "X-Apple-HKP: 0". */
+static int stock_scan(const void *header,size_t n,const char *name,const char *format,...)
+{ (void)header;(void)n;(void)format;return !strcmp(name,"X-Apple-HKP"); }
+static int stock_send(void *http) { (void)http;++gate_sent;return 0; }
+static void *stock_lookup(void *scope,const char *name) {
+    if(!strcmp(name,"HTTPHeader_InitResponse"))return (void *)stock_init_response;
+    if(!strcmp(name,"HTTPMessageSetBody"))return (void *)stock_set_body;
+    if(!strcmp(name,"HTTPHeader_SetField"))return (void *)stock_set_field;
+    if(!strcmp(name,"HTTPScanFHeaderValue"))return (void *)stock_scan;
+    if(!strcmp(name,"HTTPConnectionSendResponse"))return (void *)stock_send;
+    return dlsym(scope,name);
+}
+#define dlsym stock_lookup
 #define cp210_ptr fixture_pointer
 #define cp_iap_channel_on_record test_on_record
 #include "../hook/wireless/wireless_hook.c"
 #undef cp_iap_channel_on_record
 #undef cp210_ptr
+#undef dlsym
 int cp_pair_writev(cp_pair_connection *c, struct iovec **vectors, int *count)
 {
     (void)c; (void)vectors; (void)count;
@@ -38,6 +67,10 @@ int cp210_read_message(cp_pair_connection *c, void *message)
     }
     return mock_read_msg_rc;
 }
+static int exchange_calls;
+int cp_pair_exchange(cp_pair_connection *c,int verify,const void *in,size_t n,
+                     uint8_t **out,size_t *out_n,int *done)
+{ (void)c;(void)verify;(void)in;(void)n;(void)out;(void)out_n;(void)done;++exchange_calls;return 0; }
 #include <assert.h>
 int run_media_contract_tests(void);
 void *test_media_request(void);
@@ -82,6 +115,51 @@ static void *event_io_under_held_wireless_lock(void *arg)
 }
 static int store_calls;
 int cp_pair_store_open(const char *d,cp_pair_store **out) { (void)d;(void)out;++store_calls;return -1; }
+
+/* HTTP status sent by the hook, or 0 when the request goes on to stock. */
+static int gate(const char *method,const char *path,uint32_t body) {
+    int result=-1;
+    gate_method=method;gate_path=path;gate_status=0;gate_sent=0;
+    cp210_set(gate_request,CP210_MSG_METHOD_LENGTH,(uint32_t)strlen(method));
+    cp210_set(gate_request,CP210_MSG_PATH_LENGTH,(uint32_t)strlen(path));
+    cp210_set(gate_request,CP210_MSG_BODY_OFFSET,body);
+    if(!wireless_request(&http_object,gate_request,&result)) {
+        assert(!gate_sent);return 0;
+    }
+    assert(gate_sent==1 && result==0);return gate_status;
+}
+static void run_pairing_gate_tests(void) {
+    static const struct { const char *method,*path;uint32_t body; } others[]={
+        {"GET","/info",1},{"POST","/info",0},{"POST","/info",42},
+        {"GET","/INFO",0},{"GET","/x/info",0},{"GET","/info/",0},{"get","/info",0},
+        {"GET","/log",0},{"GET","/logs",0},{"GET","/",0},{"GET","",0},
+        {"POST","/auth-setup",33},{"POST","/command",42},{"POST","/feedback",0},
+        {"POST","/diag-info",0},{"POST","/x/pair-setup",6},{"POST","/x/pair-verify",6},
+        {"OPTIONS","*",0},{"GET_PARAMETER","/1",0},{"SET_PARAMETER","/1",4},
+        {"RECORD","/1",0},{"FLUSH","/1",0},{"TEARDOWN","/1",0},{"ANNOUNCE","/1",9},{"","",0}};
+    memset(connections,0,sizeof(connections));
+    connections[0].http=&http_object;connections[0].fd=42;connections[0].pair=(void *)3;
+    /* Unpaired: only the bridge's readiness probe reaches stock. */
+    test_media_encrypted(0);admission_closed=0;
+    assert(gate("GET","/info",0)==0);
+    for(size_t i=0;i<sizeof(others)/sizeof(others[0]);++i)
+        assert(gate(others[i].method,others[i].path,others[i].body)==403);
+    assert(gate("SETUP","/1",9)==403);
+    /* A refusal does not lock the connection: pairing and the probe still run. */
+    assert(!exchange_calls);
+    assert(gate("POST","/pair-setup",6)==200 && gate("POST","/pair-verify",6)==200);
+    assert(exchange_calls==2);
+    assert(gate("GET","/info",0)==0);
+    /* A draining receiver keeps its own answer to SETUP. */
+    admission_closed=1;assert(gate("SETUP","/1",9)==503);admission_closed=0;
+    /* Paired: everything goes to stock as before. */
+    test_media_encrypted(1);
+    for(size_t i=0;i<sizeof(others)/sizeof(others[0]);++i)
+        assert(gate(others[i].method,others[i].path,others[i].body)==0);
+    assert(gate("GET","/info",0)==0);
+    memset(connections,0,sizeof(connections));
+    puts("wireless pairing gate: unpaired requests refused, /info probe and paired requests forwarded PASS");
+}
 
 int main(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"altscreen"))return run_altscreen_owner_tests();
@@ -301,6 +379,7 @@ int main(int argc,char **argv) {
         assert(close(ev_sp[0]) == 0 && close(ev_sp[1]) == 0);
         puts("wireless events recovery: receiver_on_queue(op=5) closes stalled session once while timing stays live + EBUSY retry PASS");
     }
+    run_pairing_gate_tests();
     puts("wireless owner SETUP: mode/flags/init/verification matrix, encrypted RECORD write completion, and init failure PASS");
     return 0;
 }
