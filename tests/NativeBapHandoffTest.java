@@ -164,7 +164,7 @@ public final class NativeBapHandoffTest {
             }}));
         bridge.onRouteEnd();check(order.size()==12,"real bridge cleanup incomplete");
         f.jobs.drain();check("native-road".equals(f.sink.road),"real bridge did not return text ownership");
-        check(!f.sink.calls.contains("updateRGStatus"),"real bridge opened route gate before disconnect");
+        check(f.sink.calls.contains("updateRGStatus"),"route end did not hand the guidance back to stock");
     }
     public static void main(String[] args)throws Exception {
         Log.setLevel(-1);

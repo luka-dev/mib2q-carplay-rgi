@@ -88,13 +88,14 @@ public final class BapShutdownFailureTest {
         check(!field(BAPBridge.class, "rendererPrimed").getBoolean(bridge), label + ": stale renderer replay");
         check(!field(BAPBridge.class, "routeTextPublished").getBoolean(bridge), label + ": route text retained");
         check(!field(AltScreenNavStatusGate.class, "desiredCurrentPositionBlocked").getBoolean(null), label + ": text gate retained");
-        check(field(AltScreenNavStatusGate.class, "desiredRouteBlocked").getBoolean(null) == takeover, label + ": session gate changed");
+        check(!field(AltScreenNavStatusGate.class, "desiredRouteBlocked").getBoolean(null), label + ": route gate retained");
         check(renderer.clears == (preserve ? 0 : 1) && renderer.disposals == (preserve ? 0 : 1), label + ": surface/dispose policy");
         check(field(BAPBridge.class, "rendererClient").get(bridge) == (preserve ? renderer : null), label + ": renderer ownership");
         output.calls.clear();
         bridge.onShutdown();
         check(output.validationFailure == null, label + ": repeated " + output.validationFailure);
-        check(output.calls.equals(Arrays.asList(CALLS)), label + ": repeated shutdown skipped cleanup");
+        /* Stock owns the outputs again: a second cleanup would wipe a route Audi has started. */
+        check(output.calls.isEmpty(), label + ": repeated shutdown wrote over stock " + output.calls);
         check(renderer.disposals == 1, label + ": repeated shutdown leaked or double-disposed renderer");
         cases++;
     }

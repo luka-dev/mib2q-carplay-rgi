@@ -73,7 +73,7 @@ Variant legend: `S` Std, `H` HighPrem, `M` MMIKombi, `MH` MMIKombiHUD; `All` = a
 | Class | FctIDs | Rule |
 |---|---|---|
 | Session altScreen availability | 15 | While plane 99 owns the cluster, stock `showInitializingScreen` is deferred and `hideInitializingScreen` reasserted; on release the latest request is replayed and `ClusterService` recomputes. This covers `appIsReady` only and did not stop the NA screen (owner, 2026-09-23); the September clamp was removed; the October 18 candidate overrides INITIALIZING only for an applied CarPlay context with a ready renderer, BAP up, power on and no software download; host tests pass, HU validation is pending ([Nav Initializing Screen](NAV_INITIALIZING_SCREEN.md)) |
-| CarPlay exclusive during takeover | 17, 18, 23, 24, 39, 49, 55 | `GatedCombiService` drops stock writes; `BAPBridge` publishes |
+| CarPlay exclusive during a phone route (takeover) | 17, 18, 23, 24, 39, 49, 55 | `GatedCombiService` drops stock writes; `BAPBridge` publishes |
 | CarPlay exclusive only during active RGI | 19, 20, 21, 22, 46 | stock route text and trip output gated; restored for `CP && !RGI` |
 | Suppressed native-map decorations | 45 | stock value cached; hidden status sent (`updateMapScale(15, false, 0xFFFF, 0xFF, false)`) while CarPlay owns the cluster map; restored on release |
 | Left stock-owned | 16, 25, 29, 30, 33, 36, 38, 40, 43, 44, 47, 48, 50, 53, 54, 56 | avoid disturbing native navigation, compass, altitude, and menus |

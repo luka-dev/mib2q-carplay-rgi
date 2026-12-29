@@ -83,6 +83,7 @@ public final class RgiDeliveryRecoveryTest {
         public void setCarPlayRgiActive(boolean active) { this.active = active; }
         public void updateRGIString(short[] data) { }
         public void triggerRefreshRGIValid() { }
+        public de.audi.tghu.navi.app.command.DSIResponseContainer getDSIResponseContainer() { return null; }
     }
     static class ColdRenderer extends Renderer {
         boolean frameReady;
@@ -176,7 +177,7 @@ public final class RgiDeliveryRecoveryTest {
         ColdRenderer renderer = new ColdRenderer();
         HUD hud = new HUD();
         set(bridge, "initialized", true);
-        set(bridge, "nativeStopAttempted", true);
+        StockNavigation.install(cluster);
         set(bridge, "csRef", cluster);
         set(bridge, "rendererClient", renderer);
         set(bridge, "appConnectorNavi", Proxy.newProxyInstance(RgiDeliveryRecoveryTest.class.getClassLoader(),
@@ -220,6 +221,7 @@ public final class RgiDeliveryRecoveryTest {
         } finally {
             feed(rg, "route_generation:n:103\nroute_state:n:0\ndisconnect_reason:s:disconnect\n");
         }
+        StockNavigation.uninstall();
         check(!cluster.active && renderer.clears == 1 && renderer.disposals == 1, "actual disconnect leaked renderer");
     }
     static void workerRetry()throws Exception {

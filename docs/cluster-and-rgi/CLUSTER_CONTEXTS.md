@@ -10,7 +10,7 @@ The Audi cluster (LVDS2, terminal 1, 1440×542 visible) composites a set of disp
 
 | Context | Displayables (index 0 = front) | Meaning |
 |---|---|---|
-| `74` | `{20, 102, 101, 33}` | Stock map + KDK maneuver, used when CarPlay does not own the cluster (`DisplayManagerMIB2High.java:156-164`) |
+| `74` | `{20, 102, 101, 33}` | Stock map + KDK maneuver, used when CarPlay does not own the cluster, and while Audi's own guidance runs without a phone route (`DisplayManagerMIB2High.java:156-164`) |
 | `80` | `{98, 101, 102, 99}` | CarPlay nav active: our `maneuver_render` (98) over the KDK backings (101/102) over the CarPlay map plane (99) (`:178`) |
 | `81` | `{99}` | CarPlay connected, not navigating: the CarPlay map plane only (`:179`) |
 
@@ -54,13 +54,14 @@ The inputs:
 
 - `connected` comes from `AltScreenModule.start/stop`, driven by `CarPlayApp` activation. Cluster ownership is `connected || videoAvailable`. `videoAvailable` comes from the renderer's `VIDEO_ON`/`VIDEO_OFF` and bridges short TMDev bounces. `[code]` (`AltScreenModule.java:133-138`, `:306-307`, `:333-344`; `AltscreenControlServer.java:207-231`)
 - `navActive` comes from `RouteGuidance.rgActive` (the BAP nav-active moment) via `setNavActive()`. It is not the stock KDK-visible bit. `[code]` (`RouteGuidance.java:543`, `:786`; `CombiMapController.java:214-217`)
-- Nav-off is delayed. On `setNavActive(false)`, if the VC still shows the KDK, `navHidePending` keeps ctx 80 until VC FctID 44 withdraws visibility. There is no timer. `[code]` (`AltScreenModule.java:356-378`, `ClusterLayerController.java:216`)
+- `nativeGuidance` comes from `ClusterService.updateRgActive` through `onNativeGuidance()`: Audi's own route guidance runs. Ctx 81 has no plane for Audi's arrow (20) and its backings (101/102), so without a phone route the cluster goes back to ctx 74, Audi map included. A phone route (`navActive`, or `farHold` for the **Hidden** option) wins and brings the phone's planes back. `[code]` (`AltScreenModule.phoneMapEnabled()`); not yet tried on a car.
+- Nav-off is delayed. On `setNavActive(false)`, if the VC still shows the KDK, `navHidePending` keeps ctx 80 until VC FctID 44 withdraws visibility. There is no timer. It does not wait while `nativeGuidance` is set, because the VC then keeps the slot open for Audi's arrow. `[code]` (`AltScreenModule.java:356-378`, `ClusterLayerController.java:216`)
 - The worker also waits for `rendererReady` (first posted frame) before it takes over. `[code]` (`AltScreenModule.java:502`, `:575`)
 
 ```mermaid
 stateDiagram-v2
   accTitle: CarPlay cluster context transitions
-  accDescr: How cluster ownership and navActive select stock context 74, map context 81, or nav context 80.
+  accDescr: How cluster ownership, navActive and Audi's own guidance select stock context 74, map context 81, or nav context 80.
   [*] --> ctx_74_stock
   ctx_74_stock: ctx 74 stock map and KDK
   ctx_81_map: ctx 81 CarPlay map only
@@ -68,7 +69,8 @@ stateDiagram-v2
   ctx_74_stock --> ctx_81_map: owns cluster
   ctx_81_map --> ctx_80_nav: navActive true
   ctx_80_nav --> ctx_81_map: navActive false and KDK hidden
-  ctx_81_map --> ctx_74_stock: ownership lost
+  ctx_81_map --> ctx_74_stock: ownership lost or Audi guidance starts
+  ctx_74_stock --> ctx_80_nav: navActive true
   ctx_80_nav --> ctx_74_stock: ownership lost
   classDef primary fill:#dbeafe,stroke:#2563eb,stroke-width:2px,color:#1e3a5f
   classDef success fill:#dcfce7,stroke:#16a34a,stroke-width:2px,color:#14532d
@@ -78,7 +80,7 @@ stateDiagram-v2
   class ctx_80_nav success
 ```
 
-Ctx 81 (map via plane 99) is drawn even when not navigating. The CarPlay cluster map is always on while CarPlay owns the cluster. `[car]`, `[code]` (`AltScreenModule.java:428`)
+Ctx 81 (map via plane 99) is drawn even when not navigating. The CarPlay cluster map is on while CarPlay owns the cluster, except while Audi's own guidance runs without a phone route. `[car]`, `[code]` (`AltScreenModule.java:428`)
 
 ## 🔧 Entering ctx 80/81: direct switch, guarded by `ctx < 80`
 

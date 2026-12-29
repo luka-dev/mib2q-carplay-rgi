@@ -110,10 +110,41 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         return true;
     }
 
+    /* Audi's own route guidance runs (ClusterService.updateRgActive).  Ctx 81 has no plane for its
+     * arrow and backing, so the cluster goes back to stock, map included, until that route ends
+     * or the phone starts one. */
+    private static volatile boolean nativeGuidance = false;
+
+    private static boolean phoneMapEnabled() {
+        return com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
+            && (!nativeGuidance || navActive || farHold);
+    }
+
+    /** NavigationJobs: Audi's route guidance started or ended, with or without a phone. */
+    public static void onNativeGuidance(boolean active) {
+        synchronized (LOCK) {
+            if (nativeGuidance == active) return;
+            nativeGuidance = active;
+            /* The VC keeps the KDK slot open for Audi's arrow: do not wait for it to close. */
+            if (active && navHidePending) {
+                navHidePending = false;
+                navActive = false;
+            }
+            if (!connected && !videoAvailable) return;
+        }
+        Log.i(TAG, "Audi route guidance active=" + active);
+        try {
+            republish();
+            com.luka.carplay.cluster.ClusterLayerController.reapply();
+        } catch (Throwable t) {   /* never into the stock guidance callback */
+            Log.w(TAG, "Audi route guidance update failed: " + t);
+        }
+    }
+
     /** True while CarPlay's map stream (plane 99, ctx 80/81) is intended for the cluster. */
     public static boolean isClusterMapActive() {
         return platformSupported
-            && com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
+            && phoneMapEnabled()
             && (connected || videoAvailable);
     }
 
@@ -126,7 +157,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
     public static boolean isConnected() {
         return platformSupported
             && (connected || videoAvailable)
-            && (com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled() || navActive);
+            && (phoneMapEnabled() || navActive);
     }
 
     /** DisplayManagerMIB2High uses this to distinguish our serialized 72/80/81/74
@@ -153,7 +184,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
     private static int currentCtx = -1;
     /* desiredCtx is a pure function of these two (guarded by LOCK):
      *   !connected           -> 74 (stock)
-     *   connected, no nav    -> 81 (map only)
+     *   connected, no nav    -> 81 (map only), 74 while Audi's own guidance runs
      *   connected, nav       -> 80 (map + backing + maneuver) */
     private static volatile boolean connected = false;
     /* The renderer's VIDEO_ON event is the data-plane truth.  TMDev can briefly
@@ -335,8 +366,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         int overlaySeq;
         synchronized (LOCK) {
             boolean sessionActive = connected || videoAvailable;
-            ownClusterMap = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
-                && sessionActive;
+            ownClusterMap = phoneMapEnabled() && sessionActive;
             if (!sessionActive) {
                 desiredCtx = CTX_STOCK_CLUSTER;
             } else if (ownClusterMap) {
@@ -361,7 +391,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
      *  at module-start and on the hook's hello, like the view-area mode, because a
      *  respawned hook starts at "off" and a session may end without stop(). */
     private static boolean sendRgiStateLocked() {
-        boolean rgi = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled()
+        boolean rgi = phoneMapEnabled()
             && com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()
             && (connected || videoAvailable) && (navActive || farHold);
         return CarplayBus.getInstance().sendBinary(CarplayBus.CMD_ALT_RGI,
@@ -409,7 +439,8 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
         final int hideGen;
         boolean scheduleFallback = false;
         synchronized (LOCK) {
-            navHidePending = !active && navActive && ClusterLayerController.isKdkVisible();
+            navHidePending = !active && navActive && !nativeGuidance
+                && ClusterLayerController.isKdkVisible();
             navActive = active || navHidePending;
             hideGen = ++navHideGeneration;
             scheduleFallback = navHidePending;
@@ -527,7 +558,7 @@ public final class AltScreenModule implements Module, CarplayBus.Listener {
             clusterActive = false;
             acceptVideoFallback = true;
             lifecycleGeneration++;
-            startOwnClusterMap = com.luka.carplay.connectivity.CarPlaySettingsUi.isAltScreenEnabled();
+            startOwnClusterMap = phoneMapEnabled();
             desiredCtx = startOwnClusterMap ? CTX_CLUSTER_MAP : CTX_STOCK_CLUSTER;
             sendRgiStateLocked();   /* navActive is false here: reset the hook's URL state */
             startOverlaySeq = ++mapOverlaySeq;

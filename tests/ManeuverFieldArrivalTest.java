@@ -559,8 +559,7 @@ public final class ManeuverFieldArrivalTest {
         set(g, BAPBridge.class, "initialized", Boolean.TRUE);
         set(g, BAPBridge.class, "bapSessionStarted", Boolean.TRUE);
         set(g, BAPBridge.class, "customRendererStarted", Boolean.TRUE);
-        set(g, BAPBridge.class, "takeoverEngaged", Boolean.TRUE);   // as in production: RgdModule starts only after engageTakeover
-        set(g, BAPBridge.class, "takeoverComplete", Boolean.TRUE);
+        set(g, BAPBridge.class, "takeoverEngaged", Boolean.TRUE);   // as in production: the phone's route is active
         set(g, BAPBridge.class, "rendererClient", f.renderer);
         set(g, BAPBridge.class, "appConnectorNavi", Proxy.newProxyInstance(
             ManeuverFieldArrivalTest.class.getClassLoader(), new Class[]{CombiBAPServiceNavi.class}, f.hud));

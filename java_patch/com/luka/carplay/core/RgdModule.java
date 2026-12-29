@@ -46,17 +46,17 @@ final class RgdModule implements Module {
             }
             rg = r;
         }
-        /* REPLACE: when Route Guidance is enabled, don't report started until the RG gate
-         * is actually shut.  When Route Guidance = OFF, keep stock Audi RG unblocked so native
-         * navigation on VC/HUD keeps working normally while CarPlay handles media/calls. */
+        /* REPLACE: BAPBridge takes the guidance over when the phone starts a route and hands it
+         * back when that route ends, so native navigation on VC/HUD keeps working normally while
+         * CarPlay only handles media/calls.  Here just wait for the services this needs. */
         if (com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiEnabled()) {
-            if (!rg.engageTakeover()) {
+            if (!rg.prepareTakeover()) {
                 return false;
             }
         } else {
             rg.disengageTakeover();
         }
-        if (!rg.isRunning()) rg.start();                           /* subscribe only after gate state is settled */
+        if (!rg.isRunning()) rg.start();                           /* subscribe only once a route can start */
         return true;
     }
 
