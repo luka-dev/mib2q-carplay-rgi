@@ -5,6 +5,7 @@
 #include "iap_channel.h"
 #include "advertisement.h"
 #include "peer_health.h"
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -41,6 +42,26 @@ static struct connection *find_connection(void *http, int fd)
     return NULL;
 }
 
+/* Close a directory of ours to other users. The mode is read and changed on one
+ * descriptor, so both apply to the same directory. Returns the loose mode that
+ * was tightened, 0 when there was nothing to do, or -1. */
+static int tighten_private_dir(const char *path)
+{
+    struct stat opened, named;
+    int result = -1;
+    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return -1;
+    /* QNX 6.5 has no O_NOFOLLOW: lstat tells whether the path was a symlink. */
+    if (fstat(fd, &opened) == 0 && S_ISDIR(opened.st_mode) &&
+        opened.st_uid == geteuid() && lstat(path, &named) == 0 &&
+        named.st_dev == opened.st_dev && named.st_ino == opened.st_ino) {
+        if (!(opened.st_mode & 077)) result = 0;
+        else if (fchmod(fd, 0700) == 0) result = (int)(opened.st_mode & 0777);
+    }
+    close(fd);
+    return result;
+}
+
 static void wireless_init(void)
 {
     const char *directory = getenv("CP_PAIRING_DIR");
@@ -48,22 +69,16 @@ static void wireless_init(void)
     if (!cp_wireless_feature_enabled("CP_WIRELESS_PAIRING")) return;
     if (!directory) directory = "/mnt/persist/carplay/pairing";
     if (!strcmp(directory, "/mnt/persist/carplay/pairing")) {
-        struct stat st;
+        int loose;
         if (mkdir("/mnt/persist/carplay", 0700) != 0 && errno != EEXIST) {
             LOG_ERROR(LOG_MODULE, "pairing parent unavailable errno=%d", errno);
             return;
         }
-        if (lstat("/mnt/persist/carplay", &st) == 0 &&
-            S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077)) {
-            (void)chmod("/mnt/persist/carplay", 0700);
-        }
-        if (lstat(directory, &st) == 0 &&
-            S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077)) {
-            if (chmod(directory, 0700) == 0) {
-                LOG_WARN(LOG_MODULE, "tightened loose pairing dir mode %04o -> 0700",
-                         (unsigned)(st.st_mode & 0777));
-            }
-        }
+        (void)tighten_private_dir("/mnt/persist/carplay");
+        loose = tighten_private_dir(directory);
+        if (loose > 0)
+            LOG_WARN(LOG_MODULE, "tightened loose pairing dir mode %04o -> 0700",
+                     (unsigned)loose);
     }
     pthread_mutex_lock(&lock);
     err = cp_pair_store_open(directory, &store);
