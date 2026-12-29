@@ -398,20 +398,21 @@ static int _PresentGpu(ScreenSink *me, OMX_BUFFERHEADERTYPE *b) {
  * on Qualcomm's component thread. No timer, age cutoff or compressed-frame drop. */
 static void *_PresentThread(void *arg) {
     ScreenSink *me = (ScreenSink *)arg;
-    OMX_U32 held = (OMX_U32)-1; /* only during the bounded Apple flight */
+    OMX_U32 held = (OMX_U32)-1; /* flight or one initial presentation retry */
+    int first_picture = 1;
     pthread_mutex_lock(&me->lock);
     for (;;) {
         OMX_U32 slot;
         OMX_BUFFERHEADERTYPE *b;
-        int recycle, timing;
+        int recycle, timing, result;
         long holdMs;
         OMX_ERRORTYPE err;
         while (!me->presentStop && me->presentCount == 0) {
             if (held != (OMX_U32)-1) {
                 struct timespec tick;
                 _AbsTimeoutMs(&tick,33);
-                /* Even a phone sending a single static picture completes the
-                 * flight. The held OMX slot cannot be refilled underneath GPU. */
+                /* A static map may never supply another picture. Keep the
+                 * slot client-owned until the flight or retry finishes. */
                 pthread_cond_timedwait(&me->cond,&me->lock,&tick);
                 break;
             }
@@ -466,7 +467,7 @@ static void *_PresentThread(void *arg) {
             }
         }
         if (me->presentCount) {
-            /* Empty output cannot evict the only usable flight picture. */
+            /* Empty output cannot evict the only usable held picture. */
             OMX_U32 head=me->presentQueue[me->presentHead];
             if (held != (OMX_U32)-1 && !me->outBufs[head]->nFilledLen) {
                 OMX_BUFFERHEADERTYPE *empty=me->outBufs[head];
@@ -505,20 +506,24 @@ selected_output:
                                alt_timing_now_us());
         me->presentGpuInFlight = b->nFilledLen > 0 ? 1 : 0;
         pthread_mutex_unlock(&me->lock);
-        _PresentGpu(me, b); /* completes all GPU reads, including failure paths */
+        result = _PresentGpu(me, b); /* completes all GPU reads, including failure paths */
         pthread_mutex_lock(&me->lock);
         me->presentGpuInFlight = 0;
         recycle = me->running && me->winReady && !me->presentStop;
         timing = me->timing_enabled;
-        /* Clear before FillThisBuffer: a component may callback synchronously.
-         * Teardown joins this thread before any OMX state/free operation. */
-        if (recycle && b->nFilledLen && screen_egl_present_transition_active(me->present)) {
+        /* A flight already redraws the same slot. Direct takeover gets one
+         * retry on a failed first picture, unless newer video replaces it. */
+        if (recycle && b->nFilledLen &&
+            (screen_egl_present_transition_active(me->present) || (first_picture && result != 0))) {
             held=slot;
             recycle=0;
         } else {
+            /* Clear before FillThisBuffer: a component may callback synchronously.
+             * Teardown joins this thread before any OMX state/free operation. */
             me->presentOwned[slot] = 0;
         }
         me->presentFlightActive = (held != (OMX_U32)-1);
+        if (b->nFilledLen) first_picture = 0;
         pthread_mutex_unlock(&me->lock);
         if (recycle) {
             uint64_t started = timing ? alt_timing_now_us() : 0;

@@ -6,7 +6,7 @@
 
 ## 🎯 What it is
 
-Before the first decoded video frame arrives, the cluster needs something on screen. The production loader is **PRISM**, a GLES2 fragment shader that draws a glass Apple silhouette whose light moves inside the material, plus the `@LuKa_dev` signature (`altscreen_render/loader/prism.frag:1-2`, `tools/loader_preview/PRISM.md:1-9`). After the minimum waiting interval, the presenter stops and joins the loader thread and a 700 ms camera flight reveals live video through the Apple. Steady video returns to the original direct draw. The optimized flight and its tests are described in [PRISM](../../tools/loader_preview/PRISM.md). **[code]**
+Before the first decoded video frame arrives, the cluster needs something on screen. The production loader is **PRISM**, a GLES2 fragment shader that draws a glass Apple silhouette whose light moves inside the material, plus the `@LuKa_dev` signature (`altscreen_render/loader/prism.frag:1-2`, `tools/loader_preview/PRISM.md:1-9`). By default, after the minimum waiting interval, the presenter stops and joins the loader thread and a 700 ms camera flight reveals live video through the Apple. Steady video returns to the original direct draw. The optimized flight and its tests are described in [PRISM](../../tools/loader_preview/PRISM.md). **[code]**
 
 It replaced the earlier Apple-boot loader (white logo, 12-segment HIG spinner, SF Pro signature, art baked into `common/loader_assets.h`). That shader loader was deployed and seen live at 30 fps with a clean `VIDEO_ON` takeover **[car]**. Its files no longer exist in the tree: there is no `common/loader_assets.h` and no `common/carplay_loader.*`.
 
@@ -66,6 +66,24 @@ flowchart TB
 
 `tools/loader_preview/` holds `prism_preview.c`, the macOS preview, which uses the same loader implementation. Controls are **R** replay, **V** full/compact, **S** Sport/Classic, **G** guides, **Space** pause, and **Esc** close. Stills are captured with `--time`, `--capture`, `--frames`, `--view` and `--style`. `make bake` regenerates `prism_baked.h` from the material and signature generators (`bake_prism.py`, `prepare_material.py`, `prepare_signature.py`), which needs Python, Pillow, NumPy, SciPy and the local macOS font (`tools/loader_preview/PRISM.md:32-58`). **[code]**
 
+## Video takeover modes
+
+Set `ALTSCREEN_LOADER_MODE` in the environment of the persistent `altscreen_render` process. The presenter reads the policy when it starts a fresh loader. Values are case-sensitive. Unset, empty and unknown values select `standard`.
+
+| Mode | Minimum waiting interval | First decoded picture |
+|---|---:|---|
+| `standard` | 1000 ms | Start the 700 ms flight |
+| `fast` | 0 ms | Start the same flight |
+| `instant` | 0 ms | Draw video directly, skipping the artwork cache draw and flight |
+
+An explicit non-negative `ALTSCREEN_LOADER_MIN_MS` overrides the interval in any mode. It leaves the flight choice intact. Remove both variables to restore the defaults.
+
+The minimum starts when the stream first becomes pending on the presenter, after hardware settle. A second notification on source attachment does not restart it. For example, a picture available 200 ms into the default interval waits another 800 ms. A picture arriving after 1500 ms has no remaining hold in any mode. The flight already samples video, initially with zero weight. Its full duration cannot be counted as time saved before the map first appears.
+
+All modes keep the synchronous PRISM post, `LOADER_READY`, and the separate QNX settle before `OMX_Init` (400 ms for an already ready loader, otherwise 2000 ms by default). Video still requires a successful swap. If the first direct presentation fails, the worker retains the static picture for one retry on the next presenter tick (nominally 33 ms). A newer picture can replace it. The flight already redraws a static picture until the animation finishes.
+
+The [first-frame test](../../tests/altscreen_first_frame_test.c) uses controlled time, a static OMX picture and stubbed graphics calls. It checks the first successful video swap, the first nonzero video weight and the first direct draw separately. Run it with `bash scripts/test_altscreen_pacing.sh --suites first_frame present mailbox --skip-fuzz`. Physical visibility and latency require target measurements.
+
 ## 🔄 Waiting and flight lifecycle
 
 The waiting shader and short flight shader have separate lifetimes. Current behavior: **[code]**
@@ -73,15 +91,15 @@ The waiting shader and short flight shader have separate lifetimes. Current beha
 - One existing managed RGBA plane 99 at 1440×542; no new plane, process, Java context or shell monitor.
 - A 30 Hz thread draws PRISM only while waiting. The shader has no video sampler, no zoom and no refraction of video.
 - Each waiting frame clears to opaque black and draws the logo and signature rectangles in one batch. Shader coverage is **3.42 %** of the panel in the full layout and **2.34 %** in compact with the signature enabled; these are areas, not a measured GPU speed-up.
-- The first decoded picture joins the waiting thread and caches only the Apple and signature once in a 256×256 crop at native pixel density. A 700 ms single-pass shader combines this cache, the logo mask and the current native video image. Then subsequent video uses the original direct draw, with no extra pass or video copy. A held, client-owned OMX picture lets a static map complete the animation; newer pictures can replace it.
+- The first decoded picture joins the waiting thread. With the flight enabled and its program available, the presenter caches the Apple and signature once in a 256×256 crop at native pixel density. A 700 ms single-pass shader combines this cache, the logo mask and the current native video image. Then subsequent video uses the original direct draw, with no extra pass or video copy. A held, client-owned OMX picture lets a static map complete the animation, and newer pictures can replace it.
 - Decoder teardown joins the video presenter and stops the loader without another draw. The last RGBA swap remains until Java restores the stock map, so disconnect cannot flash PRISM. The next decoder start synchronously posts a fresh PRISM frame. A caught-up or temporarily quiet stream does **not** restart the loader.
 - `LOADER_READY` (0x83) confirms a freshly posted waiting frame for the current decode generation; `VIDEO_ON` confirms video. `VIDEO_OFF` invalidates readiness and never starts PRISM. Java gates plane 99 takeover on these explicit readiness events, and clears readiness on lifecycle stop. Native renderer and Java must be updated together. ([Cluster Contexts](../cluster-and-rgi/CLUSTER_CONTEXTS.md)).
 
 - Every status packet echoes the 24-bit `CMD_READINESS` request epoch in bytes 1..3. Module start clears readiness and queues a new epoch before publishing the target context; stop rejects all replies. The epoch check and readiness/video update share the lifecycle lock. A new control peer invalidates the old state and receives the current request. The native loop samples state after receiving a request, including when a surviving stream stays ON. No extra waiting timer or packet size change is required.
 
-The video path around it keeps per-picture external-image rebinding, `glFinish` before buffer recycling, the 750 ms stop watchdog, the 1000 ms input deadline (`ALT_INPUT_WAIT_MS`, `pipeline_timing.h:8`), receipt-time diagnostics and no output-age dropping ([AltScreen Frame Rate](ALTSCREEN_FRAME_RATE.md)).
+The video path around it keeps per-picture external-image rebinding, `glFinish` before buffer recycling, the 750 ms stop watchdog, the separate [OMX input deadline](../../altscreen_render/pipeline_timing.h), receipt-time diagnostics and no output-age dropping ([AltScreen Frame Rate](ALTSCREEN_FRAME_RATE.md)).
 
-Cold boot on 2026-09-16 still showed about 1.5 s of black: `Screen/EGL open` took **1349 ms** and the first OMX start **755 ms**, and Java had selected ctx 81 before the renderer connected. The readiness check prevents Java from selecting an empty plane. The current presenter also holds the waiting image for at least 1000 ms per incoming stream. The September capture predates that behavior. **[car]**
+Cold boot on 2026-09-16 still showed about 1.5 s of black: `Screen/EGL open` took **1349 ms** and the first OMX start **755 ms**, and Java had selected ctx 81 before the renderer connected. The readiness check prevents Java from selecting an empty plane. The September capture predates the default 1000 ms minimum per incoming stream. **[car]**
 
 Sources: `ALTSCREEN_PRISM_WAITING_2026_09_14`, `ALTSCREEN_VC_NAV_STATUSBAR`
 

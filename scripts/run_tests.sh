@@ -337,12 +337,15 @@ cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -Ialtscreen_render/hostcheck -Icommon tests/gl_program_cache_test.c -o "$OUT/gl_program_cache"
 "$OUT/gl_program_cache"
 
-printf '%-32s ' altscreen_present_test
 if [ "$(uname)" = Darwin ]; then ALT_DEAD_STRIP=-Wl,-dead_strip; else ALT_DEAD_STRIP=-Wl,--gc-sections; fi
-cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
-    -ffunction-sections -fdata-sections -Ialtscreen_render/hostcheck -Icommon \
-    tests/altscreen_present_test.c "$ALT_DEAD_STRIP" -lpthread -lm -o "$OUT/altscreen_present"
-"$OUT/altscreen_present"
+for suite in present first_frame; do
+    printf '%-32s ' "altscreen_${suite}_test"
+    cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+        -ffunction-sections -fdata-sections -Ialtscreen_render/hostcheck -Icommon \
+        -Itoolchain/qnx65-abi/include/OMX "tests/altscreen_${suite}_test.c" \
+        "$ALT_DEAD_STRIP" -lpthread -lm -o "$OUT/altscreen_$suite"
+    "$OUT/altscreen_$suite"
+done
 
 printf '%-32s ' maneuver_surface_test
 cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \

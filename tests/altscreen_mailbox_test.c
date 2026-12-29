@@ -1,4 +1,46 @@
+#include <time.h>
+static int settle_sleep(const struct timespec *, struct timespec *);
+#define nanosleep settle_sleep
 #include "altscreen_sink_fixture.h"
+#undef nanosleep
+
+static int check_settle;
+static long settle_ms;
+static unsigned inits_before_settle;
+static int settle_sleep(const struct timespec *ts, struct timespec *left) {
+    if (!check_settle) return nanosleep(ts, left);
+    assert(!settle_ms && av_sink_loader_ready() && !av_sink_video_ready());
+    assert(init_attempts == inits_before_settle);
+    settle_ms = ts->tv_sec * 1000L + ts->tv_nsec / 1000000L;
+    return 0;
+}
+
+/* The hardware settle precedes OMX_Init regardless of cosmetic loader policy.
+ * Select explicit intervals on the host. The OMX fixture then fails init. */
+static void check_decoder_settle(void) {
+    const char *modes[] = {"standard", "fast", "instant"};
+    check_settle = 1;
+    for (unsigned i = 0; i < 3; ++i) {
+        assert(!setenv("ALTSCREEN_LOADER_MODE", modes[i], 1));
+        for (int warm = 0; warm <= 1; ++warm) {
+            assert(!setenv("ALTSCREEN_OMX_SETTLE_MS", warm ? "400" : "2000", 1));
+            g_ss.loaderReady = warm;
+            settle_ms = 0;
+            inits_before_settle = init_attempts;
+            assert(_StartDecoder(&g_ss) < 0);
+            assert(settle_ms == (warm ? 400 : 2000) && init_attempts == inits_before_settle + 1);
+            assert(!av_sink_loader_ready() && !av_sink_video_ready());
+            printf("mode=%s settle_before_OMX_ms=%ld failed init clears readiness PASS\n",
+                   modes[i], settle_ms);
+        }
+    }
+    waiting_error = -1;
+    inits_before_settle = init_attempts;
+    settle_ms = 0;
+    assert(_StartDecoder(&g_ss) < 0 && !settle_ms && init_attempts == inits_before_settle);
+    check_settle = 0;
+}
+
 static unsigned refill_budget, second_present_budget, burst_start;
 static void refill(OMX_BUFFERHEADERTYPE *b) {
     if (refill_budget) {
@@ -206,6 +248,7 @@ int main(void) {
     assert(_StartLoader(&g_ss)==-1 && !av_sink_loader_ready());
     waiting_error=0;
     assert(!_StartLoader(&g_ss) && av_sink_loader_ready());
+    check_decoder_settle();
     g_ss.present=NULL;
     pthread_cond_destroy(&gpu_cond);
     pthread_cond_destroy(&g_ss.cond);
