@@ -120,8 +120,8 @@ int cp_pair_store_open(const char *d,cp_pair_store **out) { (void)d;(void)out;++
 static int gate(const char *method,const char *path,uint32_t body) {
     int result=-1;
     gate_method=method;gate_path=path;gate_status=0;gate_sent=0;
-    cp210_set(gate_request,CP210_MSG_METHOD_LENGTH,(uint32_t)strlen(method));
-    cp210_set(gate_request,CP210_MSG_PATH_LENGTH,(uint32_t)strlen(path));
+    cp210_set(gate_request,CP210_MSG_METHOD_LENGTH,method?(uint32_t)strlen(method):0u);
+    cp210_set(gate_request,CP210_MSG_PATH_LENGTH,path?(uint32_t)strlen(path):0u);
     cp210_set(gate_request,CP210_MSG_BODY_OFFSET,body);
     if(!wireless_request(&http_object,gate_request,&result)) {
         assert(!gate_sent);return 0;
@@ -129,6 +129,14 @@ static int gate(const char *method,const char *path,uint32_t body) {
     assert(gate_sent==1 && result==0);return gate_status;
 }
 static void run_pairing_gate_tests(void) {
+    char tok[65];
+    sanitize_log_token(tok,sizeof(tok),NULL,0); assert(!strcmp(tok,""));
+    sanitize_log_token(tok,sizeof(tok),NULL,10); assert(!strcmp(tok,""));
+    sanitize_log_token(tok,sizeof(tok),"GET\r\n\x1b[31m\x7f",11u);
+    assert(!strcmp(tok,"GET???[31m?"));
+    char long_in[80]; memset(long_in,'A',sizeof(long_in));
+    sanitize_log_token(tok,sizeof(tok),long_in,sizeof(long_in));
+    assert(strlen(tok)==64 && tok[0]=='A' && tok[63]=='A');
     static const struct { const char *method,*path;uint32_t body; } others[]={
         {"GET","/info",1},{"POST","/info",0},{"POST","/info",42},
         {"GET","/INFO",0},{"GET","/x/info",0},{"GET","/info/",0},{"get","/info",0},
@@ -141,7 +149,8 @@ static void run_pairing_gate_tests(void) {
     connections[0].http=&http_object;connections[0].fd=42;connections[0].pair=(void *)3;
     /* Unpaired: only the bridge's readiness probe reaches stock. */
     test_media_encrypted(0);admission_closed=0;
-    assert(gate("GET","/info",0)==0);
+    assert(gate("GET","/info",0)==0 && !connections[0].refusal_logged);
+    assert(gate(NULL,NULL,0)==403 && connections[0].refusal_logged==1);
     for(size_t i=0;i<sizeof(others)/sizeof(others[0]);++i)
         assert(gate(others[i].method,others[i].path,others[i].body)==403);
     assert(gate("SETUP","/1",9)==403);

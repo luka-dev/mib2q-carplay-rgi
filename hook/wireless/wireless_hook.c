@@ -338,7 +338,17 @@ static int allowed_before_pairing(void *message)
            !cp210_get(message, CP210_MSG_BODY_OFFSET);
 }
 
-static inline int log_width(uint32_t length) { return length < 64 ? (int)length : 64; }
+static void sanitize_log_token(char *dst, size_t cap, const char *src, uint32_t length)
+{
+    if (!cap) return;
+    if (!src || !length) { dst[0] = '\0'; return; }
+    size_t n = length < cap - 1 ? (size_t)length : cap - 1;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char ch = (unsigned char)src[i];
+        dst[i] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '?';
+    }
+    dst[n] = '\0';
+}
 
 /* Names the first refused request of a connection, to diagnose a phone that
  * cannot connect. Later refusals on the same connection stay silent. */
@@ -346,12 +356,17 @@ static void log_refusal(struct connection *c, void *message)
 {
     if (c->refusal_logged) return;
     c->refusal_logged = 1;
-    LOG_WARN(LOG_MODULE, "refused before pairing: %.*s %.*s body=%u",
-             log_width(cp210_get(message, CP210_MSG_METHOD_LENGTH)),
-             (const char *)cp210_ptr(message, CP210_MSG_METHOD_PTR),
-             log_width(cp210_get(message, CP210_MSG_PATH_LENGTH)),
-             (const char *)cp210_ptr(message, CP210_MSG_PATH_PTR),
-             (unsigned)cp210_get(message, CP210_MSG_BODY_OFFSET));
+    char method[65], path[65];
+    sanitize_log_token(method, sizeof(method),
+                       (const char *)cp210_ptr(message, CP210_MSG_METHOD_PTR),
+                       cp210_get(message, CP210_MSG_METHOD_LENGTH));
+    sanitize_log_token(path, sizeof(path),
+                       (const char *)cp210_ptr(message, CP210_MSG_PATH_PTR),
+                       cp210_get(message, CP210_MSG_PATH_LENGTH));
+    (void)method;
+    (void)path;
+    LOG_WARN(LOG_MODULE, "refused before pairing: %s %s body=%u",
+             method, path, (unsigned)cp210_get(message, CP210_MSG_BODY_OFFSET));
 }
 
 static int wireless_request(void *http, void *message, int *result)
