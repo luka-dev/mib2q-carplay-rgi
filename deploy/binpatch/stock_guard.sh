@@ -9,9 +9,10 @@ find_mp() {
 }
 
 # One installer or uninstaller at a time: clean_leftovers would delete the other one's files.
-# /tmp is RAM, so a power cut never leaves this lock behind. Use atomic mkdir so two
-# concurrent runs cannot both pass a stale-PID check.
-RUN_LOCK=${STOCK_TMP%/}/carplay_installer.lock
+# Use atomic mkdir so two concurrent runs cannot both pass a stale-PID check. RUN_DIR is
+# /ramdisk: RAM, so a power cut never leaves this lock behind. It cannot be /tmp, which is
+# /dev/shmem on the unit and has no mkdir. The unit has no rmdir binary either: use rm -rf.
+RUN_LOCK=${RUN_DIR%/}/carplay_installer.lock
 single_run() {
     _try=0
     while ! mkdir "$RUN_LOCK" 2>/dev/null; do
@@ -31,7 +32,7 @@ single_run() {
                     if [ -n "$_pid2" ] && { [ "$_pid2" = $$ ] || ! kill -0 "$_pid2" 2>/dev/null; }; then
                         rm -rf "$RUN_LOCK"
                     fi
-                    rmdir "${RUN_LOCK}.reclaim" 2>/dev/null || true
+                    rm -rf "${RUN_LOCK}.reclaim"
                 fi
             fi
         fi
@@ -65,7 +66,7 @@ clean_leftovers() {
         done
         for _l in $_d/*.carplay-install-lock; do
             [ -d "$_l" ] || continue
-            rmdir "$_l" && echo "  removed $_l (left by an interrupted run)"
+            rm -rf "$_l" && echo "  removed $_l (left by an interrupted run)"
         done
     done
     return 0
