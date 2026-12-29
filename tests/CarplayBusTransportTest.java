@@ -221,6 +221,45 @@ public final class CarplayBusTransportTest {
         check(ackCount == 1, "CMD_AUDIO_TYPE_ACK must survive non-ACK queue overflow");
     }
 
+    private static int queuedType(Object pw) throws Exception {
+        Field tf = pw.getClass().getDeclaredField("type"); tf.setAccessible(true);
+        return ((Integer)tf.get(pw)).intValue();
+    }
+    private static byte[] queuedPacket(Object pw) throws Exception {
+        Field pf = pw.getClass().getDeclaredField("packet"); pf.setAccessible(true);
+        return (byte[])pf.get(pw);
+    }
+
+    /* #233: CMD_NAV_DUCK is latest-wins and never evicted, so a queued unity release
+     * cannot be lost while the bus stays connected. */
+    private static void navDuckSurvivesQueueOverflow() throws Exception {
+        final CarplayBus bus = new CarplayBus(0);
+        set(bus, "running", Boolean.TRUE);
+        set(bus, "connectionGeneration", Integer.valueOf(1));
+        set(bus, "out", new ByteArrayOutputStream());
+        check(bus.sendBinary(CarplayBus.CMD_NAV_DUCK, new byte[] {1, (byte)0xF5, 0x32, 0x2C, 0x01}), "enqueue duck");
+        check(bus.sendBinary(CarplayBus.CMD_ALT_ZOOM, new byte[] {9}), "enqueue zoom");
+        check(bus.sendBinary(CarplayBus.CMD_NAV_DUCK, new byte[] {1, 0x00, (byte)0x80, (byte)0xC8, 0x00}), "enqueue release");
+        for (int i = 0; i < 40; i++) {
+            check(bus.sendBinary(CarplayBus.CMD_ALT_ZOOM, new byte[] {(byte)i}), "enqueue zoom");
+        }
+        Object[] q = (Object[])get(bus, "writeQueue");
+        int head = ((Integer)get(bus, "writeHead")).intValue();
+        int count = ((Integer)get(bus, "writeCount")).intValue();
+        check(count == 32, "queue should stay at capacity 32, got " + count);
+        int ducks = 0;
+        for (int i = 0; i < count; i++) {
+            Object pw = q[(head + i) % q.length];
+            if (queuedType(pw) != CarplayBus.CMD_NAV_DUCK) continue;
+            ducks++;
+            byte[] p = queuedPacket(pw);
+            int target = (p[CarplayBus.HEADER_SIZE + 1] & 0xFF) | ((p[CarplayBus.HEADER_SIZE + 2] & 0xFF) << 8);
+            check(target == 32768, "the queued CMD_NAV_DUCK must carry the latest (unity) target, got " + target);
+            check(i == 0, "CMD_NAV_DUCK keeps its FIFO slot, got idx=" + i);
+        }
+        check(ducks == 1, "exactly one CMD_NAV_DUCK must survive coalescing and overflow, got " + ducks);
+    }
+
     private static void overlappingStopStartWithSlowClientClose() throws Exception {
         ServerSocket probe = new ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"));
         int fixedPort = probe.getLocalPort();
@@ -278,7 +317,7 @@ public final class CarplayBusTransportTest {
 
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
-        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky(); audioAckSurvivesQueueOverflow(); overlappingStopStartWithSlowClientClose();
-        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds, late sticky listener, ACK queue priority and overlapping stop/start PASS");
+        malformedLists(); realWireAndRestart(); delayedOldRead(); lateListenerGetsSticky(); audioAckSurvivesQueueOverflow(); navDuckSurvivesQueueOverflow(); overlappingStopStartWithSlowClientClose();
+        System.out.println("CarplayBusTransportTest: malformed lists, 30 restarts, fragmented wire, stale bind/read, outbound bounds, late sticky listener, ACK queue priority, NAV_DUCK latest-wins and overlapping stop/start PASS");
     }
 }

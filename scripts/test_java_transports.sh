@@ -178,6 +178,10 @@ JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java
     -d "$TEST_DIR" "$PROJECT_DIR/tests/UpmixSettingTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     com.luka.carplay.core.UpmixSettingTest
+JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
+    -d "$TEST_DIR" "$PROJECT_DIR/tests/NavPromptMixingTest.java"
+JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
+    com.luka.carplay.core.NavPromptMixingTest
 for variant in us eu cn cn1301 cn1404; do
     case "$variant" in
         us) patch=carplay_hook.jar; stock=US_MU1316_lsd.jar ;;

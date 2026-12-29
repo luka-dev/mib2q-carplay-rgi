@@ -34,6 +34,11 @@ cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/rt_upmix_guard_test.c -o "$OUT/rtguard"
 "$OUT/rtguard"
 
+printf '%-32s ' nav_duck_test
+cc -std=c99 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -Ihook \
+    tests/nav_duck_test.c -o "$OUT/navduck"
+"$OUT/navduck"
+
 printf '%-32s ' buffered_pcm_switch_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/buffered_pcm_switch_test.c hook/audio/spatial_downmix.c \

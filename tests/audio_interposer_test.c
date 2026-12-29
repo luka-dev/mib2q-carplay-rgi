@@ -69,6 +69,11 @@ static snd_pcm_t media_device = { 1 }, phone_device = { 2 }, mic_device = { 3 };
 static const void *last_write_buffer;
 static size_t last_write_bytes;
 static int16_t captured_voice[2048];
+/* #233 large stock writes: every media write is appended here while capture_media is set;
+ * media_fail_at (1-based write number) returns media_fail_rc with errno EIO. */
+static int capture_media, media_fail_at, media_fail_rc, media_write_count;
+static uint8_t captured_media[48000];
+static size_t captured_media_bytes, media_write_sizes[8];
 static int16_t mic_next_sample;
 static int native_opens, native_closes, native_reads;
 static snd_pcm_channel_setup_t device_setup;
@@ -254,6 +259,22 @@ static ssize_t native_write(snd_pcm_t *h, const void *data, size_t bytes)
         return (ssize_t)bytes;
     }
     assert(h == &media_device);
+    if (capture_media) {
+        ++media_write_count;
+        if (media_write_count <= 8) media_write_sizes[media_write_count - 1] = bytes;
+        if (media_write_count == media_fail_at) {
+            if (media_fail_rc > 0) {
+                assert(captured_media_bytes + (size_t)media_fail_rc <= sizeof(captured_media));
+                memcpy(captured_media + captured_media_bytes, data, (size_t)media_fail_rc);
+                captured_media_bytes += (size_t)media_fail_rc;
+            }
+            errno = EIO;
+            return media_fail_rc;
+        }
+        assert(captured_media_bytes + bytes <= sizeof(captured_media));
+        memcpy(captured_media + captured_media_bytes, data, bytes);
+        captured_media_bytes += bytes;
+    }
     /* Mirror real libasound's PLT re-entry; no deadlock, no stereo translation. */
     memset(&actual, 0, sizeof(actual));
     assert(snd_pcm_plugin_setup(h, &actual) == 0);
@@ -297,6 +318,162 @@ static void check_metadata(unsigned rate,unsigned expected_channels,unsigned exp
     assert(!spa_create_metadata_common(native_metadata,"test",NULL,2,16,rate,0,0));
     assert(metadata_channels==expected_channels && metadata_bits==expected_bits && metadata_rate==rate);
 }
+/* #233: CMD_NAV_DUCK reaches the unexpanded stock write (S16, staged copy) and is
+ * bit-exact (the caller's own buffer) at unity. */
+static void nav_duck_stock_path_test(void)
+{
+    int16_t saved[sizeof(source_pcm) / sizeof(source_pcm[0])];
+    const size_t n = sizeof(source_pcm) / sizeof(source_pcm[0]);
+    const int16_t *out;
+    size_t i;
+    int k;
+
+    assert(!spa_pcm_sink.expandedParams && spa_pcm_sink.stockFormat == SND_PCM_SFMT_S16_LE &&
+           spa_pcm_sink.stockChannels == 2u);
+    memcpy(saved, source_pcm, sizeof(saved));
+    for (i = 0; i < n; ++i) source_pcm[i] = (int16_t)((i % 2u) ? -(int16_t)(i * 13u % 30000u) : (int16_t)(i * 7u % 30000u));
+    assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == sizeof(source_pcm));
+    assert(last_write_buffer == source_pcm);              /* unity: stock's own buffer */
+    spa_audio_nav_duck_set(16384u, 50u);                  /* -6 dB over 50 ms (2400 frames) */
+    assert(spa_audio_nav_duck_lowered());
+    for (k = 0; k < 4; ++k)                               /* 4 x 768 frames > the ramp */
+        assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == sizeof(source_pcm));
+    assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == sizeof(source_pcm));
+    assert(last_write_buffer != source_pcm && last_write_bytes == sizeof(source_pcm));
+    out = (const int16_t *)last_write_buffer;
+    for (i = 0; i < n; ++i)
+        assert(out[i] == (int16_t)(((int32_t)source_pcm[i] * 16384 + 16384) >> 15));
+    spa_audio_nav_duck_set(SPA_NAV_DUCK_UNITY_Q15, 50u);
+    assert(!spa_audio_nav_duck_lowered());
+    for (k = 0; k < 4; ++k)
+        assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == sizeof(source_pcm));
+    assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == sizeof(source_pcm));
+    assert(last_write_buffer == source_pcm);              /* back to bit-exact passthrough */
+    memcpy(source_pcm, saved, sizeof(saved));
+}
+
+/* #233: a stock write larger than the 16 KB staging buffer is lowered in whole-frame
+ * pieces.  The pieces carry one continuous ramp (identical to lowering the whole write
+ * in one go), the caller sees the total byte count, a short or failed piece ends the
+ * write with the bytes so far, and at unity the write is still stock's own buffer. */
+#define NAV_BIG_FRAMES 10000u                             /* 40000 bytes: 4096 + 4096 + 1808 frames */
+static void nav_duck_capture_reset(void)
+{
+    capture_media = 1; media_fail_at = 0; media_fail_rc = 0; media_write_count = 0;
+    captured_media_bytes = 0; memset(media_write_sizes, 0, sizeof(media_write_sizes));
+}
+static void nav_duck_large_write_test(void)
+{
+    static int16_t big[NAV_BIG_FRAMES * 2u], ref[NAV_BIG_FRAMES * 2u];
+    const size_t size = sizeof(big), piece = 8192u * sizeof(int16_t);
+    spa_nav_duck_t model;
+    const int16_t *out = (const int16_t *)captured_media;
+    int32_t g, prev = SPA_NAV_DUCK_UNITY_Q30;
+    size_t i, f;
+    int calls, k;
+
+    assert(!spa_pcm_sink.expandedParams && spa_pcm_sink.stockChannels == 2u);
+    assert(!spa_audio_nav_duck_lowered() && spa_nav_duck.gainQ30 == SPA_NAV_DUCK_UNITY_Q30 &&
+           spa_nav_duck.rampLeft == 0u);
+    for (i = 0; i < NAV_BIG_FRAMES * 2u; ++i)
+        big[i] = (int16_t)((i % 2u) ? -(int16_t)(9000u + i * 11u % 20000u) : (int16_t)(9000u + i * 5u % 20000u));
+
+    /* Unity: one write of the caller's own buffer, as before. */
+    nav_duck_capture_reset(); calls = native_writes;
+    assert(snd_pcm_plugin_write(&media_device, big, size) == (ssize_t)size);
+    assert(native_writes == calls + 1 && last_write_buffer == big && last_write_bytes == size);
+
+    /* -6 dB over 100 ms (4800 frames): the ramp crosses the first piece boundary. */
+    spa_audio_nav_duck_set(16384u, 100u);
+    spa_nav_duck_init(&model);
+    spa_nav_duck_command(&model, 16384u, 100u);
+    assert(spa_nav_duck_apply_s16(&model, big, ref, NAV_BIG_FRAMES, 2u));
+    nav_duck_capture_reset(); calls = native_writes;
+    assert(snd_pcm_plugin_write(&media_device, big, size) == (ssize_t)size);
+    assert(native_writes == calls + 3 && media_write_count == 3);
+    assert(media_write_sizes[0] == piece && media_write_sizes[1] == piece &&
+           media_write_sizes[2] == size - 2u * piece);
+    assert(captured_media_bytes == size && !memcmp(captured_media, ref, size));
+    for (f = 0; f < NAV_BIG_FRAMES; ++f) {                /* no upward step anywhere, boundaries included */
+        g = (int32_t)((((int64_t)out[f * 2u]) << 30) / big[f * 2u]);
+        assert(g <= prev + (INT32_C(1) << 17));           /* rounding of a >= 9000 sample, twice */
+        if (f == 4095u || f == 4096u)                     /* still mid-ramp at the first boundary */
+            assert(g < SPA_NAV_DUCK_UNITY_Q30 - (INT32_C(1) << 28) &&
+                   g > (int32_t)(16384u << 15) + (INT32_C(1) << 24));
+        prev = g > prev ? prev : g;
+    }
+    assert(spa_nav_duck.rampLeft == 0u && spa_nav_duck.gainQ30 == (int32_t)(16384u << 15));
+    assert(spa_nav_duck.loweredFrames == NAV_BIG_FRAMES); /* the watchdog counts every piece */
+
+    /* Short second piece: stop there and report the bytes so far, errno from QSA. */
+    nav_duck_capture_reset(); media_fail_at = 2; media_fail_rc = 48; errno = 0;
+    assert(snd_pcm_plugin_write(&media_device, big, size) == (ssize_t)(piece + 48u));
+    assert(errno == EIO && media_write_count == 2);
+    /* Failed second piece: the first piece's bytes. */
+    nav_duck_capture_reset(); media_fail_at = 2; media_fail_rc = -1; errno = 0;
+    assert(snd_pcm_plugin_write(&media_device, big, size) == (ssize_t)piece);
+    assert(errno == EIO && media_write_count == 2);
+    /* Failed first piece: QSA's own result. */
+    nav_duck_capture_reset(); media_fail_at = 1; media_fail_rc = 0; errno = 0;
+    assert(snd_pcm_plugin_write(&media_device, big, size) == 0);
+    assert(errno == EIO && media_write_count == 1);
+
+    /* Back to unity: the release ramp ends inside the first piece; the rest is copied
+     * through untouched, and the next large write is stock's own buffer again. */
+    spa_audio_nav_duck_set(SPA_NAV_DUCK_UNITY_Q15, 50u);
+    nav_duck_capture_reset();
+    assert(snd_pcm_plugin_write(&media_device, big, size) == (ssize_t)size);
+    assert(media_write_count == 3 && captured_media_bytes == size);
+    assert(!memcmp(captured_media + piece, big + piece / sizeof(int16_t), size - piece));
+    for (k = 0; k < 2; ++k) {
+        nav_duck_capture_reset(); calls = native_writes;
+        assert(snd_pcm_plugin_write(&media_device, big, size) == (ssize_t)size);
+        assert(native_writes == calls + 1 && last_write_buffer == big);
+    }
+    capture_media = 0;
+}
+
+/* #233: the expanded stock-timeline bridge applies the duck after upmix. */
+static void nav_duck_bridge_path_test(void)
+{
+    int k;
+    assert(spa_pcm_sink.expandedParams);
+    spa_audio_nav_duck_set(13045u, 100u);
+    assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == sizeof(source_pcm));
+    assert(spa_nav_duck.applied == __atomic_load_n(&spa_nav_duck.command, __ATOMIC_ACQUIRE));
+    assert(spa_nav_duck.gainQ30 < SPA_NAV_DUCK_UNITY_Q30 && spa_nav_duck.rampLeft > 0u);
+    for (k = 0; k < 8; ++k)
+        assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == sizeof(source_pcm));
+    assert(spa_nav_duck.rampLeft == 0u && spa_nav_duck.gainQ30 == (int32_t)(13045u << 15));
+    spa_nav_duck_init(&spa_nav_duck);                     /* later fixtures expect unity */
+}
+
+/* #233, the bus side: CMD_NAV_DUCK validation, and the end of the connection that
+ * sent a duck returns the media to unity (also when the bus is back before the
+ * 1 Hz poll; that callback runs from bus.c release_connection). */
+static void nav_duck_control_test(void)
+{
+    const uint8_t duck[5] = {1, 0xF5, 0x32, 0x2C, 0x01};    /* 13045 (-8 dB), 300 ms */
+    const uint8_t badver[5] = {2, 0xF5, 0x32, 0x2C, 0x01};
+    const uint8_t over[5] = {1, 0x01, 0x80, 0x2C, 0x01};    /* 32769 > unity */
+    spa_nav_duck_init(&spa_nav_duck);
+    nav_duck_on_cmd(CMD_NAV_DUCK, 0, badver, 5, NULL);
+    nav_duck_on_cmd(CMD_NAV_DUCK, 0, over, 5, NULL);
+    nav_duck_on_cmd(CMD_NAV_DUCK, 0, duck, 4, NULL);
+    assert(!spa_audio_nav_duck_lowered());
+    nav_duck_on_cmd(CMD_NAV_DUCK, 0, duck, 5, NULL);
+    assert(spa_audio_nav_duck_lowered());
+    assert(spa_nav_duck_command_target(spa_nav_duck.command) == 13045u);
+    nav_duck_on_disconnect();
+    assert(!spa_audio_nav_duck_lowered());
+    nav_duck_on_disconnect();                             /* idempotent at unity */
+    assert(!spa_audio_nav_duck_lowered());
+    nav_duck_on_cmd(CMD_NAV_DUCK, 0, duck, 5, NULL);
+    nav_duck_tick();                                      /* host stub: bus_is_connected() == false */
+    assert(!spa_audio_nav_duck_lowered());
+    spa_nav_duck_init(&spa_nav_duck);
+}
+
 static void qsa_transactions(void)
 {
     snd_pcm_channel_params_t p = stereo_params();
@@ -352,6 +529,8 @@ static void qsa_transactions(void)
     assert(device_setup.format.format == SND_PCM_SFMT_S16_LE);
     check_metadata(48000,2,16); /* rejected widening / stock fallback */
     assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == sizeof(source_pcm));
+    nav_duck_stock_path_test();
+    nav_duck_large_write_test();
     readback_bad = 1; p = stereo_params();
     assert(snd_pcm_plugin_params(&media_device, &p) == -EIO);
     assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == 0); /* EIO as stock short write */
@@ -370,6 +549,8 @@ static void qsa_transactions(void)
     memset(&setup, 0, sizeof(setup));
     assert(snd_pcm_plugin_setup(&media_device, &setup) == 0);
     assert(setup.format.voices == 2); /* external stock caller still sees stereo */
+    nav_duck_bridge_path_test();
+    nav_duck_control_test();
     assert(setup.format.format == SND_PCM_SFMT_S16_LE && setup.buf.block.frag_size == 3072);
     cancelled_write = 1; errno = 0;
     assert(snd_pcm_plugin_write(&media_device, source_pcm, sizeof(source_pcm)) == 8);
@@ -2566,6 +2747,11 @@ void bus_set_sticky(uint16_t type, bool sticky) {}
 void bus_set_policy(uint16_t type, bus_policy_t policy) {}
 hook_result_t bus_on(uint16_t type, bus_handler_t handler, void *ctx) { return HOOK_OK; }
 void bus_off(uint16_t type) {}
+void bus_add_periodic_tick(bus_tick_cb_t cb) { (void)cb; }
+void bus_remove_periodic_tick(bus_tick_cb_t cb) { (void)cb; }
+static bus_tick_cb_t stub_disconnect_cb;
+void bus_add_disconnect_cb(bus_tick_cb_t cb) { stub_disconnect_cb = cb; }
+void bus_remove_disconnect_cb(bus_tick_cb_t cb) { if (stub_disconnect_cb == cb) stub_disconnect_cb = NULL; }
 hook_result_t bus_send(uint16_t type, uint8_t flags, const uint8_t *data, uint32_t len)
 { return HOOK_OK; }
 
@@ -2698,6 +2884,20 @@ static void voice_note_fixture(int16_t *mono, int32_t *output)
     audio_module_def.on_state(NULL, HOOK_EVENT_DISCONNECT, NULL);
     assert(spa_rt_playback_status == SPA_NP_UNKNOWN);
     puts("audio_interposer_test: voice notes dry, format retained, music resumes PASS");
+}
+
+/* #233: the module registers its nav-duck disconnect callback with the bus and
+ * removes it again (own process: upmix_init/upmix_shutdown touch shared hooks). */
+static void nav_duck_wiring_fixture(void)
+{
+    upmix_init();
+    assert(stub_disconnect_cb == nav_duck_on_disconnect);
+    spa_audio_nav_duck_set(13045u, 300u);
+    stub_disconnect_cb();
+    assert(!spa_audio_nav_duck_lowered());
+    upmix_shutdown();
+    assert(stub_disconnect_cb == NULL);
+    puts("audio_interposer_test: nav duck disconnect callback wiring PASS");
 }
 
 static void audio_cfg_trims_fixture(void)
@@ -4341,6 +4541,7 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "audio-cfg-trims")) {
         centre_management_fixture();
         audio_cfg_trims_fixture();
+        nav_duck_wiring_fixture();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "scene-lookahead")) {

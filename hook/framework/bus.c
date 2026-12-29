@@ -47,9 +47,9 @@ DEFINE_LOG_MODULE(BUS);
 #define SEND_QUEUE_CAPACITY   256        /* must be a power of two */
 #define BUS_SHUTDOWN_WAIT_MS 2500
 /* Directly indexed events and commands. The highest current command is
- * CMD_AUDIO_TYPE_ACK (0x0120); keep Java CarplayBus.MAX_TYPES in sync. */
+ * CMD_NAV_DUCK (0x0124); keep Java CarplayBus.MAX_TYPES in sync. */
 #define MAX_TYPES             0x0128
-#if CMD_ALT_RGI >= MAX_TYPES || CMD_VEHICLE >= MAX_TYPES || CMD_UPMIX >= MAX_TYPES || CMD_SPATIAL >= MAX_TYPES || CMD_APPLINKS_REFRESH >= MAX_TYPES || CMD_AUDIO_TYPE_ACK >= MAX_TYPES
+#if CMD_ALT_RGI >= MAX_TYPES || CMD_VEHICLE >= MAX_TYPES || CMD_UPMIX >= MAX_TYPES || CMD_SPATIAL >= MAX_TYPES || CMD_APPLINKS_REFRESH >= MAX_TYPES || CMD_AUDIO_TYPE_ACK >= MAX_TYPES || CMD_NAV_DUCK >= MAX_TYPES
 #error a bus command is outside the bus dispatch table
 #endif
 
@@ -613,8 +613,55 @@ static void disconnect_current_fd_if_matches(int fd, uint32_t gen, const char* r
     pthread_mutex_unlock(&g_sock_write);
 }
 
+/* Disconnect callbacks (bus.h).  The list has its own lock; callbacks run
+ * with no bus lock held. */
+#define BUS_MAX_DISCONNECT_CBS 4
+static pthread_mutex_t g_disconnect_cb_lock = PTHREAD_MUTEX_INITIALIZER;
+static bus_tick_cb_t g_disconnect_cbs[BUS_MAX_DISCONNECT_CBS];
+
+void bus_add_disconnect_cb(bus_tick_cb_t cb) {
+    int i;
+    if (!cb) return;
+    pthread_mutex_lock(&g_disconnect_cb_lock);
+    for (i = 0; i < BUS_MAX_DISCONNECT_CBS; i++) {
+        if (g_disconnect_cbs[i] == cb) {
+            pthread_mutex_unlock(&g_disconnect_cb_lock);
+            return;
+        }
+    }
+    for (i = 0; i < BUS_MAX_DISCONNECT_CBS; i++) {
+        if (!g_disconnect_cbs[i]) {
+            g_disconnect_cbs[i] = cb;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_disconnect_cb_lock);
+}
+
+void bus_remove_disconnect_cb(bus_tick_cb_t cb) {
+    int i;
+    if (!cb) return;
+    pthread_mutex_lock(&g_disconnect_cb_lock);
+    for (i = 0; i < BUS_MAX_DISCONNECT_CBS; i++)
+        if (g_disconnect_cbs[i] == cb) g_disconnect_cbs[i] = NULL;
+    pthread_mutex_unlock(&g_disconnect_cb_lock);
+}
+
+static void notify_disconnect(void) {
+    bus_tick_cb_t cbs[BUS_MAX_DISCONNECT_CBS];
+    int i;
+    pthread_mutex_lock(&g_disconnect_cb_lock);
+    memcpy(cbs, g_disconnect_cbs, sizeof(cbs));
+    pthread_mutex_unlock(&g_disconnect_cb_lock);
+    for (i = 0; i < BUS_MAX_DISCONNECT_CBS; i++)
+        if (cbs[i]) cbs[i]();
+}
+
 /* Connector only, after its last read/dispatch. A blocked recv must finish
- * before close makes the descriptor available to unrelated open/socket calls. */
+ * before close makes the descriptor available to unrelated open/socket calls.
+ * Every established connection ends here, whoever retired it (EOF, read error,
+ * a failed write, a replacement or shutdown), so this is where the disconnect
+ * callbacks run: a drop and reconnect faster than any poll is still seen. */
 static void release_connection(int fd, uint32_t gen) {
     pthread_mutex_lock(&g_sock_write);
     pthread_mutex_lock(&g_lock);
@@ -622,6 +669,7 @@ static void release_connection(int fd, uint32_t gen) {
     pthread_mutex_unlock(&g_lock);
     close(fd);
     pthread_mutex_unlock(&g_sock_write);
+    notify_disconnect();
 }
 
 static void* connector_main(void* arg) {

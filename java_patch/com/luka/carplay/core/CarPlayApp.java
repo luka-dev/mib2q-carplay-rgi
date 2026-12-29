@@ -228,6 +228,8 @@ public final class CarPlayApp {
         if (wasActive) {
             try { com.luka.carplay.tone.SoundProcessingProfiles.onCarPlayConnected(false); }
             catch (Throwable t) { Log.w(TAG, "sound profiles deactivate: " + t); }
+            try { NavPromptMixing.onSessionEnd("carplay deactivated"); }
+            catch (Throwable t) { Log.w(TAG, "nav prompt mixing reset: " + t); }
             try { CarPlayFuelSearch.session(false); }
             catch (Throwable t) { Log.w(TAG, "fuel search session clear: " + t); }
             try { CursorPad.hideOnDeactivate(); }

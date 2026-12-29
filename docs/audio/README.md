@@ -34,6 +34,7 @@ flowchart LR
 | [Buffered Audio Path](BUFFERED_AUDIO_PATH.md) | Negotiation, control methods, APAP framing and codec switching |
 | [Buffered Playback Lifecycle](BUFFERED_PLAYBACK_LIFECYCLE.md) | Queue, pause/resume, QSA ownership and feedback |
 | [Call and Siri Routing](CALL_AND_SIRI_ROUTING.md) | Voice formats, gain and media/telephony priority |
+| [Navigation Prompt Mixing](NAV_PROMPT_MIXING.md) | How far CarPlay music dips under navigation prompts: Stock, Gentle, Minimal |
 | [Scene Backend Deploy](../build-and-deploy/SCENE_BACKEND_DEPLOY.md) | Build, package and verify the audio payload |
 
 ## 🔧 Codecs, amplifiers and hardware

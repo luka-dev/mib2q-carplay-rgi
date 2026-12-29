@@ -97,6 +97,16 @@ void bus_add_periodic_tick(bus_tick_cb_t cb);
 void bus_remove_periodic_tick(bus_tick_cb_t cb);
 
 /* ============================================================
+ * Disconnect notification — called once per ended connection, on the
+ * connector thread, after that connection's last inbound dispatch and before
+ * any reconnect (so it is ordered against every handler of both the old and
+ * the next connection).  No bus locks are held.  Keep it short and
+ * non-blocking; up to 4 callbacks.
+ * ============================================================ */
+void bus_add_disconnect_cb(bus_tick_cb_t cb);
+void bus_remove_disconnect_cb(bus_tick_cb_t cb);
+
+/* ============================================================
  * Text payload builder (key:type:value format)
  *
  *   bus_text_builder_t b;
