@@ -21,13 +21,18 @@ single_run() {
         fi
         if [ -f "$RUN_LOCK/pid" ]; then
             _pid=$(cat "$RUN_LOCK/pid" 2>/dev/null)
-            if [ -n "$_pid" ] && [ "$_pid" != $$ ] && kill -0 "$_pid" 2>/dev/null; then
-                echo "FAILED: another CarPlay install or uninstall is still running - nothing was changed"
-                return 1
-            fi
-            _stale=${RUN_LOCK}.stale.$$
-            if mv "$RUN_LOCK" "$_stale" 2>/dev/null; then
-                rm -rf "$_stale"
+            if [ -n "$_pid" ]; then
+                if [ "$_pid" != $$ ] && kill -0 "$_pid" 2>/dev/null; then
+                    echo "FAILED: another CarPlay install or uninstall is still running - nothing was changed"
+                    return 1
+                fi
+                if mkdir "${RUN_LOCK}.reclaim" 2>/dev/null; then
+                    _pid2=$(cat "$RUN_LOCK/pid" 2>/dev/null)
+                    if [ -n "$_pid2" ] && { [ "$_pid2" = $$ ] || ! kill -0 "$_pid2" 2>/dev/null; }; then
+                        rm -rf "$RUN_LOCK"
+                    fi
+                    rmdir "${RUN_LOCK}.reclaim" 2>/dev/null || true
+                fi
             fi
         fi
         _try=$((_try + 1))
@@ -37,7 +42,7 @@ single_run() {
         fi
         sleep 1
     done
-    if ! echo $$ > "$RUN_LOCK/pid"; then
+    if ! (echo $$ > "$RUN_LOCK/pid.$$" && mv -f "$RUN_LOCK/pid.$$" "$RUN_LOCK/pid"); then
         rm -rf "$RUN_LOCK"
         echo "FAILED: cannot write installer lock $RUN_LOCK/pid - nothing was changed"
         return 1
