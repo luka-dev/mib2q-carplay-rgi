@@ -9,6 +9,7 @@ before each file operation and in the middle of each copy or write. For every di
     without any file left over from the interrupted run;
   - running the uninstaller instead gives the stock unit back, byte for byte.
 What this cannot show: QNX file system behavior, the real binary patchers and real timing.
+The unit's limits it does keep: no directory and no rename in /tmp, and no rmdir command.
 
   python3 tests/test_install_power_cut.py [-j workers] [-k scenario]
 """
@@ -83,6 +84,29 @@ def compare(got, want, what):
         raise Failure('%s\n    %s' % (what, '\n    '.join(odd[:12])))
 
 
+def check_lock(runner, stock, installed):
+    """A second run beside a live one changes nothing; the lock of a dead run is taken over."""
+    lock = runner.unit.base / 'ramdisk/carplay_installer.lock'
+    runner.unit.write(stock)
+    unit.put(lock / 'pid', b'%d\n' % os.getpid())
+    try:
+        runner.run('new')
+    except Failure as error:
+        if 'is still running' not in str(error):
+            raise
+    else:
+        raise Failure('a second install ran beside the first one')
+    compare(runner.unit.read(), stock, 'a refused second install')
+    dead = subprocess.Popen(['true'])
+    dead.wait()
+    unit.put(lock / 'pid', b'%d\n' % dead.pid)
+    runner.run('new')
+    compare(runner.unit.read(), installed, 'an install after a dead one')
+    left = [p.name for p in lock.parent.iterdir()]
+    if left:
+        raise Failure('left in /ramdisk: ' + ' '.join(left))
+
+
 def check_live(state, stock, complete):
     """No partial file is live, and every backup is stock."""
     odd = []
@@ -130,6 +154,7 @@ def drive(workers, args):
     installed = end(stock, 'new')
     older = end(stock, 'old')
     wired_amp = end(older, 'new', amp_512=False)
+    check_lock(first, stock, installed)
     compare(end(installed, 'new'), installed, 'a second install changes the unit')
     compare(end(older, 'new'), installed, 'an upgrade differs from a new install')
     for card, action in (('uninstall', 'install'), ('new', 'uninstall')):

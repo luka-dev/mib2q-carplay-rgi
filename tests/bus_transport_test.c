@@ -1,20 +1,23 @@
 /* Real bus cache/wire paths with deterministic allocation and send failures. */
 #define ENABLE_LOGGING 0
 #include <assert.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 static void *test_malloc(size_t);
 static ssize_t test_send(int, const void *, size_t, int);
+static int test_mutex_unlock(pthread_mutex_t *);
 #define malloc test_malloc
 #define send test_send
+#define pthread_mutex_unlock test_mutex_unlock
 #include "../hook/framework/bus.c"
 #undef malloc
 #undef send
+#undef pthread_mutex_unlock
 
 static int fail_alloc_at, alloc_calls;
 static int fail_send_at_byte = -1, sent_bytes, failed_send, sends_after_failure;
 static int send_calls;
-static void race_new_value(void);
 
 static void *test_malloc(size_t len) {
     if (fail_alloc_at && ++alloc_calls == fail_alloc_at) return NULL;
@@ -23,7 +26,6 @@ static void *test_malloc(size_t len) {
 
 static ssize_t test_send(int fd, const void *data, size_t len, int flags) {
     ++send_calls;
-    race_new_value();
     if (failed_send) ++sends_after_failure;
     if (fail_send_at_byte >= 0) {
         if (sent_bytes >= fail_send_at_byte) {
@@ -164,16 +166,19 @@ static void reused_descriptor(void) {
 }
 
 /* A SYNC_REQ snapshot is copied, then a newer value is queued. The writer must
- * not put the newer value on the wire before the older copy. */
+ * not put the newer value on the wire before the older copy.  Both steps are
+ * forced from test_mutex_unlock(), so the result does not depend on scheduling. */
 static int race_pair[2];
 static pthread_t race_writer;
 static int race_armed;
 static pthread_mutex_t race_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t race_cv = PTHREAD_COND_INITIALIZER;
 static int race_writer_ready;
+static __thread int race_in_writer;
 static void *race_writer_main(void *ctx) {
     frame_t f;
     (void)ctx;
+    race_in_writer = 1;
     pthread_mutex_lock(&g_lock);
     assert(q_dequeue_nolock(&f));
     pthread_mutex_unlock(&g_lock);
@@ -188,14 +193,25 @@ static void *race_writer_main(void *ctx) {
     return NULL;
 }
 static void race_new_value(void) {
-    if (!race_armed) return;
     race_armed = 0;
-    race_writer_ready = 0;
     assert(bus_send(EVT_COVERART, BUS_FLAG_STICKY, (const uint8_t *)"new", 3) == HOOK_OK);
     assert(pthread_create(&race_writer, NULL, race_writer_main, NULL) == 0);
     pthread_mutex_lock(&race_mu);
     while (!race_writer_ready) pthread_cond_wait(&race_cv, &race_mu);
     pthread_mutex_unlock(&race_mu);
+}
+
+static int test_mutex_unlock(pthread_mutex_t *mutex) {
+    int rc = pthread_mutex_unlock(mutex);
+    if (race_in_writer) return rc;
+    if (mutex == &g_lock && race_armed) race_new_value(); /* the snapshot copy is done */
+    /* Whoever releases g_sock_write lets the waiting writer in first: a snapshot that
+     * drops the lock between two frames gets the newer value in the middle. */
+    if (mutex == &g_sock_write && race_writer_ready) {
+        race_writer_ready = 0;
+        assert(pthread_join(race_writer, NULL) == 0);
+    }
+    return rc;
 }
 
 static void clear_cache(uint16_t type) {
@@ -213,9 +229,9 @@ static void snapshot_never_overtaken(void) {
     g_client_fd = race_pair[0];
     ++g_client_gen;
     reset_send_fault();
-    race_armed = 1; /* fires from the first send(), after the snapshot copy */
+    race_armed = 1; /* fires when g_lock is released, right after the snapshot copy */
     assert(send_sync_snapshot(race_pair[0], g_client_gen, true) == 0);
-    assert(pthread_join(race_writer, NULL) == 0);
+    assert(!race_armed && !race_writer_ready); /* the writer ran and was joined */
     assert_wire_frame(race_pair[1], EVT_SYNC_BEGIN, NULL, 0);
     assert_wire_frame(race_pair[1], EVT_COVERART, "old", 3);
     assert_wire_frame(race_pair[1], EVT_SYNC_END, NULL, 0);

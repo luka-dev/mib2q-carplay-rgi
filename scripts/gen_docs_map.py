@@ -29,7 +29,7 @@ MAP = [
  ]),
  ("cluster-and-rgi", "Cluster and RGI", "📊", [
    ("Contexts and layout", ["CLUSTER_CONTEXTS", "KDK_GEOMETRY_AND_ANIMATION", "VC_LAYOUT_AND_FONTS", "VC_FPK_STATE_MACHINE", "PDC_SMALL_STAGE", "NAV_INITIALIZING_SCREEN", "STOCK_NAV_READINESS"]),
-   ("Route guidance", ["RGI_AND_BAP_BRIDGE", "IAP2_ROUTE_GUIDANCE_TLVS", "MANEUVER_MAPPING", "LANE_GUIDANCE", "DISTANCE_BARGRAPH", "HUD_RENDERER", "NAVSD_FCTID_MATRIX", "THIRD_PARTY_NAV_APPS"]),
+   ("Route guidance", ["RGI_AND_BAP_BRIDGE", "IAP2_ROUTE_GUIDANCE_TLVS", "MANEUVER_MAPPING", "LANE_GUIDANCE", "DISTANCE_BARGRAPH", "HUD_RENDERER", "NAVSD_FCTID_MATRIX", "THIRD_PARTY_NAV_APPS", "DESTINATION_SHARING"]),
    ("Phone and telephony", ["CARPLAY_TELEPHONY", "IAP2_COMMUNICATIONS", "VC_TELEPHONE_TAB", "SMARTPHONE_TAB_AND_KOMBI_DSI"]),
    ("Open research", ["CARPLAY_SPEED_LIMIT", "IAP2_ROAD_OBJECT_DETECTION"]),
  ]),
@@ -57,6 +57,7 @@ MAP = [
    ("Laboratory references", ["IOS_VM_LAB", "IOS210_CODE_REVIEW"]),
  ]),
  ("build-and-deploy", "Build and Deploy", "📦", [
+   ("Before installing", ["COMPATIBILITY_FAQ"]),
    ("Build and release", ["REPOSITORY_WORKFLOW", "BUILD_SYSTEM", "DEPLOY_AND_RELEASE", "SCENE_BACKEND_DEPLOY",
                            ]),
    ("Research artifacts", ["RE_ARTIFACTS"]),

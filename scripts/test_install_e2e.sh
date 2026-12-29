@@ -36,7 +36,7 @@ e2p() { printf '0x000003a0 '; { printf '%s' "$1"; head -c $((25 - ${#1})) /dev/z
 
 unit() {   # unit [stock SI file] [stock deva size]: a fresh fake unit, BOTH jars left over from an older install
     U=$T/u; rm -rf "$U" "$T/mod"; mkdir -p "$U/$JARS" "$U/mnt/app/eso/bin/apps" "$U/mnt/app/armle/lib/dll" \
-        "$U/sbin" "$U/mnt/app/armle/usr/sbin" "$U/mnt/app/root/hooks" "$U/mnt/app/eso/lib" "$U/mnt/system/etc/scripts" "$U/mnt/system/etc/eso/production" "$U/tmp"
+        "$U/sbin" "$U/mnt/app/armle/usr/sbin" "$U/mnt/app/root/hooks" "$U/mnt/app/eso/lib" "$U/mnt/system/etc/scripts" "$U/mnt/system/etc/eso/production" "$U/tmp" "$U/ramdisk"
     cp "$FW/etc/eso/production/smartphone_integrator.json" "$FW/etc/eso/production/dio_manager.json" "$U/mnt/system/etc/eso/production/"
     cp "$FW"/etc/pf.*conf "$FW/etc/usblauncher_otg.lua" "$U/mnt/system/etc/"
     cp "$FW/etc/scripts/startncm.sh" "$FW/etc/scripts/stopncm.sh" "$U/mnt/system/etc/scripts/"
@@ -58,7 +58,7 @@ unit() {   # unit [stock SI file] [stock deva size]: a fresh fake unit, BOTH jar
     grep -Ev '/(eso/bin/apps/smartphone_integrator|armle/lib/dll/deva-ctrl-qc\.so)$' "$MOD/carplay/manifest.txt" > "$T/mod/carplay/manifest.txt"
     grep -qx './mnt/app/root/hooks/carplay.env' "$T/mod/carplay/manifest.txt" || echo './mnt/app/root/hooks/carplay.env' >> "$T/mod/carplay/manifest.txt"
     sed -e "s#/mnt/#@UNIT@/mnt/#g" \
-        -e "s#WIFI_STACK=/sbin/#WIFI_STACK=@UNIT@/sbin/#" -e "s#dest=/\${f\#./}#dest=@UNIT@/\${f\#./}#" -e "/carlife_active/!s#/tmp/#@UNIT@/tmp/#g" -e "s#@UNIT@#$U#g" "$ROOT/install_MoreIncredibleBash/mod/custom.sh" > "$T/mod/custom.sh"
+        -e "s#WIFI_STACK=/sbin/#WIFI_STACK=@UNIT@/sbin/#" -e "s#dest=/\${f\#./}#dest=@UNIT@/\${f\#./}#" -e "/carlife_active/!s#/tmp/#@UNIT@/tmp/#g" -e "s#/ramdisk/#@UNIT@/ramdisk/#g" -e "s#@UNIT@#$U#g" "$ROOT/install_MoreIncredibleBash/mod/custom.sh" > "$T/mod/custom.sh"
     grep -q "dest=$U/" "$T/mod/custom.sh" || { echo "FAIL: harness could not redirect the install root"; exit 1; }
 }
 run() { CARPLAY_SAVE_WAIT=0 CARPLAY_MICROPYTHON=$MP E2P_READ="$1" E2P_AMP_READ="${2:-echo 0x000000fc 02}" E2P_USB_READ="${E2P_USB_READ:-echo 0x00000104 e4}" "$SH" "$T/mod/custom.sh" install > "$T/log" 2>&1; }

@@ -3,7 +3,7 @@
 Recording is on while <unit base>/cuts exists. A cut point is one numbered pickle of everything
 below /mnt. As a program this is the cp, mv, rm, mkdir, rmdir and sync of the unit:
 record.py <unit base> <tool> <args>. It saves a cut point, and for cp a second one with
-half of the copy written, then runs the real tool.
+half of the copy written, then runs the real tool, or the one in <unit base>/rules.
 """
 import os
 import sys
@@ -48,7 +48,7 @@ def main():
                 data = src.read()
                 dst.write(data[:len(data) // 2])
             cut(base, 'half ' + what)
-    os.environ['PATH'] = '/bin:/usr/bin'
+    os.environ['PATH'] = base + '/rules:/bin:/usr/bin'
     os.execvp(tool, [tool] + args)
 
 

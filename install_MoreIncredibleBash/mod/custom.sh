@@ -133,6 +133,7 @@ STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
 STOCK_TMP=/tmp/
 APP_DIR=/mnt/app/
 ETC_DIR=/mnt/system/etc/
+RUN_DIR=/ramdisk/
 . "$RES/stock_guard.sh" || exit 1
 
 E2P_AMP_READ=${E2P_AMP_READ:-"on -f rcc /usr/apps/modifyE2P r FC 1"}
@@ -901,8 +902,16 @@ del_ids() {
 DIO_SENT_IDS="0x5000 0x5002 0xAE00 0xAE02 0xFFFB 0x4154 0x4157 0x415B 0x415C 0x415D 0x415F 0x4160 0x4170 0x5200 0x5203 0xA101 0xAD00 0xAD02 0xAD03 0x10DA 0x10DC 0x10DD"
 DIO_RECV_IDS="0x5001 0xAE01 0xFFFA 0xFFFC 0x4155 0x4158 0x4171 0x5201 0x5202 0x5204 0xA100 0xA102 0xAD01 0xAD04 0x10DB"
 add_nmea_speed() {
+    # Only the last hex digit changes. No $((0x...)): the unit's shell rejects hex numbers.
     l=$1; pre=${l%%\"nmea\":\"*}; v=${l#*\"nmea\":\"}; rest=${v#*\"}; v=${v%%\"*}
-    case $v in 0x[0-9A-Fa-f]*) printf '%s"nmea":"0x%04X"%s\n' "$pre" $((v | 8)) "$rest" ;; *) printf '%s\n' "$l" ;; esac
+    case $v in
+        0x|0x*[!0-9A-Fa-f]*) ;;
+        0x*)
+            d=${v#"${v%?}"}; v=${v%?}
+            case $d in 0) d=8 ;; 1) d=9 ;; 2) d=A ;; 3) d=B ;; 4) d=C ;; 5) d=D ;; 6) d=E ;; 7) d=F ;; esac
+            l=$pre'"nmea":"'$v$d'"'$rest ;;
+    esac
+    printf '%s\n' "$l"
 }
 patch_dio() {
     [ -f "$DIO" ] || { echo "  WARN no $DIO - route guidance will not arrive"; return 0; }
@@ -929,11 +938,16 @@ patch_dio() {
     n=0; want=0
     for id in $DIO_SENT_IDS $DIO_RECV_IDS; do want=$((want+1)); grep -q "\"$id\"" "$tmp" && n=$((n+1)); done
     [ "$n" = "$want" ] || { echo "  WARN dio_manager.json: only $n/$want IDs after edit; left as-is"; rm -f "$tmp"; return 1; }
+    nmea_note=" (nmea +PASCD)"
+    if ! grep -q '"nmea":"0x[0-9A-Fa-f]*[89A-Fa-f]"' "$tmp"; then
+        echo "  WARN dio_manager.json: nmea PASCD bit not set (missing or unexpected nmea line)"
+        nmea_note=""
+    fi
     if [ "$(cat "$tmp")" = "$(cat "$DIO")" ]; then
         rm -f "$tmp"; echo "  dio_manager.json IDs already registered"; return 0
     fi
     backup_once "$DIO" "$DIO.carplay-stock" || { rm -f "$tmp"; return 1; }
-    chmod 644 "$tmp" && mv -f "$tmp" "$DIO" && echo "  dio_manager.json: all hook message IDs registered (nmea +PASCD)"
+    chmod 644 "$tmp" && mv -f "$tmp" "$DIO" && echo "  dio_manager.json: all hook message IDs registered$nmea_note"
 }
 
 # ---- lang_data.zip: CarPlay MMI labels (preserves foreign slots; idempotent) -

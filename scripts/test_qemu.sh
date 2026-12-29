@@ -18,7 +18,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 AUDI="$(cd "$ROOT/../.." && pwd)"
 cd "$ROOT"
 
-ALL_GROUPS=(runtime owner supervisor pfctl wifi-ie install-prep daemon si stock210)
+ALL_GROUPS=(runtime owner supervisor pfctl wifi-ie install-prep mib-scripts daemon si stock210)
 FAST=0
 SELECTED_GROUPS=()
 
@@ -170,6 +170,10 @@ for group in "${SELECTED_GROUPS[@]}"; do
         install-prep)
             run_step "carplay_install_prep" \
                 python3 wireless/integration/qemu_install_prep_test.py
+            ;;
+        mib-scripts)
+            run_step "mib_scripts (MU1316 pdksh 5.2.14 + gawk 3.1.5)" \
+                python3 wireless/integration/qemu_mib_scripts.py
             ;;
         daemon)
             run_step "daemon_bridge (marker/SYN)" \

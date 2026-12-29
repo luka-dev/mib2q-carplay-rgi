@@ -47,6 +47,8 @@ def recording(base):
     def before(name):
         def call(*args, **kwargs):
             record.cut(base, ' '.join((name,) + args))
+            if name in ('rename', 'mkdir') and args[-1].startswith(base + '/tmp/'):
+                raise OSError('%s in /tmp, which is /dev/shmem on the unit: %s' % (name, args[-1]))
             return getattr(os, name)(*args, **kwargs)
         return call
 

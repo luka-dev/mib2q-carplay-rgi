@@ -170,10 +170,34 @@ static void run_pairing_gate_tests(void) {
     puts("wireless pairing gate: unpaired requests refused, /info probe and paired requests forwarded PASS");
 }
 
+static unsigned mode_of(const char *path) {
+    struct stat st;
+    assert(!stat(path,&st));return st.st_mode & 0777;
+}
+static void test_tighten_private_dir(void) {
+    char base[]="/tmp/pairing-dir-XXXXXX",dir[64],link[64],file[64];
+    assert(mkdtemp(base));
+    snprintf(dir,sizeof(dir),"%s/dir",base);
+    snprintf(link,sizeof(link),"%s/link",base);
+    snprintf(file,sizeof(file),"%s/file",base);
+    assert(tighten_private_dir(dir)==-1);
+    assert(!mkdir(dir,0700) && !chmod(dir,0755));
+    // A symlink is refused and its target keeps its mode.
+    assert(!symlink(dir,link));
+    assert(tighten_private_dir(link)==-1 && mode_of(dir)==0755);
+    assert(tighten_private_dir(dir)==0755 && mode_of(dir)==0700);
+    assert(tighten_private_dir(dir)==0 && mode_of(dir)==0700);
+    int fd=open(file,O_CREAT|O_WRONLY,0644);
+    assert(fd>=0 && !close(fd) && !chmod(file,0644));
+    assert(tighten_private_dir(file)==-1 && mode_of(file)==0644);
+    assert(!unlink(file) && !unlink(link) && !rmdir(dir) && !rmdir(base));
+}
+
 int main(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"altscreen"))return run_altscreen_owner_tests();
     run_media_contract_tests();
     if(argc==2 && !strcmp(argv[1],"media"))return 0;
+    test_tighten_private_dir();
     const char *modes[]={NULL,"wired","wireless"};
     for(unsigned mode=0;mode<3;++mode)for(int media=0;media<2;++media)
     for(int initialized=0;initialized<2;++initialized)for(int verified=0;verified<2;++verified) {
@@ -389,6 +413,6 @@ int main(int argc,char **argv) {
         puts("wireless events recovery: receiver_on_queue(op=5) closes stalled session once while timing stays live + EBUSY retry PASS");
     }
     run_pairing_gate_tests();
-    puts("wireless owner SETUP: mode/flags/init/verification matrix, encrypted RECORD write completion, and init failure PASS");
+    puts("wireless owner SETUP: mode/flags/init/verification matrix, encrypted RECORD write completion, pairing directory mode, and init failure PASS");
     return 0;
 }
