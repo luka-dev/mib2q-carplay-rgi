@@ -11,6 +11,11 @@
 #   3. run it again       -> saves the verbose session into the next folder
 #
 # The marker lives in RAM and is gone after a reboot.  Nothing is deleted on the unit.
+#
+# NNN/ is meant to be attached to a public issue, so it is cleaned at the end: phones, Wi-Fi
+# names, addresses, serial numbers, coordinates and destinations become placeholders such as
+# <mac-1>, the same value always getting the same one.  What a script cannot clean (crash
+# dumps, archives, property lists) goes to NNN-private/, with the list of placeholders.
 # Copyright (c) 2026 LuKa (@LuKa_dev)
 set -u
 PATH=/proc/boot:/bin:/usr/bin:/usr/sbin:/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr/sbin
@@ -52,7 +57,8 @@ done
 n=$((last+1))
 case $n in ?) NN=00$n ;; ??) NN=0$n ;; *) NN=$n ;; esac
 OUT=$BASE/$NN
-mkdir "$OUT" || { echo "FAILED mkdir $OUT"; exit 1; }
+PRIV=$BASE/$NN-private
+mkdir "$OUT" "$PRIV" || { echo "FAILED mkdir $OUT"; exit 1; }
 echo "custom.sh: saving CarPlay logs to $OUT"
 
 run() {   # run <file> <command...>: best effort, output and errors into <file>
@@ -78,6 +84,132 @@ run_timed() {   # run_timed <secs> <file> <command...>: bounded best-effort capt
         wait "$_p" 2>/dev/null || _rc=$?
         [ "$_rc" -ne 0 ] && echo "(exit $_rc)" >> "$f"
     fi
+}
+
+# redact <map file> <file...>: writes <file>.clean for each file.  Pass 1 collects the values,
+# pass 2 replaces them everywhere, so a name found in one file is also cleaned in the others.
+# Plain POSIX awk: no {n} intervals, no gensub, no "delete array".
+redact() {
+    _map=$1; shift
+    LC_ALL=C awk -v map="$_map" '
+    function hex(n,   r) { r = ""; while (n-- > 0) r = r "[0-9A-Fa-f]"; return r }
+    function word(c) { return c ~ /[0-9A-Za-z]/ }
+    # Placeholder of a value; a new value gets the next number of its kind.
+    function id(kind, value,   k) {
+        k = kind SUBSEP value
+        if (!(k in ids)) { ids[k] = "<" kind "-" (++count[kind]) ">"; print ids[k], value > map }
+        return ids[k]
+    }
+    function digits(s) { s = tolower(s); gsub(/[:-]/, "", s); return s }
+    # Broadcast, empty and multicast addresses belong to nobody.
+    function shared(m) { return m == "ffffffffffff" || m == "000000000000" || m ~ /^(01005e|3333)/ }
+    function learn(kind, v) {
+        gsub(/^[ \t"=:(]+|[ \t",;)]+$/, "", v)
+        if (length(v) < 4 || v ~ /^</) return
+        # A default name says nothing about the owner and is all over the logs.
+        if (tolower(v) ~ /^(iphone|ipad|android|audi|carplay|null|none|true|false|unknown|<unknown>)$/) return
+        if (!((kind SUBSEP v) in ids)) { id(kind, v); values[++nvalues] = v; kinds[nvalues] = kind }
+    }
+    # The text after "key" up to the closing quote, or to the next blank if there is none.
+    function quoted(rest,   q) {
+        sub(/^[ \t]*[:=]?[ \t]*/, "", rest)
+        q = substr(rest, 1, 1)
+        if (q == "\"" || q == sq) { rest = substr(rest, 2); return substr(rest, 1, index(rest q, q) - 1) }
+        sub(/[ \t,;].*$/, "", rest)
+        return rest
+    }
+    function collect(s,   rest) {
+        rest = s
+        while (match(rest, MAC)) {
+            if (!shared(digits(substr(rest, RSTART, RLENGTH)))) macs[digits(substr(rest, RSTART, RLENGTH))] = 1
+            rest = substr(rest, RSTART + RLENGTH)
+        }
+        rest = s
+        while (match(rest, /([Dd]evice|[Ff]riendly|[Pp]eer|[Pp]hone|[Uu]sb|[Hh]ost|client-host)[_ ]?([Nn]ame|NAME)[ \t]*[:= \t][ \t]*["\047]/)) {
+            rest = substr(rest, RSTART + RLENGTH - 1); learn("name", quoted(rest)); rest = substr(rest, 2)
+        }
+        # "plugged device (Name) != active wireless device (Name)"
+        rest = s
+        while (match(rest, /(plugged|wireless|wired|active) device \(/)) {
+            rest = substr(rest, RSTART + RLENGTH); learn("name", substr(rest, 1, index(rest ")", ")") - 1))
+        }
+        rest = s
+        while (match(rest, /(^|[^A-Za-z])(CP_)?(B?SSID|ssid)"?[ \t]*[:=][ \t]*/)) {
+            rest = substr(rest, RSTART + RLENGTH); learn("wifi", quoted(rest))
+        }
+    }
+    # Replace every match of re (not glued to a letter or digit) by a placeholder of that kind.
+    function swap(s, re, kind,   out, v) {
+        out = ""
+        while (match(s, re)) {
+            v = substr(s, RSTART, RLENGTH)
+            if (word(substr(s, RSTART + RLENGTH, 1)) || (RSTART > 1 && word(substr(s, RSTART - 1, 1))) || !valid(kind, v)) {
+                if (v ~ /[^0-9A-Za-z]/) { out = out substr(s, 1, RSTART); s = substr(s, RSTART + 1); continue }
+                out = out substr(s, 1, RSTART + RLENGTH - 1); s = substr(s, RSTART + RLENGTH)      # a longer word: skip it whole
+                if (match(s, /^[0-9A-Za-z]+/)) { out = out substr(s, 1, RLENGTH); s = substr(s, RLENGTH + 1) }
+                continue
+            }
+            out = out substr(s, 1, RSTART - 1) id(kind, kind == "mac" ? digits(v) : v)
+            s = substr(s, RSTART + RLENGTH)
+        }
+        return out s
+    }
+    function valid(kind, v) {
+        if (kind == "mac") return length(digits(v)) == 12 && !shared(digits(v)) && (v ~ /[:-]/ || (digits(v) in macs))
+        if (kind == "vin") return v ~ /[A-Z]/ && v ~ /[0-9][0-9][0-9][0-9][0-9]$/
+        if (kind == "tel") return length(v) >= 10 && length(v) <= 16
+        return 1
+    }
+    # Keep the key, drop the value.  With want, only a value that looks like it.
+    function drop(s, re, want,   out, v) {
+        out = ""
+        while (match(s, re)) {
+            if (want != "" && substr(s, RSTART + RLENGTH) !~ want) {
+                out = out substr(s, 1, RSTART + RLENGTH - 1); s = substr(s, RSTART + RLENGTH); continue
+            }
+            v = substr(s, RSTART, RLENGTH); out = out substr(s, 1, RSTART + RLENGTH - 1); s = substr(s, RSTART + RLENGTH)
+            v = substr(v, length(v), 1)
+            if (v == "\"" || v == sq) { v = index(s, v); s = v ? substr(s, v) : "" }
+            else sub(/^[^ \t,;)}]*/, "", s)
+            out = out "<removed>"
+        }
+        return out s
+    }
+    function clean(s,   i, p, out) {
+        for (i = 1; i <= nvalues; i++) {
+            out = ""
+            while (p = index(s, values[i])) {
+                out = out substr(s, 1, p - 1) id(kinds[i], values[i]); s = substr(s, p + length(values[i]))
+            }
+            s = out s
+        }
+        # The index() tests only spare the slow patterns on most lines.
+        if (index(s, ":")) { s = swap(s, EUI, "ipv6"); s = swap(s, MAC, "mac") }
+        else if (index(s, "-")) s = swap(s, MAC, "mac")
+        s = swap(s, HEX12, "mac")
+        if (index(s, "-")) s = swap(s, hex(8) "-" hex(16), "udid")
+        s = swap(s, VIN, "vin")
+        if (index(s, "@")) s = swap(s, "[A-Za-z0-9._%-]+@[A-Za-z0-9-]+[.][A-Za-z][A-Za-z.]+", "mail")
+        if (index(s, "+")) s = swap(s, "[+][1-9][0-9]+", "tel")
+        s = drop(s, "[Ss]erial[_ ]?([Nn]umber|[Nn]um|[Nn]o)?\"?[ \t]*[:=][ \t]*[\"\047]?")
+        s = drop(s, "([Pp]ass(word|phrase|wd)|(^|[^A-Za-z])PASS(WORD|PHRASE|WD)?|[Pp]sk|PSK)[A-Za-z0-9_]*\"?[ \t]*[:=][ \t]*[\"\047]?")
+        s = drop(s, "(^|[^A-Za-z])([Ll]at|[Ll]on|[Ll]ng)(itude|gitude)?\"?[ \t]*[:=][ \t]*[\"\047]?", "^-?[0-9]+[.][0-9]")
+        s = drop(s, "(^|[^A-Za-z])[Dd]est(ination)?(Name)?=\"")
+        s = drop(s, "Destination details: name=\047")
+        gsub(/[$]G[A-Z](GGA|RMC|GLL|GNS),[^ \t"]*/, "<position>", s)
+        return s
+    }
+    BEGIN {
+        sq = sprintf("%c", 39)
+        MAC = hex(2) "[:-]" hex(2) "[:-]" hex(2) "[:-]" hex(2) "[:-]" hex(2) "[:-]" hex(2)
+        EUI = hex(1) "+:" hex(1) "*[Ff][Ff]:[Ff][Ee]" hex(2) ":" hex(1) "+"
+        HEX12 = hex(12); VIN = ""; for (i = 0; i < 17; i++) VIN = VIN "[A-HJ-NPR-Z0-9]"
+        printf "" > map
+    }
+    pass == 1 { collect($0); next }
+    FNR == 1 { if (out) close(out); out = FILENAME ".clean" }
+    { print clean($0) > out }
+    ' pass=1 "$@" pass=2 "$@"
 }
 
 # ---- what the unit looks like right now ----
@@ -203,10 +335,11 @@ run foreign_ls.txt ls -la /mnt/app /mnt/app/root
 run foreign_find.txt find /mnt/app /mnt/system -name 'mibr-*' -o -name '*altscreen*' -o -name '*carplaycluster*'
 
 # ---- logs and captures from /tmp (never the shared-memory objects also living there) ----
-mkdir "$OUT/tmp"
+mkdir "$OUT/tmp" "$PRIV/tmp"
 for f in "$SRC"/*.log "$SRC"/*.log.* "$SRC"/carplay_* "$SRC"/spatial_* "$SRC"/*.pid "$SRC"/mhi2q_* "$SRC"/dhcpd.leases; do
     [ -f "$f" ] || continue
-    cp "$f" "$OUT/tmp/" 2>/dev/null || echo "copy failed: $f" >> "$OUT/info.txt"
+    case $f in *.bplist) to=$PRIV/tmp ;; *) to=$OUT/tmp ;; esac      # binary, may name the phone
+    cp "$f" "$to/" 2>/dev/null || echo "copy failed: $f" >> "$OUT/info.txt"
 done
 
 # ---- configs we patch ----
@@ -227,11 +360,11 @@ for f in /mnt/system/etc/eso/production/dio_manager.json \
 done
 
 # ---- SI's own dumps at a CarPlay failure (sloginfo of that moment): the newest five ----
-mkdir "$OUT/si_errors"
+mkdir "$PRIV/si_errors"
 i=0
 for f in $(ls -t "$SRC"/smartphone_integrator_error_*.tar.gz 2>/dev/null); do
     [ $i -lt 5 ] || break
-    cp "$f" "$OUT/si_errors/" 2>/dev/null && i=$((i+1))
+    cp "$f" "$PRIV/si_errors/" 2>/dev/null && i=$((i+1))
 done
 
 # ---- every crash dump and freeze log (the dumper writes them to /mnt/ota/system/core) ----
@@ -240,13 +373,40 @@ done
 # skipped: two saves still fit one GitHub attachment.  The unit has no cmp.
 CORE=${CP_CORE_SRC:-/mnt/ota/system/core}
 case $last in ?) PREV=$BASE/00$last ;; ??) PREV=$BASE/0$last ;; *) PREV=$BASE/$last ;; esac
-mkdir "$OUT/core"
+mkdir "$PRIV/core"
 for f in "$CORE"/*; do
     [ -f "$f" ] && [ -s "$f" ] || continue          # also skips the empty EBNavFreezeLog.N slots
-    p=$PREV/core/${f##*/}
-    [ -f "$p" ] && [ "$(wc -c < "$p")" = "$(wc -c < "$f")" ] && continue
-    cp "$f" "$OUT/core/" 2>/dev/null
+    for p in "$PREV-private/core/${f##*/}" "$PREV/core/${f##*/}"; do      # the second: older saves
+        [ -f "$p" ] && [ "$(wc -c < "$p")" = "$(wc -c < "$f")" ] && continue 2
+    done
+    cp "$f" "$PRIV/core/" 2>/dev/null
 done
+
+# ---- clean every text file ----
+echo "custom.sh: replacing names, addresses and places..."
+set --
+for f in "$OUT"/* "$OUT"/tmp/* "$OUT"/config/*; do
+    [ -f "$f" ] && [ -s "$f" ] || continue
+    case $f in *.bin|*.csv|*.pid) continue ;; esac
+    set -- "$@" "$f"
+done
+redact "$PRIV/placeholders.txt" "$@"
+left=0
+for f in "$@"; do
+    # A file that was not cleaned leaves the public folder.
+    if [ -s "$f.clean" ] && [ "$(wc -l < "$f.clean")" -ge "$(wc -l < "$f")" ]; then
+        mv -f "$f.clean" "$f" && continue
+    fi
+    rm -f "$f.clean"
+    left=$((left+1)); mv -f "$f" "$PRIV/" || rm -f "$f"
+done
+[ "$left" = 0 ] || echo "WARN $left file(s) could not be cleaned: see $PRIV"
+echo "cleaned     $(($# - left)) of $# text files, the rest is in $NN-private" >> "$OUT/info.txt"
+{
+    echo "Do not publish this folder. It holds what could not be cleaned: crash dumps (a copy of"
+    echo "a program's memory), diagnostic archives, and the list of what each placeholder replaces."
+    echo "Send a file of it to the developer only when asked for it, and privately."
+} > "$PRIV/README.txt"
 
 sync
 
@@ -256,5 +416,5 @@ if : > "$SRC/carplay_verbose" 2>/dev/null; then
 else
     echo "WARN could not create $SRC/carplay_verbose"
 fi
-echo "DONE: $OUT"
+echo "DONE: $OUT (attach this one), $PRIV (keep this one)"
 echo "Reconnect the phone, use CarPlay, then run this again to save the verbose session."
