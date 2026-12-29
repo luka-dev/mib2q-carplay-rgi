@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.dsi.ifc.carplay.AppState;
 
 public final class NativeRouteStopTest {
     private static int stops;
@@ -121,6 +122,45 @@ public final class NativeRouteStopTest {
         });
         report(1);
         report(2);                  /* a failing stop is logged, not thrown */
+
+        /* onModeUpdate must reset ownership on invalid, confirmation-car and NAVI-absent snapshots. */
+        routeStop();
+        NativeRouteStop.onModeUpdate(new AppState[] { new AppState(2, 1, 0) }, 1);
+        guiding = true;
+        int modeBase = stops;
+        NativeRouteStop.onModeUpdate(new AppState[] { new AppState(2, 2, 0) }, 1);
+        check(queued.size() == 1, "valid phone mode queues worker");
+        NativeRouteStop.onModeUpdate(new AppState[] { new AppState(2, 1, 0) }, 1 | 0x80);
+        runNext();
+        check(stops == modeBase && guiding, "confirmation snapshot for car invalidates queued worker");
+
+        NativeRouteStop.onModeUpdate(new AppState[] { new AppState(2, 2, 0) }, 1);
+        check(queued.size() == 1, "phone mode after confirmation car queues worker");
+        NativeRouteStop.onModeUpdate(new AppState[0], 1);
+        runNext();
+        check(stops == modeBase && guiding, "NAVI-absent snapshot invalidates queued worker");
+
+        NativeRouteStop.onModeUpdate(new AppState[] { new AppState(2, 2, 0) }, 1);
+        check(queued.size() == 1, "phone mode after NAVI-absent queues worker");
+        NativeRouteStop.onModeUpdate(new AppState[] { new AppState(2, 2, 0) }, 0);
+        runNext();
+        check(stops == modeBase && guiding, "invalid mode snapshot invalidates queued worker");
+
+        /* Worker startup failure must not escape updateMode and must allow a later retry. */
+        NativeRouteStop.setWorkerStarter(new NativeRouteStop.WorkerStarter() {
+            public void start(Runnable work) {
+                throw new IllegalStateException("simulated thread start failure");
+            }
+        });
+        NativeRouteStop.onNavigationOwner(2);
+        NativeRouteStop.setWorkerStarter(new NativeRouteStop.WorkerStarter() {
+            public void start(Runnable work) {
+                check(!Thread.holdsLock(NativeRouteStop.class), "worker startup runs outside owner monitor");
+                queued.add(work);
+            }
+        });
+        report(2);
+        check(stops == modeBase + 1 && !guiding, "owner rolled back after worker startup failure so retry succeeds");
 
         /* The production scheduler still runs heavy navigation off the reporting thread. */
         final Thread caller = Thread.currentThread();

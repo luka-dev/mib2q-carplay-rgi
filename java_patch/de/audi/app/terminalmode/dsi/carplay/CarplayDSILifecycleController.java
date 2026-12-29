@@ -247,6 +247,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 try {
                     CursorPad.stop(CarplayDSILifecycleController.this.dsiCarplaySafe);
                     CarplayDSILifecycleController.this.dsiCarPlayListener.resetScreenOwnership();
+                    com.luka.carplay.rgd.NativeRouteStop.onNavigationOwner(0);
                 } finally {
                     CarplayDSILifecycleController.this.dsiCarplayProxy.removeDSIService();
                 }
@@ -332,6 +333,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         public void deinit() {
             this.unregisterModeGateObservers();
             this.resetGate("controller-deinit");
+            com.luka.carplay.rgd.NativeRouteStop.onNavigationOwner(0);
             this.this$0.tmManager.getEventBus().unregisterListener(this);
         }
 
@@ -1432,7 +1434,6 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                  * Keep AppState itself stock so PHONE/SPEECH and outgoing DSI serialization retain
                  * their original semantics. TMState ignores appStateId 0. */
                 if (aappstate[i] != null && aappstate[i].getAppStateID() == 2) {
-                    com.luka.carplay.rgd.NativeRouteStop.onNavigationOwner(aappstate[i].getOwner());
                     aiappstate[i] = new CarPlayAppState(0, 0, 0);
                     continue;
                 }
@@ -1513,10 +1514,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             appStatePhoneOrSpeech = false;
             mainAudioPhoneOrSpeech = false;
             lastPhoneOrSpeechAudioMs = 0L;
+            com.luka.carplay.rgd.NativeRouteStop.onNavigationOwner(0);
         }
 
         public void updateMode(Resource[] aresource, AppState[] aappstate, int i) {
             com.luka.carplay.core.CarPlayFuelSearch.updateMode(aappstate, i);
+            com.luka.carplay.rgd.NativeRouteStop.onModeUpdate(aappstate, i);
             if (!this.isValid(i)) {
                 this.logger.log(10000000, "<- [%1.updateMode] Invalid.", LOGCLASS);
             } else {

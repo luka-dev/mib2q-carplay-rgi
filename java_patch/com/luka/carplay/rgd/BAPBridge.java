@@ -735,7 +735,6 @@ public class BAPBridge {
             nativeStopWasRouteAbsent = false;
             nativeAbortIssued = false;
             nativeStopLogState = -1;
-            NativeRouteStop.onNavigationOwner(0);
             com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(false);
             Log.i(TAG, "REPLACE: takeover disengaged (stock RG gate reopened)");
         } catch (Throwable t) { /* ignore */ }
