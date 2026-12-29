@@ -109,6 +109,8 @@ ssid=1234 chan=11
 serial number: F2LXK1ABCDEF udid 00008110-001A2B3C4D5E6F78
 eMMC: type=MICRON, fw=1.0, serial#=0123abcd99 serial: 115200
 MMX BENCH_Startup: ConMan WLAN with SSID 'Audi_MMI_9137' started
+MMX BENCH_Startup: ConMan WLAN with SSID 'Box d'Olivier' started
+SSID="L'Atelier Dupont" deviceName="Phone d'Isabelle" peer_name='Tel d'Arnaud', state=2
 session started: From=Alice's iPhone D=0x1234 A=10.1.1.2:5000 T=WiFi
 DHCPACK(uap0) 10.1.1.2 a4:c3:f0:11:22:33 Marie-Pixel
 nmea $GPGGA,120000,4851.50,N,00217.66,E,1
@@ -129,7 +131,7 @@ for a in $awks; do
     collect "$a" || fail "$a" "privacy run: $(cat "$T/awk.$a/out")"
     P=$T/card.$a/carplay_logs/001; W=$P/tmp/carplay_wireless.log; J=$P/tmp/carplay_java.log; A=$P/tmp/carplay_ap.log
     [ -d "$P" ] && [ ! -e "$P-pending" ] || fail "$a" "staging dir not atomically published"
-    if grep -rnE "[aA]4.?[cC]3.?[fF]0|aa:bb:cc|a6c3:f0ff|fe80::1:2:3|2a01:e0a|Jean's|jean\.d|Marie|Alice's|BobPhone|Alex \(Work\)|\(Sam\)|\"Sam\"|9137|MyHotspot|My Home Wifi|SavedCafe|Connor|\"ABC\"|JsonNet|DEVSER99|secret|Secret|The Boss|Joe's Home|48\.85|2\.294|3361234|JA012345|F2LXK|0123abcd99|CUSTOM-SER-99|001A2B|4851\.50|\\\\001\\\\244|\"3\";" "$P" > "$T/leak"; then
+    if grep -rnE "[aA]4.?[cC]3.?[fF]0|aa:bb:cc|a6c3:f0ff|fe80::1:2:3|2a01:e0a|Jean's|jean\.d|Marie|Alice's|BobPhone|Alex \(Work\)|\(Sam\)|\"Sam\"|9137|MyHotspot|My Home Wifi|SavedCafe|Connor|Olivier|Atelier|Isabelle|Arnaud|\"ABC\"|JsonNet|DEVSER99|secret|Secret|The Boss|Joe's Home|48\.85|2\.294|3361234|JA012345|F2LXK|0123abcd99|CUSTOM-SER-99|001A2B|4851\.50|\\\\001\\\\244|\"3\";" "$P" > "$T/leak"; then
         fail "$a" "personal data left: $(cat "$T/leak")"
     fi
     grep -q 'serial: 115200' "$A" && grep -q 'uid "<removed>";' "$A" && grep -q '"ssid":"<wifi-' "$A" || fail "$a" "baud rate, uid or json ssid format corrupted: $(cat "$A")"
