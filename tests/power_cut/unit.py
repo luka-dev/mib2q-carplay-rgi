@@ -120,9 +120,11 @@ class Unit:
         put(self.base / 'e2p', b'0x000003a0 ' + train.hex(' ').encode() + b'\n')
         for name in ('mount', 'slay'):
             put(self.bin / name, b'#!/bin/sh\nexit 0\n', 0o755)
-        # /tmp is /dev/shmem on the unit, where mkdir fails, and there is no rmdir (docs/LANDMINES.md)
+        # /tmp is /dev/shmem on the unit, where mkdir and rename fail, and rmdir is avoided (docs/LANDMINES.md)
         put(self.rules / 'mkdir', ('#!/bin/sh\nfor a; do case $a in "%s"/tmp/*) echo "mkdir: $a: Function not implemented" >&2; '
                                    'exit 1;; esac; done\nexec /bin/mkdir "$@"\n' % self.base).encode(), 0o755)
+        put(self.rules / 'mv', ('#!/bin/sh\nfor a; do case $a in "%s"/tmp/*) echo "mv: $a: Function not implemented" >&2; '
+                                'exit 1;; esac; done\nexec /bin/mv "$@"\n' % self.base).encode(), 0o755)
         put(self.rules / 'rmdir', b'#!/bin/sh\necho "rmdir: not found" >&2\nexit 127\n', 0o755)
         put(self.bin / 'no_mfi', b'#!/bin/sh\nexit 1\n', 0o755)
         mp = Path(__file__).with_name('mp.py')

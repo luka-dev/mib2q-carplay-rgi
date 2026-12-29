@@ -65,7 +65,7 @@ Open **CarPlay settings → Connection** to enable wireless and USB independentl
   <img src="assets/gallery/hud_lane_guidance.jpeg" alt="Head-up display showing a turn with lane guidance" width="31%" />
 </p>
 
-**Which apps show arrows?** Apple Maps, Google Maps and AMap (Gaode, with guidance enabled) send turn data to Audi. The Waze versions tested show directions inside the map only. The car returns to factory navigation data when CarPlay guidance ends. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md)
+**Which apps show arrows?** Apple Maps, Google Maps and AMap (Gaode, with guidance enabled) send turn data to Audi. The Waze versions tested show directions inside the map only. The cluster status bar returns to factory data when CarPlay guidance ends; turn off **Route Guidance** or disconnect CarPlay to give the turn arrows back to Audi navigation. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md)
 
 #### Day and night map views
 
@@ -519,10 +519,10 @@ Phone and Wi-Fi names, addresses, serial numbers, coordinates and destinations a
 
 **The screen is frozen.** If only CarPlay is stuck and the MMI menus still work, run the script right away. If nothing responds, wait a few minutes before restarting. After a restart, run it anyway: the session logs are gone, but crash dumps stay on the MMI and are collected.
 
-**The MMI crashed or restarted.** Attach the last two numbered folders. A crash dump that an earlier run already saved is not copied again.
+**The MMI crashed or restarted.** Attach the last two completed numbered folders created by the current logging script (older pre-redaction folders on a reused SD card are not cleaned). Crash dumps are saved in the matching `-private` folders (compared against the immediately previous save) — keep them on the SD card and share them privately only if asked.
 
 > [!WARNING]
-> **Logs contain personal data.** They can hold the name and Bluetooth address of your phones, the name of your Wi-Fi network, and the roads and destinations of your last routes. The script hides the Wi-Fi password in the settings it saves, but system logs and crash dumps are copied as they are. Anything attached to an issue is public, so look through the folder first and leave out what you do not want to share.
+> **Check before posting.** Only upload numbered folders created by the current logging script (`003`), never an older uncleaned folder or `-private` (`003-private`). The numbered folder replaces common phone and Wi-Fi names, MAC/IPv6 addresses, serial numbers, coordinates and destinations with placeholders, but road and maneuver names stay so guidance issues can be read, and unfamiliar third-party log formats may still contain personal text. Never attach `-private` to a public issue — it holds raw crash dumps, diagnostic archives, opaque captures and the placeholder map.
 
 For SSH commands and detailed diagnostics, see [log collection](docs/build-and-deploy/DEPLOY_AND_RELEASE.md#collecting-logs) and [logging options](docs/build-and-deploy/BUILD_SYSTEM.md#logging-options).
 

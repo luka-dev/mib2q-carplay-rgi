@@ -12,8 +12,19 @@ find_mp() {
 # Use atomic mkdir so two concurrent runs cannot both pass a stale-PID check. RUN_DIR is
 # /ramdisk: RAM, so a power cut never leaves this lock behind. It cannot be /tmp, which is
 # /dev/shmem on the unit and has no mkdir. The unit has no rmdir binary either: use rm -rf.
-RUN_LOCK=${RUN_DIR%/}/carplay_installer.lock
+_run_dir=${RUN_DIR:-/ramdisk}
+RUN_LOCK=${_run_dir%/}/carplay_installer.lock
+_LOCK_OWNED=0
+_RECLAIM_OWNED=0
+_cleanup_run_lock() {
+    [ "$_RECLAIM_OWNED" = 1 ] && { rm -rf "${RUN_LOCK}.reclaim"; _RECLAIM_OWNED=0; }
+    [ "$_LOCK_OWNED" = 1 ] && { rm -rf "$RUN_LOCK"; _LOCK_OWNED=0; }
+}
 single_run() {
+    trap '_cleanup_run_lock' 0
+    trap '_cleanup_run_lock; exit 130' 2
+    trap '_cleanup_run_lock; exit 143' 15
+    trap '_cleanup_run_lock; exit 129' 1
     _try=0
     while ! mkdir "$RUN_LOCK" 2>/dev/null; do
         if [ ! -d "$RUN_LOCK" ]; then
@@ -28,11 +39,13 @@ single_run() {
                     return 1
                 fi
                 if mkdir "${RUN_LOCK}.reclaim" 2>/dev/null; then
+                    _RECLAIM_OWNED=1
                     _pid2=$(cat "$RUN_LOCK/pid" 2>/dev/null)
                     if [ -n "$_pid2" ] && { [ "$_pid2" = $$ ] || ! kill -0 "$_pid2" 2>/dev/null; }; then
                         rm -rf "$RUN_LOCK"
                     fi
                     rm -rf "${RUN_LOCK}.reclaim"
+                    _RECLAIM_OWNED=0
                 fi
             fi
         fi
@@ -43,12 +56,12 @@ single_run() {
         fi
         sleep 1
     done
+    _LOCK_OWNED=1
     if ! (echo $$ > "$RUN_LOCK/pid.$$" && mv -f "$RUN_LOCK/pid.$$" "$RUN_LOCK/pid"); then
-        rm -rf "$RUN_LOCK"
+        _cleanup_run_lock
         echo "FAILED: cannot write installer lock $RUN_LOCK/pid - nothing was changed"
         return 1
     fi
-    trap 'rm -rf "$RUN_LOCK"' 0
 }
 
 # Remove the temporary files of a run that lost power. They carry our own suffixes, and
