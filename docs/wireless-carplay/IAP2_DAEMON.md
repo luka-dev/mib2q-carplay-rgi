@@ -393,6 +393,16 @@ current stock210 owner build requires bridge QUIESCE before termination;
 [ownership and drain](STOCK210_RECEIVER_LIFECYCLE.md#queue-and-owner-lifecycle)
 cover the later implementation and combined test.
 
+The phone can also report wireless CarPlay as unavailable and then available
+again (`WirelessCarPlayUpdate`, 0x4E0D) while RFCOMM stays connected, for
+example when its Wi-Fi is switched off and on. It cannot join the access point
+without a new `CarPlayStartSession`, so the daemon offers one session on that
+change through the same START gate. If the old session still counts as running,
+the offer waits for its end. The first `available` status on a link starts
+nothing: the phone's `CarPlayAvailability` does. Host tests drive the daemon
+loop with a synthetic phone; the messages a real iPhone sends when its Wi-Fi is
+toggled have not been captured.
+
 <a id="combined-receiver-test-record"></a>
 
 ## 🧪 Combined receiver test record

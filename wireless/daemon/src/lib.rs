@@ -1124,6 +1124,7 @@ fn step_control<
         || receiver.is_media_active()
         || waiting_for_bss
         || waiting_for_hmi;
+    let restored = machine.as_mut().is_some_and(|m| m.take_wireless_restored());
     let mut accepted_replies = Vec::new();
     for reply in replies {
         if let Some(g) = link.generation() {
@@ -1131,6 +1132,9 @@ fn step_control<
                 recovery.defer_offer(g, reply);
             } else if recovery.offer(g, reply.clone()) {
                 accepted_replies.push(reply);
+            }
+            if restored {
+                recovery.resume_after_end(g);
             }
         }
     }
@@ -5684,5 +5688,313 @@ mod tests {
         }
         assert!(!is_tunnel_only_control_msg(&[0x40, 0x40, 0x00, 0x05, 0xad]));
         assert!(!is_tunnel_only_control_msg(&[0x00, 0x00, 0x00, 0x06, 0xad, 0x00]));
+    }
+
+    /// Drive the real daemon loop with a phone that keeps Bluetooth up while its Wi-Fi
+    /// goes off and on. The phone never joins the AP by itself (every DNS-SD probe times
+    /// out), so only a new 0x4301 can bring CarPlay back. `script` receives the phone and
+    /// returns the number of 0x4301 the car sent.
+    fn run_wifi_toggle_phone(
+        tag: &str,
+        script: impl FnOnce(&mut WifiTogglePhone) -> usize + Send + 'static,
+    ) -> usize {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct TestAuth;
+        impl control::AuthProvider for TestAuth {
+            fn certificate(&mut self) -> Result<Vec<u8>, String> {
+                Ok(vec![0x30, 0x82, 0x01, 0x00])
+            }
+            fn sign(&mut self, challenge: &[u8]) -> Result<Vec<u8>, String> {
+                Ok(challenge.to_vec())
+            }
+        }
+        struct PhaseControl(Arc<Mutex<receiver_control::ReceiverPhase>>);
+        impl receiver_control::ReceiverControl for PhaseControl {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                *self.0.lock().unwrap() = receiver_control::ReceiverPhase::Waiting;
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("id-123".into())
+            }
+            fn poll(&mut self) -> io::Result<receiver_control::ReceiverPhase> {
+                Ok(*self.0.lock().unwrap())
+            }
+        }
+        struct PhoneBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            outbound: Arc<Mutex<VecDeque<BridgeFrame>>>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for PhoneBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if !q.is_empty() {
+                    let n = buf.len().min(q.len());
+                    for slot in &mut buf[..n] {
+                        *slot = q.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                drop(q);
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                Err(io::Error::from(io::ErrorKind::WouldBlock))
+            }
+        }
+        impl Write for PhoneBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.outbound
+                    .lock()
+                    .unwrap()
+                    .extend(FrameDecoder::default().feed(buf).unwrap());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let policy_path =
+            std::env::temp_dir().join(format!("cp_wifi_toggle_{tag}_{}.conf", std::process::id()));
+        std::fs::write(&policy_path, "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\n").unwrap();
+
+        let phase = Arc::new(Mutex::new(receiver_control::ReceiverPhase::Unknown));
+        let receiver = receiver_control::ReceiverWorker::new(PhaseControl(Arc::clone(&phase)));
+        let inbound = Arc::new(Mutex::new(VecDeque::new()));
+        let outbound = Arc::new(Mutex::new(VecDeque::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let mut phone = WifiTogglePhone::new(Arc::clone(&inbound), Arc::clone(&outbound), phase);
+        let stop_bg = Arc::clone(&stop);
+        let driver = std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| script(&mut phone)));
+            stop_bg.store(true, Ordering::Release);
+            result
+        });
+
+        let mut bridge = PhoneBridge { inbound, outbound, stop };
+        let mut tunnel = iap_tunnel::TunnelServer::<TestAuth>::default();
+        let t0 = Instant::now();
+        let served = serve_stream_inner(
+            &mut bridge,
+            || t0.elapsed().as_millis() as u64,
+            &carplay_control::testing::config(),
+            || TestAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        );
+        let starts = driver.join().unwrap();
+        let _ = std::fs::remove_file(&policy_path);
+        served.unwrap();
+        starts.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+
+    struct WifiTogglePhone {
+        inbound: std::sync::Arc<std::sync::Mutex<VecDeque<u8>>>,
+        outbound: std::sync::Arc<std::sync::Mutex<VecDeque<BridgeFrame>>>,
+        phase: std::sync::Arc<std::sync::Mutex<receiver_control::ReceiverPhase>>,
+        link: LinkEngine,
+        reader: control::CsmReader,
+        epoch: Instant,
+        authenticated: bool,
+        starts: usize,
+    }
+
+    impl WifiTogglePhone {
+        const GENERATION: u32 = 3;
+
+        fn new(
+            inbound: std::sync::Arc<std::sync::Mutex<VecDeque<u8>>>,
+            outbound: std::sync::Arc<std::sync::Mutex<VecDeque<BridgeFrame>>>,
+            phase: std::sync::Arc<std::sync::Mutex<receiver_control::ReceiverPhase>>,
+        ) -> Self {
+            Self {
+                inbound,
+                outbound,
+                phase,
+                link: LinkEngine::new(LinkConfig::default()),
+                reader: control::CsmReader::default(),
+                epoch: Instant::now(),
+                authenticated: false,
+                starts: 0,
+            }
+        }
+
+        fn bridge(&self, kind: u8, data: Vec<u8>) {
+            let frame = BridgeFrame { kind, generation: Self::GENERATION, data };
+            self.inbound.lock().unwrap().extend(frame.encode().unwrap());
+        }
+
+        fn send(&mut self, frame: Vec<u8>) {
+            let now = self.epoch.elapsed().as_millis() as u64;
+            self.link.send(CONTROL_SESSION_ID, frame, now);
+        }
+
+        /// Exchange iAP2 traffic until `done` or the time limit; returns whether `done` held.
+        fn run_until(&mut self, limit: Duration, done: impl Fn(&Self) -> bool) -> bool {
+            let deadline = Instant::now() + limit;
+            loop {
+                let now = self.epoch.elapsed().as_millis() as u64;
+                let frames: Vec<BridgeFrame> = self.outbound.lock().unwrap().drain(..).collect();
+                for frame in frames {
+                    if frame.kind == TYPE_DATA && frame.generation == Self::GENERATION {
+                        self.link.feed(&frame.data, now);
+                    }
+                }
+                self.link.advance_time(now);
+                while let Some(event) = self.link.poll_event() {
+                    let Event::Control(bytes) = event else { continue };
+                    for frame in self.reader.push(&bytes).unwrap() {
+                        let reply: &[u16] = match control::message_id(&frame).unwrap() {
+                            0x1D01 => &[0x1D02, 0xAA00],
+                            0xAA01 => {
+                                self.authenticated = true;
+                                &[0xAA05]
+                            }
+                            0x4301 => {
+                                self.starts += 1;
+                                &[]
+                            }
+                            _ => &[],
+                        };
+                        for id in reply {
+                            let [hi, lo] = id.to_be_bytes();
+                            self.link.send(CONTROL_SESSION_ID, vec![0x40, 0x40, 0, 6, hi, lo], now);
+                        }
+                    }
+                }
+                let out = self.link.take_output();
+                if !out.is_empty() {
+                    self.bridge(TYPE_DATA, out);
+                }
+                if done(self) {
+                    return true;
+                }
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// Open RFCOMM and complete Identification and MFi authentication.
+        fn connect_bluetooth(&mut self) {
+            self.bridge(TYPE_CONNECTED, vec![0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8]);
+            self.link.start(false, 0);
+            assert!(self.run_until(Duration::from_secs(5), |p| p.link.state() == LinkState::Normal));
+            self.send(vec![0x40, 0x40, 0, 6, 0x1D, 0x00]);
+            assert!(self.run_until(Duration::from_secs(5), |p| p.authenticated));
+        }
+
+        /// 0x4E0D: the phone reports whether wireless CarPlay can be used right now.
+        fn report_status(&mut self, available: bool) {
+            use iap2_csm::CsmMessage;
+            use iap2_csm::messages::car_play::{WirelessCarPlayStatus, WirelessCarPlayUpdate};
+            let status = if available {
+                WirelessCarPlayStatus::Available
+            } else {
+                WirelessCarPlayStatus::Unavailable
+            };
+            self.send(WirelessCarPlayUpdate { status }.encode());
+        }
+
+        /// 0x4300: the phone offers (or declines) CarPlay to this car.
+        fn offer(&mut self, available: bool) {
+            use iap2_csm::CsmMessage;
+            use iap2_csm::messages::car_play::{
+                CarPlayAvailability, CarPlayAvailabilityWirelessAttributes,
+            };
+            self.send(
+                CarPlayAvailability {
+                    wired_attributes: None,
+                    wireless_attributes: Some(CarPlayAvailabilityWirelessAttributes {
+                        available: Some(available),
+                        bluetooth_transport_identifier: None,
+                    }),
+                }
+                .encode(),
+            );
+        }
+
+        fn set_phase(&self, phase: receiver_control::ReceiverPhase) {
+            *self.phase.lock().unwrap() = phase;
+        }
+    }
+
+    #[test]
+    fn wifi_back_on_after_bluetooth_reconnected_without_wifi_starts_carplay() {
+        let starts = run_wifi_toggle_phone("redial", |phone| {
+            // The car redialed over Bluetooth while the phone's Wi-Fi was still off.
+            phone.connect_bluetooth();
+            phone.report_status(false);
+            phone.offer(false);
+            phone.run_until(Duration::from_millis(400), |_| false);
+            assert_eq!(phone.starts, 0, "no CarPlay start while the phone reports it unavailable");
+            // Wi-Fi is switched on again; Bluetooth never dropped.
+            phone.report_status(true);
+            phone.run_until(Duration::from_secs(6), |p| p.starts > 0);
+            phone.starts
+        });
+        assert_eq!(starts, 1, "the car must start CarPlay once Wi-Fi is back");
+    }
+
+    #[test]
+    fn wifi_toggled_before_the_car_notices_restarts_carplay_when_the_session_ends() {
+        use receiver_control::ReceiverPhase;
+        let starts = run_wifi_toggle_phone("quick", |phone| {
+            phone.connect_bluetooth();
+            phone.report_status(true);
+            phone.offer(true);
+            assert!(phone.run_until(Duration::from_secs(5), |p| p.starts == 1));
+            phone.set_phase(ReceiverPhase::Streaming);
+            phone.run_until(Duration::from_millis(2_300), |_| false);
+            // Off and on again while the receiver still counts the old session as running.
+            phone.report_status(false);
+            phone.report_status(true);
+            phone.run_until(Duration::from_millis(300), |_| false);
+            assert_eq!(phone.starts, 1, "the running session is left alone");
+            phone.set_phase(ReceiverPhase::Ended);
+            phone.run_until(Duration::from_secs(6), |p| p.starts > 1);
+            phone.starts
+        });
+        assert_eq!(starts, 2, "the car must start CarPlay again once the old session ends");
+    }
+
+    #[test]
+    fn wifi_off_and_on_during_session_restarts_carplay_over_live_bluetooth() {
+        use receiver_control::ReceiverPhase;
+        let starts = run_wifi_toggle_phone("session", |phone| {
+            phone.connect_bluetooth();
+            phone.report_status(true);
+            phone.offer(true);
+            assert!(phone.run_until(Duration::from_secs(5), |p| p.starts == 1));
+            phone.set_phase(ReceiverPhase::Streaming);
+            phone.run_until(Duration::from_millis(2_300), |_| false);
+            // A repeated status while CarPlay is running changes nothing.
+            phone.report_status(true);
+            phone.run_until(Duration::from_millis(300), |_| false);
+            assert_eq!(phone.starts, 1);
+            phone.report_status(false);
+            phone.set_phase(ReceiverPhase::Ended);
+            phone.run_until(Duration::from_millis(2_500), |_| false);
+            assert_eq!(phone.starts, 1, "no CarPlay start while the phone reports it unavailable");
+            phone.report_status(true);
+            phone.run_until(Duration::from_secs(6), |p| p.starts > 1);
+            phone.starts
+        });
+        assert_eq!(starts, 2, "the car must start CarPlay again once Wi-Fi is back");
     }
 }
