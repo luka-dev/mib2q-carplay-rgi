@@ -1074,4 +1074,180 @@ mod tests {
         assert_eq!(slot.tick(90_000), None);
         ops.0.release.store(true, std::sync::atomic::Ordering::Release);
     }
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct LoopbackProbeOps {
+        addr: SocketAddr,
+        browses: AtomicUsize,
+        connects: AtomicUsize,
+        retries: AtomicUsize,
+    }
+
+    impl ConnectorOps for LoopbackProbeOps {
+        fn discover(
+            &self,
+            _peer: &str,
+            _timeout: Duration,
+            _stop: &AtomicBool,
+        ) -> Result<Controller, String> {
+            self.browses.fetch_add(1, Ordering::SeqCst);
+            Ok(Controller {
+                address: self.addr,
+                host_name: "iphone.local.".to_string(),
+            })
+        }
+
+        fn reach(&self, controller: &Controller) -> io::Result<()> {
+            self.open_probe(controller).map(drop)
+        }
+
+        fn open_probe(&self, controller: &Controller) -> io::Result<Option<TcpStream>> {
+            TcpStream::connect_timeout(&controller.address, Duration::from_secs(2)).map(Some)
+        }
+
+        fn connect(
+            &self,
+            _controller: &Controller,
+            _session: u64,
+            _host: &str,
+            _stop: &AtomicBool,
+        ) -> io::Result<u16> {
+            self.connects.fetch_add(1, Ordering::SeqCst);
+            Ok(200)
+        }
+
+        fn pause(&self, _stop: &AtomicBool) -> bool {
+            self.retries.fetch_add(1, Ordering::SeqCst) == 0
+        }
+    }
+
+    fn loopback_probe(rfcomm: bool) -> (ConnectorSlot<LoopbackProbeOps>, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut slot = ConnectorSlot::new(LoopbackProbeOps {
+            addr: listener.local_addr().unwrap(),
+            browses: std::sync::atomic::AtomicUsize::new(0),
+            connects: std::sync::atomic::AtomicUsize::new(0),
+            retries: std::sync::atomic::AtomicUsize::new(0),
+        });
+        if rfcomm {
+            slot.probe(testing::config(), PHONE_B.into(), SYNTHETIC);
+        } else {
+            slot.probe_any(testing::config(), vec![PHONE_B.into()], SYNTHETIC);
+        }
+        assert_eq!(slot.tick(0), None);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !slot.task.as_ref().unwrap().handle.is_finished() {
+            assert!(std::time::Instant::now() < deadline, "probe worker timed out");
+            std::thread::yield_now();
+        }
+        listener.set_nonblocking(true).unwrap();
+        let (peer_socket, _) = listener.accept().unwrap();
+        peer_socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        (slot, peer_socket)
+    }
+
+    fn loopback_handoff() -> (ConnectorSlot<LoopbackProbeOps>, TcpStream) {
+        let (mut slot, peer_socket) = loopback_probe(false);
+        assert_eq!(slot.tick(0), Some(ProbeOutcome::Reachable(SYNTHETIC)));
+        assert_eq!(slot.take_matched_peer().as_deref(), Some(PHONE_B));
+        (slot, peer_socket)
+    }
+
+    fn finish_loopback(
+        slot: &mut ConnectorSlot<LoopbackProbeOps>,
+        now_ms: u64,
+        expected: (usize, usize, usize),
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while slot.is_active() {
+            assert!(std::time::Instant::now() < deadline, "connect worker timed out");
+            assert_eq!(slot.tick(now_ms), None);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            (
+                slot.ops.browses.load(Ordering::SeqCst),
+                slot.ops.connects.load(Ordering::SeqCst),
+                slot.ops.retries.load(Ordering::SeqCst),
+            ),
+            expected
+        );
+    }
+
+    #[test]
+    fn probe_socket_reused_for_live_http_get_and_http_error_falls_back_after_pause() {
+        for ok in [true, false] {
+            let (mut slot, mut peer_socket) = loopback_handoff();
+            slot.start(testing::config(), PHONE_B.into(), SYNTHETIC);
+            assert_eq!(slot.tick(0), None);
+
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                let mut buf = [0u8; 256];
+                let n = peer_socket.read(&mut buf).unwrap();
+                assert_ne!(n, 0, "probe socket closed before HTTP GET");
+                req.extend_from_slice(&buf[..n]);
+            }
+            assert!(
+                req.starts_with(b"GET /ctrl-int/1/connect HTTP/1.1\r\nHost: iphone.local.\r\n")
+            );
+            peer_socket
+                .write_all(if ok {
+                    b"HTTP/1.1 200 OK\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 403 Forbidden\r\n\r\n"
+                })
+                .unwrap();
+
+            finish_loopback(&mut slot, 0, if ok { (1, 0, 0) } else { (2, 1, 1) });
+            assert_eq!(peer_socket.read(&mut [0u8; 1]).unwrap(), 0);
+
+            // Handoff is single-use: a second start must perform fresh discovery.
+            slot.start(testing::config(), PHONE_B.into(), SYNTHETIC);
+            finish_loopback(&mut slot, 0, if ok { (2, 1, 0) } else { (3, 2, 1) });
+        }
+    }
+
+    #[test]
+    fn dirty_or_closed_probe_socket_falls_back_immediately_without_pause() {
+        for send_fin in [true, false] {
+            let (mut slot, mut peer_socket) = loopback_handoff();
+            if send_fin {
+                peer_socket.shutdown(std::net::Shutdown::Write).unwrap();
+            } else {
+                peer_socket.write_all(b"?").unwrap();
+            }
+            let client = slot.handoff.as_ref().unwrap().found.stream.as_ref().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            assert_eq!(client.peek(&mut [0u8; 1]).unwrap(), usize::from(!send_fin));
+
+            slot.start(testing::config(), PHONE_B.into(), SYNTHETIC);
+            finish_loopback(&mut slot, 0, (2, 1, 0));
+            match peer_socket.read(&mut [0u8; 1]) {
+                Ok(n) => assert_eq!(n, 0),
+                Err(e) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
+            }
+        }
+    }
+
+    #[test]
+    fn reset_closes_queued_probe_socket_without_another_tick_and_rfcomm_never_retains_it() {
+        let (mut slot, mut peer_socket) = loopback_probe(false);
+        slot.reset();
+        assert_eq!(peer_socket.read(&mut [0u8; 1]).unwrap(), 0);
+        assert_eq!(slot.tick(0), None);
+
+        let (mut rfcomm_slot, mut rfcomm_peer) = loopback_probe(true);
+        assert_eq!(rfcomm_peer.read(&mut [0u8; 1]).unwrap(), 0);
+        assert_eq!(
+            rfcomm_slot.tick(0),
+            Some(ProbeOutcome::Reachable(SYNTHETIC))
+        );
+        assert!(rfcomm_slot.handoff.is_none());
+    }
 }
