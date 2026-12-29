@@ -750,14 +750,14 @@ int main(int argc, char **argv) {
             dirty = 1;
         }
 
-        /* Fade-in animation */
-        if (g_fade_active) {
+        /* Fade-in animation (hold alpha progress while surface is unavailable) */
+        if (g_fade_active && platform_surface_ready()) {
             g_fade_alpha += FADE_SPEED * render_frame_step();
             if (g_fade_alpha >= 1.0f) {
                 g_fade_alpha = 1.0f;
                 g_fade_active = 0;
             }
-            if (platform_surface_ready()) render_set_global_alpha(g_fade_alpha);
+            render_set_global_alpha(g_fade_alpha);
             g_engine.dirty = 1;
         }
 
@@ -845,12 +845,12 @@ int main(int argc, char **argv) {
             watch_stage(WATCH_SCREENSHOT);
             if (pending_screenshot) {
                 save_screenshot(fb_w, fb_h, pending_screenshot_label);
-                pending_screenshot = 0;
             }
 
             watch_stage(WATCH_SWAP);
             int swap_ok = platform_swap();
             watch_stage(WATCH_IDLE);
+            if (swap_ok && pending_screenshot) pending_screenshot = 0;
             if (platform_should_close()) break;
             if (!swap_ok) {
                 /* platform_swap recreated the QNX surface.  Repaint it on the

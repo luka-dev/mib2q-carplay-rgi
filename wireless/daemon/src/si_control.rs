@@ -759,6 +759,7 @@ impl ReceiverControl for SiReceiverControl {
         self.peer = peer.clone();
         if let (Some(identity), Some(binding)) = (&peer, &self.binding) {
             if !binding.draining
+                && self.forgotten_binding.is_none()
                 && identity.key == binding.peer.key
                 && identity.name != binding.peer.name
             {
@@ -779,7 +780,7 @@ impl ReceiverControl for SiReceiverControl {
     }
     fn update_peer_name(&mut self, name: &str) -> io::Result<Option<String>> {
         if let Some(binding) = &self.binding {
-            if !binding.draining {
+            if !binding.draining && self.forgotten_binding.is_none() {
                 let mut updated = binding.peer.clone();
                 if updated.name != name {
                     updated.name = name.to_string();
@@ -2363,6 +2364,8 @@ mod tests {
             });
             c.forget_peer("bt:06:05:04:03:02:01").unwrap();
             assert!(c.binding.is_some());
+            /* Rename during deferred forget must NOT send UPSERT and re-add the phone. */
+            assert_eq!(c.update_peer_name("RenamedPhone").unwrap(), None);
             if via_stop {
                 c.stop(1).unwrap();
             } else {

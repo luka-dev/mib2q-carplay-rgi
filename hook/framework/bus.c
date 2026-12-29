@@ -75,6 +75,7 @@ typedef struct {
     bus_policy_t  policy;
     frame_t       last;          /* cached sticky frame (payload heap) */
     bool          has_last;
+    bool          overflow_dropped; /* newest sticky value missed a full ring; flush when drained */
     bool          replayed;      /* a snapshot put this type on the current link */
     uint64_t      replayed_pub;  /* source pub_seq of that snapshot frame */
     bus_handler_t handler;
@@ -428,8 +429,10 @@ hook_result_t bus_send(uint16_t type, uint8_t flags,
 
     hook_result_t enq = q_enqueue_nolock(&f);
     if (enq == HOOK_OK) {
+        s->overflow_dropped = false;
         pthread_cond_signal(&g_cond);
     } else {
+        if ((flags & BUS_FLAG_STICKY) || s->sticky) s->overflow_dropped = true;
         if (g_tx_seq == my_seq + 1) g_tx_seq--;
     }
     pthread_mutex_unlock(&g_lock);
@@ -502,6 +505,26 @@ static int send_sync_snapshot(int fd, uint32_t gen, bool published) {
     return rc;
 }
 
+static bool has_overflow_pending_nolock(void) {
+    for (int i = 0; i < MAX_TYPES; i++) {
+        if (g_types[i].overflow_dropped && g_types[i].has_last) return true;
+    }
+    return false;
+}
+
+static bool dequeue_overflow_nolock(frame_t* out) {
+    for (int i = 0; i < MAX_TYPES; i++) {
+        if (g_types[i].overflow_dropped && g_types[i].has_last) {
+            g_types[i].overflow_dropped = false;
+            if (frame_dup(out, &g_types[i].last) == HOOK_OK) {
+                out->seq = g_tx_seq++;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /* ============================================================
  * Writer thread - drains send queue to g_client_fd.
  * ============================================================ */
@@ -515,11 +538,14 @@ static void* writer_main(void* arg) {
         uint32_t gen;
 
         pthread_mutex_lock(&g_lock);
-        while (!g_shutdown && (q_is_empty() || g_client_fd < 0)) {
+        while (!g_shutdown && ((q_is_empty() && !has_overflow_pending_nolock()) || g_client_fd < 0)) {
             pthread_cond_wait(&g_cond, &g_lock);
         }
         if (g_shutdown) { pthread_mutex_unlock(&g_lock); break; }
-        if (!q_dequeue_nolock(&f)) { pthread_mutex_unlock(&g_lock); continue; }
+        if (!q_dequeue_nolock(&f) && !dequeue_overflow_nolock(&f)) {
+            pthread_mutex_unlock(&g_lock);
+            continue;
+        }
         /* Send on the ORIGINAL socket fd — do NOT dup() it.  On QNX 6.5 io-pkt, send() on a
          * dup'd socket fd returns ENOSYS ("Function not implemented"), which silently kills the
          * whole bus (RGD + coverart never reach Java).  The reference impl sends on g_client_fd
@@ -674,20 +700,32 @@ static void release_connection(int fd, uint32_t gen) {
 /* Sleep that bus_shutdown() can end early: its budget is shorter than the
  * longest reconnect backoff. */
 static void wait_or_stop(int ms) {
-    uint64_t deadline_us = alt_timing_now_us() + (uint64_t)ms * 1000u;
+    uint64_t start_us = alt_timing_now_us();
+    uint64_t deadline_us = start_us ? start_us + (uint64_t)ms * 1000u : 0;
     pthread_mutex_lock(&g_lock);
-    while (!g_shutdown) {
-        int rc = alt_condition_wait_until(&g_stop_cond, &g_lock, deadline_us);
-        if (rc != 0 && rc != EINTR) break;
+    if (deadline_us) {
+        while (!g_shutdown) {
+            int rc = alt_condition_wait_until(&g_stop_cond, &g_lock, deadline_us);
+            if (rc != 0 && rc != EINTR) break;
+        }
     }
-    /* Without a usable monotonic condition, timedwait on the realtime fallback
-     * returns ETIMEDOUT at once: sleep in short slices while checking g_shutdown
-     * under g_lock so shutdown remains prompt and TSan-clean. */
+    /* Without a usable monotonic condition or clock, sleep in short slices
+     * while checking g_shutdown under g_lock so shutdown remains prompt and
+     * a clock_gettime failure can never loop forever. */
+    int rem_ms = ms;
     while (!g_shutdown) {
         uint64_t now_us = alt_timing_now_us();
-        if (now_us >= deadline_us) break;
-        uint64_t rem_us = deadline_us - now_us;
-        uint64_t slice_us = rem_us < 20000u ? rem_us : 20000u;
+        uint64_t slice_us;
+        if (deadline_us && now_us) {
+            if (now_us >= deadline_us) break;
+            uint64_t rem_us = deadline_us - now_us;
+            slice_us = rem_us < 20000u ? rem_us : 20000u;
+        } else {
+            if (rem_ms <= 0) break;
+            int step = rem_ms < 20 ? rem_ms : 20;
+            rem_ms -= step;
+            slice_us = (uint64_t)step * 1000u;
+        }
         pthread_mutex_unlock(&g_lock);
         usleep((useconds_t)slice_us);
         pthread_mutex_lock(&g_lock);
@@ -1009,6 +1047,9 @@ hook_result_t bus_init(void) {
         disconnect_for_shutdown();
         pthread_join(g_connector_tid, NULL);
         g_connector_created = false;
+        pthread_mutex_lock(&g_lock);
+        g_shutdown = false; /* allow producers to keep caching sticky state before init retry */
+        pthread_mutex_unlock(&g_lock);
         spa_signal_guard_restore(&g_signal_guard);
         return HOOK_ERR_INIT;
     }
@@ -1112,6 +1153,7 @@ void bus_shutdown(void) {
     for (i = 0; i < MAX_TYPES; i++) {
         if (g_types[i].has_last) frame_dispose(&g_types[i].last);
         g_types[i].has_last = false;
+        g_types[i].overflow_dropped = false;
         g_types[i].replayed = false;
     }
     pthread_mutex_unlock(&g_lock);

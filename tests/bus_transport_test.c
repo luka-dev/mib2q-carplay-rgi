@@ -286,6 +286,31 @@ static void rgd_lane_clear_preserved(void) {
     release_connection(pair[0], g_client_gen);
     close(pair[1]);
     clear_cache(EVT_RGD_UPDATE);
+
+    /* Overflow case: if a full ring dropped the newest RGD update, draining the
+     * ring must flush the cached newest value last so stale queued RGD cannot win. */
+    for (int i = 0; i < SEND_QUEUE_CAPACITY; i++) {
+        assert(bus_send(EVT_RGD_UPDATE, BUS_FLAG_STICKY, (const uint8_t *)"dist:n:900\n", 11) == HOOK_OK);
+    }
+    assert(bus_send(EVT_RGD_UPDATE, BUS_FLAG_STICKY, (const uint8_t *)"dist:n:100\n", 11) == HOOK_ERR_BUSY);
+    assert(g_types[EVT_RGD_UPDATE].overflow_dropped);
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    reset_send_fault();
+    assert(send_sync_snapshot(pair[0], 0, false) == 0);
+    g_client_fd = pair[0];
+    ++g_client_gen;
+    drain_queue();
+    assert(dequeue_overflow_nolock(&f));
+    assert(!g_types[EVT_RGD_UPDATE].overflow_dropped);
+    assert(send_frame(pair[0], g_client_gen, true, &f) == 0);
+    frame_dispose(&f);
+    assert_wire_frame(pair[1], EVT_SYNC_BEGIN, NULL, 0);
+    assert_wire_frame(pair[1], EVT_RGD_UPDATE, "dist:n:100\n", 11);
+    assert_wire_frame(pair[1], EVT_SYNC_END, NULL, 0);
+    assert_wire_frame(pair[1], EVT_RGD_UPDATE, "dist:n:100\n", 11);
+    release_connection(pair[0], g_client_gen);
+    close(pair[1]);
+    clear_cache(EVT_RGD_UPDATE);
 }
 
 /* Even if g_tx_seq wraps or resets across an init retry, the 64-bit monotonic

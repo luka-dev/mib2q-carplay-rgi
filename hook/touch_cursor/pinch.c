@@ -184,6 +184,9 @@ void cursor_pinch_prepare(void *session) {
     }
     ref eso = find_touchscreen();
     if (!eso) {
+        if (session) {
+            LOG_WARN(LOG_MODULE, "Eso_TouchScreen not found during pinch prepare (session=%p)", session);
+        }
         pthread_mutex_unlock(&mutex);
         return;
     }
@@ -203,6 +206,13 @@ void cursor_pinch_prepare(void *session) {
             publish_locked(owner ? token : 0);
         } else {
             LOG_WARN(LOG_MODULE, "failed to upgrade Eso_TouchScreen (%p) descriptor", eso);
+            if (session && owner && owner != session) {
+                /* Do not leave a previous phone's owner/token live across a takeover. */
+                lift();
+                owner = NULL;
+                if (!++token) ++token;
+                publish_locked(0);
+            }
         }
     } else if (session && owner != session) {
         /* A new phone may take over before the previous owner's teardown. */
