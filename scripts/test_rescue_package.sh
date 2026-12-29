@@ -25,7 +25,7 @@ JARS=mnt/app/eso/hmi/lsd/jars; LUA=mnt/system/etc/usblauncher_otg.lua
 mkdir -p "$T/bin" "$T/card/config" "$T/card/apps"
 # M.I.B.'s own tools and the QNX commands the script calls
 echo 'LOG=/dev/null; TEE=tee' > "$T/card/config/BASICS"
-for tool in card/apps/showimage card/apps/backup card/apps/launcher bin/mount bin/on; do
+for tool in card/apps/showimage card/apps/backup card/apps/launcher bin/mount bin/on bin/sync; do
     printf '#!/bin/sh\nexit 0\n' > "$T/$tool"; chmod +x "$T/$tool"
 done
 for sh in $(command -v mksh || true) $(command -v ksh || true) $(command -v bash); do
@@ -35,8 +35,9 @@ for sh in $(command -v mksh || true) $(command -v ksh || true) $(command -v bash
         for jar in carplay_hook.jar carplay_hook_cn.jar ._carplay_hook.jar; do echo mod > "$U/$JARS/$jar"; done
         echo patched > "$U/$LUA"; want=patched
         [ "$backup" = without ] || { echo stock > "$U/$LUA.carplay-stock"; want=stock; }
-        sed -e "s#/net/mmx/fs/sda0/#$T/card/#" -e "s#/net/mmx#$U#g" \
+        sed -e "s#/net/mmx/fs/sda0/#$T/card/#g" -e "s#/net/mmx##g" -e "s#/mnt/#$U/mnt/#g" \
             "$T/card/Launcher/stuff.sh" > "$T/stuff.sh"
+        ! grep -qE '(^|[[:space:]"=])/mnt/' "$T/stuff.sh" || fail "$sh: un-rewritten host /mnt/ path"
         PATH="$T/bin:$PATH" "$sh" "$T/stuff.sh" x "$T/card" > "$T/log" 2>&1 || fail "$sh: stuff.sh failed"
         [ -z "$(find "$U/$JARS" -name '*carplay_hook*')" ] || fail "$sh: a CarPlay jar is left"
         [ "$(cat "$U/$JARS/lang_data.zip")" = stock ] || fail "$sh: a stock file was changed"
