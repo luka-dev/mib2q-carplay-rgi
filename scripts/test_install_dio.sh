@@ -19,8 +19,8 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
   echo 'for v in $1; do add_nmea_speed "    \"nmea\":\"$v\", x"; done'
 } > "$T/n.sh"
 # every last digit, then values that must stay as they are
-NMEA_IN='0x0000 0x0001 0x0002 0x0003 0x0004 0x0005 0x0006 0x0007 0x0008 0x0009 0x000A 0x000B 0x000C 0x000D 0x000E 0x000F 0x000f 0x3 0x01F3 0x 0x00G3 3'
-NMEA_OUT='0x0008 0x0009 0x000A 0x000B 0x000C 0x000D 0x000E 0x000F 0x0008 0x0009 0x000A 0x000B 0x000C 0x000D 0x000E 0x000F 0x000f 0xB 0x01FB 0x 0x00G3 3'
+NMEA_IN='0x0000 0x0001 0x0002 0x0003 0x0004 0x0005 0x0006 0x0007 0x0008 0x0009 0x000A 0x000B 0x000C 0x000D 0x000E 0x000F 0x000a 0x000b 0x000c 0x000d 0x000e 0x000f 0x3 0x01F3 0x 0x00G3 3'
+NMEA_OUT='0x0008 0x0009 0x000A 0x000B 0x000C 0x000D 0x000E 0x000F 0x0008 0x0009 0x000A 0x000B 0x000C 0x000D 0x000E 0x000F 0x000a 0x000b 0x000c 0x000d 0x000e 0x000f 0xB 0x01FB 0x 0x00G3 3'
 for v in $NMEA_OUT; do echo "    \"nmea\":\"$v\", x"; done > "$T/nmea"
 
 cat > "$T/stock" <<'EOF'
@@ -40,7 +40,9 @@ EOF
 
 fail() { echo "FAIL ($1): $2"; exit 1; }
 shells=
-for s in /bin/ksh /bin/mksh "$(command -v mksh 2>/dev/null)" /bin/dash /bin/sh; do [ -x "$s" ] && shells="$shells $s"; done
+for s in /usr/bin/pdksh "$(command -v pdksh 2>/dev/null)" /bin/ksh /bin/mksh "$(command -v mksh 2>/dev/null)" /bin/dash /bin/sh; do
+    [ -x "$s" ] && case " $shells " in *" $s "*) ;; *) shells="$shells $s" ;; esac
+done
 for sh in $shells; do
     cp "$T/stock" "$T/d"; rm -f "$T/d.carplay-stock"
     "$sh" "$T/h.sh" "$T/d" > /dev/null || fail "$sh" "patch returned non-zero"
@@ -57,6 +59,12 @@ for sh in $shells; do
     sed 's/.*"nmea".*//' "$T/want" > "$T/d"
     "$sh" "$T/h.sh" "$T/d" > /dev/null || fail "$sh" "lost nmea line: patch returned non-zero"
     cmp -s "$T/d" "$T/want" || fail "$sh" "lost nmea line not repaired: $(diff "$T/want" "$T/d" | head -3)"
+
+    # Without a stock backup, a missing nmea line must warn rather than silently claim +PASCD.
+    sed 's/.*"nmea".*//' "$T/stock" > "$T/nonmea"; rm -f "$T/nonmea.carplay-stock"
+    out=$("$sh" "$T/h.sh" "$T/nonmea") || fail "$sh" "missing nmea: patch returned non-zero"
+    case $out in *'WARN dio_manager.json: nmea PASCD bit not set'*) ;; *) fail "$sh" "missing nmea did not warn: $out" ;; esac
+    case $out in *'+PASCD'*) fail "$sh" "missing nmea still claimed +PASCD: $out" ;; esac
 
     # A sent ID in the received list (issue #23) and a received one in the sent list are moved.
     sed -e 's/"0x4C05"]/"0x4C05", "0x5201"]/' -e 's/\["0x4E09"/["0x5203", "0x4E09"/' "$T/stock" > "$T/d"

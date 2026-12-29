@@ -938,11 +938,16 @@ patch_dio() {
     n=0; want=0
     for id in $DIO_SENT_IDS $DIO_RECV_IDS; do want=$((want+1)); grep -q "\"$id\"" "$tmp" && n=$((n+1)); done
     [ "$n" = "$want" ] || { echo "  WARN dio_manager.json: only $n/$want IDs after edit; left as-is"; rm -f "$tmp"; return 1; }
+    nmea_note=" (nmea +PASCD)"
+    if ! grep -q '"nmea":"0x[0-9A-Fa-f]*[89A-Fa-f]"' "$tmp"; then
+        echo "  WARN dio_manager.json: nmea PASCD bit not set (missing or unexpected nmea line)"
+        nmea_note=""
+    fi
     if [ "$(cat "$tmp")" = "$(cat "$DIO")" ]; then
         rm -f "$tmp"; echo "  dio_manager.json IDs already registered"; return 0
     fi
     backup_once "$DIO" "$DIO.carplay-stock" || { rm -f "$tmp"; return 1; }
-    chmod 644 "$tmp" && mv -f "$tmp" "$DIO" && echo "  dio_manager.json: all hook message IDs registered (nmea +PASCD)"
+    chmod 644 "$tmp" && mv -f "$tmp" "$DIO" && echo "  dio_manager.json: all hook message IDs registered$nmea_note"
 }
 
 # ---- lang_data.zip: CarPlay MMI labels (preserves foreign slots; idempotent) -

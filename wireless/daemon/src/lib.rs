@@ -1134,7 +1134,7 @@ fn step_control<
                 accepted_replies.push(reply);
             }
             if restored {
-                recovery.resume_after_end(g);
+                recovery.resume_after_end(g, now_ms);
             }
         }
     }
@@ -5996,5 +5996,88 @@ mod tests {
             phone.starts
         });
         assert_eq!(starts, 2, "the car must start CarPlay again once Wi-Fi is back");
+    }
+
+    #[test]
+    fn wifi_flap_without_offer_or_after_explicit_refusal_never_starts_carplay() {
+        // Stale bond: 0x4E0D flaps without any 0x4300 offer on the link.
+        let starts_no_offer = run_wifi_toggle_phone("no-offer", |phone| {
+            phone.connect_bluetooth();
+            phone.report_status(true);
+            phone.report_status(false);
+            phone.report_status(true);
+            phone.run_until(Duration::from_millis(500), |p| p.starts > 0);
+            phone.starts
+        });
+        assert_eq!(starts_no_offer, 0, "0x4E0D flap without 0x4300 must not start CarPlay");
+
+        // Explicit refusal: 0x4300 available=false while Wi-Fi was not unavailable, then flap.
+        let starts_refused = run_wifi_toggle_phone("refused", |phone| {
+            phone.connect_bluetooth();
+            phone.offer(false);
+            phone.report_status(false);
+            phone.report_status(true);
+            phone.run_until(Duration::from_millis(500), |p| p.starts > 0);
+            phone.starts
+        });
+        assert_eq!(starts_refused, 0, "0x4E0D flap after explicit 0x4300 refusal must not start CarPlay");
+    }
+
+    #[test]
+    fn resume_after_end_expires_when_session_survives_or_preempts_or_exhausts() {
+        use receiver_control::ReceiverPhase;
+        let t = recovery::AWAITING_MEDIA_TIMEOUT_MS;
+        let w = recovery::RESUME_AFTER_END_WINDOW_MS;
+
+        // 1. Streaming survives past the resume window -> later Ended must not force immediate resume.
+        let mut r = recovery::Recovery::default();
+        r.reset(Some(1));
+        assert!(r.offer(1, vec![0x43, 0x01]));
+        r.started(1, true, 100);
+        assert!(r.observe(1, ReceiverPhase::Streaming, 200));
+        r.resume_after_end(1, 1_000);
+        assert!(r.observe(1, ReceiverPhase::Ended, 1_000 + w + 1));
+        assert_eq!(r.resume_deferred(1, true), None);
+
+        // 2. Streaming ends within the window -> immediate deferred resume fires once.
+        let mut r2 = recovery::Recovery::default();
+        r2.reset(Some(2));
+        assert!(r2.offer(2, vec![0x43, 0x01]));
+        r2.started(2, true, 100);
+        assert!(r2.observe(2, ReceiverPhase::Streaming, 200));
+        r2.resume_after_end(2, 1_000);
+        assert!(r2.observe(2, ReceiverPhase::Ended, 1_000 + 5_000));
+        assert_eq!(r2.resume_deferred(2, true), Some(vec![0x43, 0x01]));
+
+        // 3. Flap during Streaming followed by Blocked -> stale resume_after_end is cleared.
+        let mut r3 = recovery::Recovery::default();
+        r3.reset(Some(3));
+        assert!(r3.offer(3, vec![0x43, 0x01]));
+        r3.started(3, true, 100);
+        assert!(r3.observe(3, ReceiverPhase::Streaming, 200));
+        r3.resume_after_end(3, 1_000);
+        assert!(r3.observe(3, ReceiverPhase::Blocked, 2_000));
+        assert_eq!(r3.resume_deferred(3, true), None);
+
+        // 4. Flap during AwaitingMedia followed by Exhausted -> must not re-run 3 attempts.
+        let mut r4 = recovery::Recovery::default();
+        r4.reset(Some(4));
+        assert!(r4.offer(4, vec![0x43, 0x01]));
+        r4.started(4, true, 1_000);
+        r4.resume_after_end(4, 2_000);
+        assert!(matches!(
+            r4.awaiting_media_tick(4, 1_000 + t, true),
+            recovery::ConnectRetryAction::RetryConnect(_)
+        ));
+        assert!(matches!(
+            r4.awaiting_media_tick(4, 1_000 + 2 * t, true),
+            recovery::ConnectRetryAction::BounceReceiver(_)
+        ));
+        r4.started(4, true, 1_000 + 2 * t);
+        assert_eq!(
+            r4.awaiting_media_tick(4, 1_000 + 3 * t, true),
+            recovery::ConnectRetryAction::Exhausted
+        );
+        assert_eq!(r4.resume_deferred(4, true), None);
     }
 }

@@ -301,8 +301,12 @@ pub struct ControlMachine<A: AuthProvider> {
     pending_peer_name: Option<String>,
     wireless_available: bool,
     wireless_refused: bool,
-    /// The phone reported wireless CarPlay unavailable (0x4E0D) on this link and has not
-    /// offered it again since.
+    /// True once this link has offered wireless CarPlay (0x4300 available=true).
+    wireless_offered: bool,
+    /// True while 0x4E0D last reported wireless CarPlay unavailable.
+    wireless_unavailable_seen: bool,
+    /// Restore is armed: the link offered wireless CarPlay (or reported 0x4300
+    /// available=false while 0x4E0D was already unavailable) and lost Wi-Fi.
     wireless_lost: bool,
     wireless_restored: bool,
     metadata: std::collections::VecDeque<Vec<u8>>,
@@ -325,6 +329,8 @@ impl<A: AuthProvider> ControlMachine<A> {
             pending_peer_name: None,
             wireless_available: false,
             wireless_refused: false,
+            wireless_offered: false,
+            wireless_unavailable_seen: false,
             wireless_lost: false,
             wireless_restored: false,
             metadata: std::collections::VecDeque::new(),
@@ -692,9 +698,16 @@ impl<A: AuthProvider> ControlMachine<A> {
                 );
                 if !self.wireless_available {
                     self.wireless_refused = true;
+                    self.wireless_offered = false;
+                    /* Arm a one-shot restore only if the phone already reported Wi-Fi
+                     * unavailable via 0x4E0D (BT redial while Wi-Fi was off). An explicit
+                     * refusal while Wi-Fi is up/unknown must stay refused across flaps. */
+                    self.wireless_lost = self.wireless_unavailable_seen;
                     return Ok(None);
                 }
                 self.wireless_refused = false;
+                self.wireless_offered = true;
+                self.wireless_unavailable_seen = false;
                 self.wireless_lost = false;
                 Ok(Some(self.start_session()))
             }
@@ -708,13 +721,17 @@ impl<A: AuthProvider> ControlMachine<A> {
                     self.wireless_available
                 );
                 if !self.wireless_available {
-                    self.wireless_lost = true;
+                    self.wireless_unavailable_seen = true;
+                    if self.wireless_offered {
+                        self.wireless_lost = true;
+                    }
                     return Ok(None);
                 }
+                self.wireless_unavailable_seen = false;
                 /* Wi-Fi is back on a link that never dropped. The phone may not send
                  * another 0x4300, and it cannot join the AP without a new 0x4301, so
-                 * offer the session again. An initial Available still waits for 0x4300,
-                 * and the recovery ledger holds the offer until a running session ends. */
+                 * offer the session again. Links that never offered 0x4300 (e.g. stale
+                 * bonds) or explicitly declined while Wi-Fi was available stay idle. */
                 if std::mem::take(&mut self.wireless_lost) {
                     self.wireless_restored = true;
                     return Ok(Some(self.start_session()));

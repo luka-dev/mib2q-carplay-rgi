@@ -49,7 +49,7 @@ static int tighten_private_dir(const char *path)
 {
     struct stat opened, named;
     int result = -1;
-    int fd = open(path, O_RDONLY | O_NONBLOCK);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOCTTY);
     if (fd < 0) return -1;
     /* QNX 6.5 has no O_NOFOLLOW: lstat tells whether the path was a symlink. */
     if (fstat(fd, &opened) == 0 && S_ISDIR(opened.st_mode) &&

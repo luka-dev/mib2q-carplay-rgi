@@ -758,7 +758,7 @@ set --
 for f in "$OUT"/* "$OUT"/tmp/* "$OUT"/config/*; do
     [ -f "$f" ] && [ -s "$f" ] || continue
     case $f in *.csv|*.pid) continue ;; esac
-    set -- "$@" "$f"
+    set -- ${1+"$@"} "$f"
 done
 redact_rc=0
 if [ "$#" -gt 0 ]; then
