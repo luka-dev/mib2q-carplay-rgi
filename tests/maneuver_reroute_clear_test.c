@@ -201,26 +201,36 @@ void cr_lane_panel_framing(cr_lane_panel_t *p, const cr_scene_t *c, const cr_sce
     (void)p; (void)c; (void)n;
     out[0] = out[1] = out[2] = 0.0f;
 }
-/* Following Turn card (#232): never shown here, so placement stays inert. */
+/* Following Turn card (#232): never shown in the sequences, so placement stays
+ * inert there. t_then_live makes placement try Java's corner (left), then the
+ * right, the order cr_then_chip_place uses for the full card. */
 struct cr_then_chip { int unused; };
 static struct cr_then_chip t_then_chip;
-static int t_overlap_calls;
+static int t_overlap_calls, t_then_live;
+static const float t_then_left[4] = {4, 4, 124, 30}, t_then_right[4] = {200, 4, 320, 30};
 cr_then_chip_t *cr_then_chip_create(void) { return &t_then_chip; }
 void cr_then_chip_destroy(cr_then_chip_t *c) { (void)c; }
 void cr_then_chip_clear(cr_then_chip_t *c) { (void)c; }
 int cr_then_chip_update(cr_then_chip_t *c, const cr_then_t *t, double now) { (void)c; (void)t; (void)now; return 0; }
 int cr_then_chip_animating(const cr_then_chip_t *c, double now) { (void)c; (void)now; return 0; }
 void cr_then_chip_draw(const cr_then_chip_t *c, cr_rect_t v, double now) { (void)c; (void)v; (void)now; }
-int cr_then_chip_place(cr_then_chip_t *c, cr_rect_t v, cr_then_blocked_fn f, void *ctx) { (void)c; (void)v; (void)f; (void)ctx; return -1; }
+int cr_then_chip_place(cr_then_chip_t *c, cr_rect_t v, cr_then_blocked_fn f, void *ctx) {
+    (void)c; (void)v;
+    if (!t_then_live) return -1;
+    if (!f(ctx, t_then_left)) return CR_THEN_LEFT;
+    if (!f(ctx, t_then_right)) return CR_THEN_RIGHT;
+    return -1;
+}
+/* Scene A's arrow covers the right-hand rects, scene B's the left-hand ones. */
 int cr_scene_route_overlaps(const cr_scene_t *scene, const float m[16], float px, float py, const float rect[4]) {
-    (void)scene; (void)m; (void)px; (void)py;
+    (void)m; (void)px; (void)py;
     t_overlap_calls++;
-    return rect[0] > 100.0f;             /* right-hand rects are "covered" */
+    return scene == &t_scene_b ? rect[0] < 100.0f : rect[0] > 100.0f;
 }
 
 /* Placement cache (#232): the four rects one placement can ask for (full and
- * icon-only card in each corner) must all stay cached; perspective, framing and
- * scene builds are part of the key. */
+ * icon-only card in each corner), for both scenes during a push, must all stay
+ * cached; perspective, framing and scene builds are part of the key. */
 static int t_then_cache(void) {
     static const float rects[4][4] = {
         {200, 4, 320, 30}, {4, 4, 124, 30}, {290, 4, 320, 30}, {4, 4, 34, 30}};
@@ -230,18 +240,59 @@ static int t_then_cache(void) {
     t_overlap_calls = 0; t_perspective = 1;
     for (loop = 0; loop < 3; loop++)
         for (i = 0; i < 4; i++)
-            if (then_route_blocked(&t_scene_a, rects[i]) != (rects[i][0] > 100.0f)) fails++;
+            if (then_scene_blocked(&t_scene_a, rects[i]) != (rects[i][0] > 100.0f)) fails++;
     if (t_overlap_calls != 4) { printf("then cache: %d projections for 3 loops of 4 rects (want 4)\n", t_overlap_calls); fails++; }
     t_perspective = 0;
-    then_route_blocked(&t_scene_a, rects[0]);
+    then_scene_blocked(&t_scene_a, rects[0]);
     if (t_overlap_calls != 5) { printf("then cache: 2D/3D change must re-project\n"); fails++; }
     g_then_frame[2] = 0.5f;
-    then_route_blocked(&t_scene_a, rects[0]);
+    then_scene_blocked(&t_scene_a, rects[0]);
     if (t_overlap_calls != 6) { printf("then cache: framing change must re-project\n"); fails++; }
     t_scene_info.builds++;
-    then_route_blocked(&t_scene_a, rects[0]);
+    then_scene_blocked(&t_scene_a, rects[0]);
     if (t_overlap_calls != 7) { printf("then cache: scene rebuild must re-project\n"); fails++; }
     t_scene_info.builds--; g_then_frame[2] = 0.0f; t_perspective = 1;
+    /* A push asks for the same rects against both scenes: still one projection
+     * each, and scene B's answers are its own, never scene A's. */
+    memset(g_then_hits, 0, sizeof(g_then_hits));
+    t_overlap_calls = 0;
+    for (loop = 0; loop < 3; loop++)
+        for (i = 0; i < 8; i++) {
+            const cr_scene_t *s = i & 1 ? &t_scene_b : &t_scene_a;
+            const float *r = rects[i / 2];
+            if (then_scene_blocked(s, r) != (s == &t_scene_b ? r[0] < 100.0f : r[0] > 100.0f)) fails++;
+        }
+    if (t_overlap_calls != 8) { printf("then cache: %d projections for 3 loops of 2 scenes x 4 rects (want 8)\n", t_overlap_calls); fails++; }
+    memset(g_then_hits, 0, sizeof(g_then_hits));
+    return fails;
+}
+
+/* Remark on PR #288: during a push the card shows the new pair, so it must
+ * clear the incoming arrow as well as the outgoing one. Java's corner (left)
+ * is free of the current scene (A) but covered by the incoming one (B), which
+ * becomes current when the push ends; choosing it would overlap B now and
+ * flip sides then. */
+static int t_then_push_place(void) {
+    cr_engine_t saved = g_engine;
+    const cr_rect_t visible = {0, 0, 328, 181};
+    int fails = 0, corner;
+    memset(g_then_hits, 0, sizeof(g_then_hits));
+    memset(g_then_frame, 0, sizeof(g_then_frame));
+    t_then_live = 1;
+    g_engine.current_scene = &t_scene_a; g_engine.next_scene = &t_scene_b;
+    g_engine.has_next = 0;
+    corner = then_place(visible);
+    if (corner != CR_THEN_LEFT) { printf("then push: idle placement %d (want left)\n", corner); fails++; }
+    g_engine.has_next = 1;
+    corner = then_place(visible);
+    if (corner == CR_THEN_LEFT) { printf("then push: left corner chosen over the incoming arrow\n"); fails++; }
+    if (corner != -1) { printf("then push: placement %d with both corners covered (want -1)\n", corner); fails++; }
+    g_engine.current_scene = &t_scene_b; g_engine.next_scene = &t_scene_a;
+    g_engine.has_next = 0;                       /* the push ended: B alone */
+    corner = then_place(visible);
+    if (corner != CR_THEN_RIGHT) { printf("then push: settled placement %d (want right)\n", corner); fails++; }
+    t_then_live = 0;
+    g_engine = saved;
     memset(g_then_hits, 0, sizeof(g_then_hits));
     return fails;
 }
@@ -520,7 +571,8 @@ int main(void) {
     t_failures += t_cap_failures;
     runs += 6;
     t_failures += t_then_cache();
-    runs += 1;
+    t_failures += t_then_push_place();
+    runs += 2;
 
     fflush(stdout);
     if (t_failures) {

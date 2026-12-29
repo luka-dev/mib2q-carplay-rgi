@@ -97,24 +97,25 @@ static cr_lane_panel_t *g_lane_panel;
 static cr_then_chip_t *g_then_chip;
 
 /* Following Turn placement: does the settled main route touch a card rect?
- * Placement asks for up to four rects (full and icon-only card, each corner), so
- * the cache holds four answers keyed by the whole input: scene, its build, the
- * content framing, 2D/3D and the rect itself. The projection reruns only when one
- * of those changes, never because two rects take turns in one slot. */
-#define THEN_HIT_SLOTS 4
+ * During a push the card already shows the new pair, so it must clear the
+ * incoming arrow too: the rect is tested against each scene in its own settled
+ * pose (the one it keeps once the push ends), with the content framing that
+ * already fits both. Answers are cached per scene, keyed by the whole input:
+ * scene, its build, the content framing, 2D/3D and the rect. Placement asks for
+ * up to four rects, two scenes during a push, so eight slots hold every answer
+ * and the projection reruns only when an input changes. */
+#define THEN_HIT_SLOTS 8
 typedef struct {
     const cr_scene_t *scene; unsigned builds; float frame[3], rect[4];
     int perspective, blocked, valid;
 } then_hit_t;
 static then_hit_t g_then_hits[THEN_HIT_SLOTS];
 static unsigned g_then_hit_next;
-static unsigned long g_then_hit_misses;     /* projections run; host tests read it */
 static float g_then_frame[3];
 static int g_then_corner = -2;
-static int then_route_blocked(void *ctx, const float rect[4]) {
-    const cr_scene_t *scene = (const cr_scene_t *)ctx;
-    const cr_scene_info_t *info = cr_scene_info(scene);
-    if (!info) return 0;                       /* no scene: keep Java's corner */
+static int then_scene_blocked(const cr_scene_t *scene, const float rect[4]) {
+    const cr_scene_info_t *info = scene ? cr_scene_info(scene) : NULL;
+    if (!info) return 0;                       /* no scene: nothing to avoid */
     const int perspective = render_get_perspective();
     for (int i = 0; i < THEN_HIT_SLOTS; ++i) {
         const then_hit_t *h = &g_then_hits[i];
@@ -131,8 +132,17 @@ static int then_route_blocked(void *ctx, const float rect[4]) {
     h->scene = scene; h->builds = info->builds; h->perspective = perspective; h->valid = 1;
     memcpy(h->frame, g_then_frame, sizeof(h->frame));
     memcpy(h->rect, rect, sizeof(h->rect));
-    ++g_then_hit_misses;
     return h->blocked;
+}
+/* ctx: {current scene, incoming scene or NULL}. */
+static int then_route_blocked(void *ctx, const float rect[4]) {
+    const cr_scene_t *const *scenes = (const cr_scene_t *const *)ctx;
+    return then_scene_blocked(scenes[0], rect) || then_scene_blocked(scenes[1], rect);
+}
+static int then_place(cr_rect_t visible) {
+    const cr_scene_t *scenes[2] = {g_engine.current_scene,
+                                   g_engine.has_next ? g_engine.next_scene : NULL};
+    return cr_then_chip_place(g_then_chip, visible, then_route_blocked, (void *)scenes);
 }
 static cr_then_t g_then;
 
@@ -835,8 +845,7 @@ int main(int argc, char **argv) {
         render_set_content_framing(content_frame[0],content_frame[1],content_frame[2]);
         memcpy(g_then_frame,content_frame,sizeof(g_then_frame));
         {
-            int corner=cr_then_chip_place(g_then_chip,panel_target,then_route_blocked,
-                                          (void *)g_engine.current_scene);
+            int corner=then_place(panel_target);
             if(corner!=g_then_corner) {g_then_corner=corner;g_engine.dirty=1;}
         }
         watch_stage(WATCH_IDLE);
