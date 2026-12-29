@@ -193,7 +193,7 @@ def drive(workers, args):
                     else:
                         runner.run('uninstall')
                         compare(runner.unit.read(), stock, 'after uninstalling')
-                except (Failure, subprocess.TimeoutExpired) as error:
+                except Exception as error:
                     failures.append('%s, cut before "%s": %s' % (name, what, error))
 
     threads = [threading.Thread(target=work) for _ in range(args.j)]

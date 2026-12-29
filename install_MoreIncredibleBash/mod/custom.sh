@@ -776,7 +776,7 @@ ncm_lua() {
 # which the uninstaller would then restore.
 backup_from() {
     _btmp=$2.carplay-stock.tmp.$$
-    cp "$1" "$_btmp" && chmod $(mode_for "$2") "$_btmp" && mv -f "$_btmp" "$2.carplay-stock" ||
+    cp "$1" "$_btmp" && chmod $(mode_for "$2") "$_btmp" && sync && mv -f "$_btmp" "$2.carplay-stock" ||
         { rm -f "$_btmp"; echo "FAILED backup $2"; return 1; }
 }
 patch_ncm() {

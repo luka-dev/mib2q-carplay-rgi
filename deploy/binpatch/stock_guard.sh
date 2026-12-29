@@ -9,15 +9,40 @@ find_mp() {
 }
 
 # One installer or uninstaller at a time: clean_leftovers would delete the other one's files.
-# /tmp is RAM, so a power cut never leaves this mark behind.
-RUN_MARK=${STOCK_TMP%/}/carplay_installer.pid
+# /tmp is RAM, so a power cut never leaves this lock behind. Use atomic mkdir so two
+# concurrent runs cannot both pass a stale-PID check.
+RUN_LOCK=${STOCK_TMP%/}/carplay_installer.lock
 single_run() {
-    if [ -f "$RUN_MARK" ] && _pid=$(cat "$RUN_MARK") && [ -n "$_pid" ] && [ "$_pid" != $$ ] && kill -0 "$_pid" 2>/dev/null; then
-        echo "FAILED: another CarPlay install or uninstall is still running - nothing was changed"
+    _try=0
+    while ! mkdir "$RUN_LOCK" 2>/dev/null; do
+        if [ ! -d "$RUN_LOCK" ]; then
+            echo "FAILED: cannot create installer lock $RUN_LOCK - nothing was changed"
+            return 1
+        fi
+        if [ -f "$RUN_LOCK/pid" ]; then
+            _pid=$(cat "$RUN_LOCK/pid" 2>/dev/null)
+            if [ -n "$_pid" ] && [ "$_pid" != $$ ] && kill -0 "$_pid" 2>/dev/null; then
+                echo "FAILED: another CarPlay install or uninstall is still running - nothing was changed"
+                return 1
+            fi
+            _stale=${RUN_LOCK}.stale.$$
+            if mv "$RUN_LOCK" "$_stale" 2>/dev/null; then
+                rm -rf "$_stale"
+            fi
+        fi
+        _try=$((_try + 1))
+        if [ "$_try" -ge 5 ]; then
+            echo "FAILED: another CarPlay install or uninstall is still running - nothing was changed"
+            return 1
+        fi
+        sleep 1
+    done
+    if ! echo $$ > "$RUN_LOCK/pid"; then
+        rm -rf "$RUN_LOCK"
+        echo "FAILED: cannot write installer lock $RUN_LOCK/pid - nothing was changed"
         return 1
     fi
-    echo $$ > "$RUN_MARK"
-    trap 'rm -f "$RUN_MARK"' 0
+    trap 'rm -rf "$RUN_LOCK"' 0
 }
 
 # Remove the temporary files of a run that lost power. They carry our own suffixes, and
