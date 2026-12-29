@@ -73,5 +73,12 @@ for sh in $(command -v mksh || true) $(command -v ksh || true) $(command -v bash
     # no backup: the installer never patched the Lua
     cut=none; rm "$LUA.carplay-stock"; echo "$patched" > "$LUA"; run 9999
     [ "$(cat "$LUA")" = "$patched" ] && [ "$(ls -A "${LUA%/*}" | wc -l)" -eq 1 ] || fail "Lua changed without a backup"
+    # remote exec unavailable: must not rename without sync and must clean up staging temp
+    cut=no-on; echo "$patched" > "$LUA"; echo "$stock" > "$LUA.carplay-stock"; : > "$T/faults"
+    mv "$T/bin/on" "$T/bin/on.real"; printf '#!/bin/sh\nexit 1\n' > "$T/bin/on"; chmod +x "$T/bin/on"
+    run 9999
+    mv "$T/bin/on.real" "$T/bin/on"
+    [ ! -s "$T/faults" ] || fail "renamed without sync when on failed: $(cat "$T/faults")"
+    [ "$(ls -A "${LUA%/*}" | wc -l)" -eq 2 ] || fail "orphaned temp left when on failed"
 done
 echo "rescue card: power cut at each of $total file operations:$shells PASS"

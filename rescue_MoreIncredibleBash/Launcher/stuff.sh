@@ -34,7 +34,10 @@ CPL=/mnt/system/etc/usblauncher_otg.lua
 CPT=$CPL.carplay-tmp.0
 mount -uw /net/mmx/mnt/system 2>/dev/null
 if [ -f /net/mmx$CPL.carplay-stock ]; then
-    cp -p /net/mmx$CPL.carplay-stock /net/mmx$CPT 2>/dev/null && { on -f mmx sync 2>/dev/null; mv -f /net/mmx$CPT /net/mmx$CPL 2>/dev/null; }
+    cp -p /net/mmx$CPL.carplay-stock /net/mmx$CPT 2>/dev/null &&
+        on -f mmx sync 2>/dev/null &&
+        mv -f /net/mmx$CPT /net/mmx$CPL 2>/dev/null
+    rm -f /net/mmx$CPT 2>/dev/null
 fi
 on -f mmx /bin/sh -c "mount -uw /mnt/system; [ -f $CPL.carplay-stock ] && cp -p $CPL.carplay-stock $CPT && sync && mv -f $CPT $CPL; rm -f $CPT; sync" 2>/dev/null
 sync 2>/dev/null
