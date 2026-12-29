@@ -4,8 +4,10 @@ For a unit whose HMI no longer boots after a CarPlay install: the splash screen 
 
 ## Prepare the SD card
 
+Do this **before** installing CarPlay, on a second SD card, and keep it in the car. Every release ships these files as `rescue_*.zip`.
+
 1. Put the **M.I.B. 3.7.1** build ([release](https://github.com/Mr-MIBonk/M.I.B._More-Incredible-Bash/releases/tag/V3.7.1)) on a FAT32 SD card as usual.
-2. Copy this folder's files over it, replacing the existing ones:
+2. Extract `rescue_*.zip` (or copy this folder's files) over it, replacing the existing ones:
    - `Swdlautorun.txt` goes in the card root. It enables SWDL autorun.
    - `Launcher/stuff.sh` replaces M.I.B.'s. It is M.I.B.'s own script with two blocks added at the start: one deletes `carplay_hook.jar` and `carplay_hook_cn.jar` from `/mnt/app/eso/hmi/lsd/jars`, the other copies `/mnt/system/etc/usblauncher_otg.lua.carplay-stock` over the patched `usblauncher_otg.lua` (only when that backup exists; the backup stays for the uninstaller).
 

@@ -251,6 +251,7 @@ Choose a ZIP under **Assets** on the [release page](https://github.com/luka-dev/
 | What you want to do | Download |
 | --- | --- |
 | Install CarPlay or update this mod on the same MMI firmware | [`install_*.zip`](#install-with-mib) |
+| Recover an MMI stuck on the Audi logo ([prepare this card](rescue_MoreIncredibleBash/README.md) **before** you install) | `rescue_*.zip` |
 | Collect logs for a bug report | [`logging_*.zip`](#logging) |
 | Remove the MMI mod | [`uninstall_*.zip`](#uninstall) |
 | Upgrade a supported B&O J525 to 5.1.2 for the first time | [`amp_upgrade_512_SWUP-2026-12-13.zip`](#amp-512-upgrade) |
@@ -264,7 +265,7 @@ Choose a ZIP under **Assets** on the [release page](https://github.com/luka-dev/
 > **Verify your MMI software version first and remove any other CarPlay mods beforehand.**
 > **Uninstall the CarPlay mod before updating the MMI firmware.** Reinstall it after the update. If the installer or uninstaller reports a stock backup mismatch, keep the backups and verify the installed firmware before attempting recovery. Restoring files from a different firmware version can prevent the MMI from starting.
 
-> Installing on older or incompatible firmware — or on top of conflicting CarPlay mods — can leave the MMI stuck on the Audi logo. If your MMI gets stuck after installation, follow the [rescue card guide](rescue_MoreIncredibleBash/README.md).
+> Installing on older or incompatible firmware — or on top of conflicting CarPlay mods — can leave the MMI stuck on the Audi logo. Prepare the [rescue card](rescue_MoreIncredibleBash/README.md) from `rescue_*.zip` **before** installing, on a second SD card: it is what gets a stuck MMI back.
 
 <a id="requirements"></a>
 
