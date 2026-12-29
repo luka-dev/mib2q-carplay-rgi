@@ -65,7 +65,7 @@ Open **CarPlay settings → Connection** to enable wireless and USB independentl
   <img src="assets/gallery/hud_lane_guidance.jpeg" alt="Head-up display showing a turn with lane guidance" width="31%" />
 </p>
 
-**Which apps show arrows?** Apple Maps, Google Maps and AMap (Gaode, with guidance enabled) send turn data to Audi. The Waze versions tested show directions inside the map only. The car returns to factory navigation data when CarPlay guidance ends. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md)
+**Which apps show arrows?** Apple Maps, Google Maps and AMap (Gaode, with guidance enabled) send turn data to Audi. The Waze versions tested show directions inside the map only. The cluster status bar returns to factory data when CarPlay guidance ends; turn off **Route Guidance** or disconnect CarPlay to give the turn arrows back to Audi navigation. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md)
 
 #### Day and night map views
 
@@ -251,6 +251,7 @@ Choose a ZIP under **Assets** on the [release page](https://github.com/luka-dev/
 | What you want to do | Download |
 | --- | --- |
 | Install CarPlay or update this mod on the same MMI firmware | [`install_*.zip`](#install-with-mib) |
+| Recover an MMI stuck on the Audi logo ([prepare this card](rescue_MoreIncredibleBash/README.md) **before** you install) | `rescue_*.zip` |
 | Collect logs for a bug report | [`logging_*.zip`](#logging) |
 | Remove the MMI mod | [`uninstall_*.zip`](#uninstall) |
 | Upgrade a supported B&O J525 to 5.1.2 for the first time | [`amp_upgrade_512_SWUP-2026-12-13.zip`](#amp-512-upgrade) |
@@ -264,13 +265,15 @@ Choose a ZIP under **Assets** on the [release page](https://github.com/luka-dev/
 > **Verify your MMI software version first and remove any other CarPlay mods beforehand.**
 > **Uninstall the CarPlay mod before updating the MMI firmware.** Reinstall it after the update. If the installer or uninstaller reports a stock backup mismatch, keep the backups and verify the installed firmware before attempting recovery. Restoring files from a different firmware version can prevent the MMI from starting.
 
-> Installing on older or incompatible firmware — or on top of conflicting CarPlay mods — can leave the MMI stuck on the Audi logo. If your MMI gets stuck after installation, follow the [rescue card guide](rescue_MoreIncredibleBash/README.md).
+> Installing on older or incompatible firmware — or on top of conflicting CarPlay mods — can leave the MMI stuck on the Audi logo. Prepare the [rescue card](rescue_MoreIncredibleBash/README.md) from `rescue_*.zip` **before** installing, on a second SD card: it is what gets a stuck MMI back.
 
 <a id="requirements"></a>
 
 ### 1. Check compatibility
 
 Check your equipment and full software version under **Version information**. The installer recognises the Audi MHI2Q trains below.
+
+Not sure, or your train is not listed? See [Compatibility and common questions](docs/build-and-deploy/COMPATIBILITY_FAQ.md).
 
 | Feature | Required equipment & prerequisites |
 | --- | --- |
@@ -495,7 +498,10 @@ All touchpad and button changes apply immediately.
 | **Dolby Atmos plays as 5.1 instead of 5.1.2** | Check **Spatial Audio**, reconnect, and try a supported track. Stock B&O and Bose systems top out at 5.1. If your J525 already has the 13 December upgrade, check that the CarPlay installer ran after the amplifier update. [Supported amplifiers and installation order](#amp-512-upgrade) |
 | **Voices sound close to one door** | On upgraded B&O systems, open the active [sound profile](#sound-profiles) and compare **Centre management** on and off at the same volume. Adjust **Centre balance** separately for 5.1 and 5.1.2. |
 | **A voice note or music app plays through the front speakers only** | Real-time stereo uses the front pair when the iPhone does not report **Playing**. Resume a music track and check **UpMix** in CarPlay 2.0. |
+| **An app's spoken alerts lower Apple Music instead of playing with it** | Seen with Blitzer.de set to its media channel on a car with a B&O 5.1 amplifier: with **Spatial Audio** on, the alerts play as navigation announcements. Turn **Spatial Audio** off and reconnect the iPhone. Apple Music then plays in stereo, with **UpMix** if it is on. Spotify is not affected. ([#284](https://github.com/luka-dev/mib2q-carplay-rgi/issues/284)) |
 | **Assign App to Favorite list is empty** | Connect CarPlay, check the selected iPhone and use **Refresh app list**. If the MMI asks for Enhanced Integration, open **Settings → General → CarPlay** on the iPhone, select your Audi, tap **Forget This Car** and pair again. |
+
+More answers on older firmware, wireless adapters and navigation apps: [Compatibility and common questions](docs/build-and-deploy/COMPATIBILITY_FAQ.md).
 
 ### Collecting diagnostic logs
 
@@ -505,7 +511,19 @@ Every release includes a separate `logging_*.zip` in **Assets** ([latest release
 2. Run it from the same Green Engineering Menu option used for installation — this saves existing logs and enables verbose logging.
 3. Reconnect your iPhone and reproduce the issue.
 4. Run the logging script again **before restarting the MMI** (restarting clears session logs).
-5. Attach the newest numbered folder inside `carplay_logs` on the SD card to your bug report, along with your full MMI firmware version, release package, iPhone model and iOS version.
+5. Attach the newest numbered folder inside `carplay_logs` on the SD card (for example `003`) to your bug report, along with your full MMI firmware version, release package, iPhone model and iOS version.
+6. Keep the matching `-private` folder (`003-private`) to yourself: it holds the crash dumps, which cannot be cleaned of personal data. Issues are public. Send one of its files only if a developer asks for it, and privately.
+
+Phone and Wi-Fi names, addresses, serial numbers, coordinates and destinations are replaced by placeholders in the numbered folder. The names of the roads you were guided along remain, so read through it before you post it if that matters to you.
+
+**The problem comes and goes, or the MMI restarts.** Verbose logging stops when the MMI restarts. Run the script once after each start, then drive as usual and run it again when the problem appears.
+
+**The screen is frozen.** If only CarPlay is stuck and the MMI menus still work, run the script right away. If nothing responds, wait a few minutes before restarting. After a restart, run it anyway: the session logs are gone, but crash dumps stay on the MMI and are collected.
+
+**The MMI crashed or restarted.** Attach the last two completed numbered folders created by the current logging script (older pre-redaction folders on a reused SD card are not cleaned). Crash dumps are saved in the matching `-private` folders (compared against the immediately previous save) — keep them on the SD card and share them privately only if asked.
+
+> [!WARNING]
+> **Check before posting.** Only upload numbered folders created by the current logging script (`003`), never an older uncleaned folder or `-private` (`003-private`). The numbered folder replaces common phone and Wi-Fi names, MAC/IPv6 addresses, serial numbers, coordinates and destinations with placeholders, but road and maneuver names stay so guidance issues can be read, and unfamiliar third-party log formats may still contain personal text. Never attach `-private` to a public issue — it holds raw crash dumps, diagnostic archives, opaque captures and the placeholder map.
 
 For SSH commands and detailed diagnostics, see [log collection](docs/build-and-deploy/DEPLOY_AND_RELEASE.md#collecting-logs) and [logging options](docs/build-and-deploy/BUILD_SYSTEM.md#logging-options).
 

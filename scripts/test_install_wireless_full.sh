@@ -129,7 +129,7 @@ make_unit() {
              "$U/mnt/system/etc/eso/production" \
              "$U/mnt/system/etc/boot" \
              "$U/mnt/persist" \
-             "$U/tmp"
+             "$U/tmp" "$U/ramdisk"
 
     cp "$STOCK_SI_JSON" "$U/mnt/system/etc/eso/production/smartphone_integrator.json"
     cp "$STOCK_DIO_JSON" "$U/mnt/system/etc/eso/production/dio_manager.json"
@@ -186,12 +186,14 @@ make_unit() {
     cp -R "$MOD" "$T/mod"
     cp -R "$UMOD" "$T/umod"
     sed -e "/carlife_active/!s#/tmp/#@UNIT@/tmp/#g" \
+        -e "s#/ramdisk/#@UNIT@/ramdisk/#g" \
         -e "s#/mnt/#@UNIT@/mnt/#g" \
         -e "s#/HBpersistence/#@UNIT@/HBpersistence/#g" \
         -e "s#WIFI_STACK=/sbin/#WIFI_STACK=@UNIT@/sbin/#" \
         -e "s#dest=/\${f\#./}#dest=@UNIT@/\${f\#./}#" \
         -e "s#@UNIT@#$U#g" "$MOD/custom.sh" > "$T/mod/custom.sh"
     sed -e "s#/tmp/#@UNIT@/tmp/#g" \
+        -e "s#/ramdisk/#@UNIT@/ramdisk/#g" \
         -e "s#/mnt/#@UNIT@/mnt/#g" \
         -e "s#@UNIT@#$U#g" "$UMOD/custom.sh" > "$T/umod/custom.sh"
     chmod 755 "$T/mod/custom.sh" "$T/umod/custom.sh"

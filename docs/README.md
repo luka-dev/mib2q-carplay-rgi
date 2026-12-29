@@ -6,6 +6,7 @@ Technical documentation for the current implementation. For compatibility, insta
 
 | Area | Read this for |
 | --- | --- |
+| [Compatibility and common questions](build-and-deploy/COMPATIBILITY_FAQ.md) | Supported cars, older firmware, adapters and navigation apps |
 | [Architecture](reference/ARCHITECTURE.md) | Processes, modules and ownership |
 | [Audio](audio/README.md) | SCENE UpMix, discrete 5.1, codecs and amplifier routing |
 | [Cluster and RGI](cluster-and-rgi/README.md) | Route guidance, maneuver graphics, HUD and telephony |
@@ -118,7 +119,7 @@ mindmap
 **📊 Cluster and RGI** · [overview](cluster-and-rgi/README.md)
 
 - Contexts and layout: [Cluster Contexts](cluster-and-rgi/CLUSTER_CONTEXTS.md) · [KDK Geometry and Animation](cluster-and-rgi/KDK_GEOMETRY_AND_ANIMATION.md) · [VC Layout and Fonts](cluster-and-rgi/VC_LAYOUT_AND_FONTS.md) · [VC FPK State Machine](cluster-and-rgi/VC_FPK_STATE_MACHINE.md) · [PDC Small Stage](cluster-and-rgi/PDC_SMALL_STAGE.md) · [Navigation initializing screen](cluster-and-rgi/NAV_INITIALIZING_SCREEN.md) · [Stock Navigation Readiness](cluster-and-rgi/STOCK_NAV_READINESS.md)
-- Route guidance: [RGI and BAP Bridge](cluster-and-rgi/RGI_AND_BAP_BRIDGE.md) · [iAP2 Route Guidance TLVs](cluster-and-rgi/IAP2_ROUTE_GUIDANCE_TLVS.md) · [Maneuver Mapping](cluster-and-rgi/MANEUVER_MAPPING.md) · [Lane Guidance](cluster-and-rgi/LANE_GUIDANCE.md) · [Distance Bargraph](cluster-and-rgi/DISTANCE_BARGRAPH.md) · [HUD Renderer](cluster-and-rgi/HUD_RENDERER.md) · [NavSD FctID Matrix](cluster-and-rgi/NAVSD_FCTID_MATRIX.md) · [Third-party Nav Apps](cluster-and-rgi/THIRD_PARTY_NAV_APPS.md) · [Android Auto Guidance](cluster-and-rgi/ANDROID_AUTO_GUIDANCE.md)
+- Route guidance: [RGI and BAP Bridge](cluster-and-rgi/RGI_AND_BAP_BRIDGE.md) · [iAP2 Route Guidance TLVs](cluster-and-rgi/IAP2_ROUTE_GUIDANCE_TLVS.md) · [Maneuver Mapping](cluster-and-rgi/MANEUVER_MAPPING.md) · [Lane Guidance](cluster-and-rgi/LANE_GUIDANCE.md) · [Distance Bargraph](cluster-and-rgi/DISTANCE_BARGRAPH.md) · [HUD Renderer](cluster-and-rgi/HUD_RENDERER.md) · [NavSD FctID Matrix](cluster-and-rgi/NAVSD_FCTID_MATRIX.md) · [Third-party Nav Apps](cluster-and-rgi/THIRD_PARTY_NAV_APPS.md) · [Apple Maps Destination Sharing to MMI Navigation](cluster-and-rgi/DESTINATION_SHARING.md) · [Android Auto Guidance](cluster-and-rgi/ANDROID_AUTO_GUIDANCE.md)
 - Phone and telephony: [CarPlay Telephony](cluster-and-rgi/CARPLAY_TELEPHONY.md) · [iAP2 Communications](cluster-and-rgi/IAP2_COMMUNICATIONS.md) · [VC Telephone Tab](cluster-and-rgi/VC_TELEPHONE_TAB.md) · [Smartphone Tab and Kombi DSI](cluster-and-rgi/SMARTPHONE_TAB_AND_KOMBI_DSI.md)
 - Open research: [CarPlay speed-limit investigation](cluster-and-rgi/CARPLAY_SPEED_LIMIT.md) · [iAP2 StartRoadObjectDetection and Type research](cluster-and-rgi/IAP2_ROAD_OBJECT_DETECTION.md)
 
@@ -150,6 +151,7 @@ mindmap
 
 **📦 Build and Deploy** · [overview](build-and-deploy/README.md)
 
+- Before installing: [Compatibility and Common Questions](build-and-deploy/COMPATIBILITY_FAQ.md)
 - Build and release: [Repository workflow](build-and-deploy/REPOSITORY_WORKFLOW.md) · [Build System](build-and-deploy/BUILD_SYSTEM.md) · [Deploy and Release](build-and-deploy/DEPLOY_AND_RELEASE.md) · [Scene Backend Deploy](build-and-deploy/SCENE_BACKEND_DEPLOY.md)
 - Research artifacts: [RE Artifacts](build-and-deploy/RE_ARTIFACTS.md)
 

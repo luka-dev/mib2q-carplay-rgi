@@ -540,6 +540,11 @@ def main() -> None:
         assert "wireless_autoconf: wrote " in r_first.stderr, r_first.stderr
         r_second = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
         assert "wireless_autoconf: unchanged " in r_second.stderr, r_second.stderr
+        # The same content with a loose mode is written again, back to 0600.
+        out_env.chmod(0o644)
+        r_loose = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+        assert "wireless_autoconf: wrote " in r_loose.stderr, r_loose.stderr
+        assert out_env.stat().st_mode & 0o777 == 0o600
 
         # 17. wireless_runtime --check-lock detects an active lock and wireless_si_runtime.sh
         # backs off cleanly before running wireless_autoconf.

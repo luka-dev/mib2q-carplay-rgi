@@ -63,10 +63,18 @@ int av_sink_loader_ready(void) {
     pthread_mutex_lock(&test_lock); r = loader_ready; pthread_mutex_unlock(&test_lock);
     return r;
 }
+int av_sink_output_stalled(void) { return 0; }
 int av_sink_video_ready(void) {
     int r;
     pthread_mutex_lock(&test_lock); r = ready; pthread_mutex_unlock(&test_lock);
     return r;
+}
+void av_sink_present_snapshot(int *v, int *l, int *s) {
+    pthread_mutex_lock(&test_lock);
+    if (v) *v = ready;
+    if (l) *l = loader_ready;
+    if (s) *s = 0;
+    pthread_mutex_unlock(&test_lock);
 }
 const char *av_sink_omx_stage(void) { return 0; }
 void av_sink_fatal_exit(int code, const char *reason) {

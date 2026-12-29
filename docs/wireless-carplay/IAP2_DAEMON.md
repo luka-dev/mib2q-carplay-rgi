@@ -315,6 +315,15 @@ restart on the HU remain outstanding. The parser follows the `Index`,
 
 ## 🌐 CarPlay Control discovery
 
+During recovery without RFCOMM, the daemon first discovers an eligible
+phone and checks TCP reachability. If SI accepts the synthetic START within
+two seconds of that check and before the probe deadline, the first Connect
+can use the open probe socket once. The matched phone, generation and
+configuration must still agree. A reset, BSS stop or standby discards the
+socket. A closed socket, pending data or a failed nonblocking check triggers
+fresh discovery. HTTP failures retain the usual retry pause and subsequent
+attempts use fresh discovery. RFCOMM probes still close their sockets.
+
 After sending `CarPlayStartSession`, a separate
 worker browses `_carplay-ctrl._tcp` on `uap0` through the firmware's
 `libdns_sd.so.1`, resolves the phone's IPv4 address, and sends
@@ -383,6 +392,16 @@ returned `0` and manager teardown completed. That early daemon test did not clos
 current stock210 owner build requires bridge QUIESCE before termination;
 [ownership and drain](STOCK210_RECEIVER_LIFECYCLE.md#queue-and-owner-lifecycle)
 cover the later implementation and combined test.
+
+The phone can also report wireless CarPlay as unavailable and then available
+again (`WirelessCarPlayUpdate`, 0x4E0D) while RFCOMM stays connected, for
+example when its Wi-Fi is switched off and on. It cannot join the access point
+without a new `CarPlayStartSession`, so the daemon offers one session on that
+change through the same START gate. If the old session still counts as running,
+the offer waits for its end. The first `available` status on a link starts
+nothing: the phone's `CarPlayAvailability` does. Host tests drive the daemon
+loop with a synthetic phone; the messages a real iPhone sends when its Wi-Fi is
+toggled have not been captured.
 
 <a id="combined-receiver-test-record"></a>
 

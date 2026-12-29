@@ -49,8 +49,15 @@ void platform_ensure_focus(void);
  * On detection, tears down EGL surface, calls display_create_window
  * again to register a fresh ID="20" window with displaymanager, recreates
  * EGL surface.  Includes 100 ms backoff so flapping doesn't loop.
+ * Returns 1 when a recreate was attempted. The new surface is empty, so the
+ * caller must repaint even if the scene did not change. Returns 0 otherwise.
  * No-op on non-QNX platforms. */
-void platform_check_and_recover_window(void);
+int platform_check_and_recover_window(void);
+
+/* 1 while a GL context is current on a live surface. Between a loss and a
+ * successful recreate there is none: GL calls are dropped, yet the renderer
+ * would still mark its cached masks as up to date. */
+int platform_surface_ready(void);
 
 /* Release the displayable binding back to the native owner (QNX:
  * explicit screen_destroy_window on our window).  Counterpart to

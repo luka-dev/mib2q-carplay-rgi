@@ -5,6 +5,7 @@
 #include "iap_channel.h"
 #include "advertisement.h"
 #include "peer_health.h"
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -24,6 +25,7 @@ static void (*queue_async)(void *,void *,void (*)(void *));
 static struct connection {
     void *http;
     int fd, commit_pending;
+    int refusal_logged;
     void *record_pending_session;
     int record_pending_state; /* 0=none, 1=awaiting status line, 2=200 OK in flight */
     uint8_t events_shutdown_pending;
@@ -40,6 +42,26 @@ static struct connection *find_connection(void *http, int fd)
     return NULL;
 }
 
+/* Close a directory of ours to other users. The mode is read and changed on one
+ * descriptor, so both apply to the same directory. Returns the loose mode that
+ * was tightened, 0 when there was nothing to do, or -1. */
+static int tighten_private_dir(const char *path)
+{
+    struct stat opened, named;
+    int result = -1;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOCTTY);
+    if (fd < 0) return -1;
+    /* QNX 6.5 has no O_NOFOLLOW: lstat tells whether the path was a symlink. */
+    if (fstat(fd, &opened) == 0 && S_ISDIR(opened.st_mode) &&
+        opened.st_uid == geteuid() && lstat(path, &named) == 0 &&
+        named.st_dev == opened.st_dev && named.st_ino == opened.st_ino) {
+        if (!(opened.st_mode & 077)) result = 0;
+        else if (fchmod(fd, 0700) == 0) result = (int)(opened.st_mode & 0777);
+    }
+    close(fd);
+    return result;
+}
+
 static void wireless_init(void)
 {
     const char *directory = getenv("CP_PAIRING_DIR");
@@ -47,22 +69,16 @@ static void wireless_init(void)
     if (!cp_wireless_feature_enabled("CP_WIRELESS_PAIRING")) return;
     if (!directory) directory = "/mnt/persist/carplay/pairing";
     if (!strcmp(directory, "/mnt/persist/carplay/pairing")) {
-        struct stat st;
+        int loose;
         if (mkdir("/mnt/persist/carplay", 0700) != 0 && errno != EEXIST) {
             LOG_ERROR(LOG_MODULE, "pairing parent unavailable errno=%d", errno);
             return;
         }
-        if (lstat("/mnt/persist/carplay", &st) == 0 &&
-            S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077)) {
-            (void)chmod("/mnt/persist/carplay", 0700);
-        }
-        if (lstat(directory, &st) == 0 &&
-            S_ISDIR(st.st_mode) && st.st_uid == geteuid() && (st.st_mode & 077)) {
-            if (chmod(directory, 0700) == 0) {
-                LOG_WARN(LOG_MODULE, "tightened loose pairing dir mode %04o -> 0700",
-                         (unsigned)(st.st_mode & 0777));
-            }
-        }
+        (void)tighten_private_dir("/mnt/persist/carplay");
+        loose = tighten_private_dir(directory);
+        if (loose > 0)
+            LOG_WARN(LOG_MODULE, "tightened loose pairing dir mode %04o -> 0700",
+                     (unsigned)loose);
     }
     pthread_mutex_lock(&lock);
     err = cp_pair_store_open(directory, &store);
@@ -183,9 +199,10 @@ static void receiver_on_queue(void *opaque)
                     if(cp_media_events_take_recovery(session,now_ms,&ev_stall)) {
                         c->health.expired=1;
                         LOG_WARN(LOG_MODULE,
-                                 "wireless events stall deadline expired (fd=%d seq=%u kind=%s age_ms=%llu write_done=%d tx_eagain=%u rx_eagain=%u completed=%u); closing control, screen and events sockets",
+                                 "wireless events stall deadline expired (fd=%d seq=%u kind=%s age_ms=%llu write_done=%d write_ms=%llu tx_eagain=%u rx_eagain=%u completed=%u); closing control, screen and events sockets",
                                  ev_stall.fd, ev_stall.seq, ev_stall.kind,
                                  (unsigned long long)ev_stall.age_ms, ev_stall.write_done,
+                                 (unsigned long long)ev_stall.write_ms,
                                  ev_stall.tx_eagain, ev_stall.rx_eagain, ev_stall.completed);
                         (void)shutdown(c->fd,SHUT_RDWR);
                         (void)cp_media_shutdown_screen(session);
@@ -326,6 +343,47 @@ static int respond(void *http, void *request, int status, const void *body, size
     return err ? err : send_response(http);
 }
 
+/* Stock 210.81 has no pairing gate of its own. Before Pair Verify it may only
+ * see a GET /info without a body, which the receiver bridge sends over loopback
+ * as its readiness probe. A body would reach the stock plist parser. */
+static int allowed_before_pairing(void *message)
+{
+    return token(message, CP210_MSG_METHOD_PTR, CP210_MSG_METHOD_LENGTH, "GET") &&
+           token(message, CP210_MSG_PATH_PTR, CP210_MSG_PATH_LENGTH, "/info") &&
+           !cp210_get(message, CP210_MSG_BODY_OFFSET);
+}
+
+static void sanitize_log_token(char *dst, size_t cap, const char *src, uint32_t length)
+{
+    if (!cap) return;
+    if (!src || !length) { dst[0] = '\0'; return; }
+    size_t n = length < cap - 1 ? (size_t)length : cap - 1;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned char ch = (unsigned char)src[i];
+        dst[i] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '?';
+    }
+    dst[n] = '\0';
+}
+
+/* Names the first refused request of a connection, to diagnose a phone that
+ * cannot connect. Later refusals on the same connection stay silent. */
+static void log_refusal(struct connection *c, void *message)
+{
+    if (c->refusal_logged) return;
+    c->refusal_logged = 1;
+    char method[65], path[65];
+    sanitize_log_token(method, sizeof(method),
+                       (const char *)cp210_ptr(message, CP210_MSG_METHOD_PTR),
+                       cp210_get(message, CP210_MSG_METHOD_LENGTH));
+    sanitize_log_token(path, sizeof(path),
+                       (const char *)cp210_ptr(message, CP210_MSG_PATH_PTR),
+                       cp210_get(message, CP210_MSG_PATH_LENGTH));
+    (void)method;
+    (void)path;
+    LOG_WARN(LOG_MODULE, "refused before pairing: %s %s body=%u",
+             method, path, (unsigned)cp210_get(message, CP210_MSG_BODY_OFFSET));
+}
+
 static int wireless_request(void *http, void *message, int *result)
 {
     typedef int (*scan_fn)(const void *, size_t, const char *, const char *, ...);
@@ -340,16 +398,19 @@ static int wireless_request(void *http, void *message, int *result)
     verify = token(message, CP210_MSG_PATH_PTR, CP210_MSG_PATH_LENGTH, "/pair-verify");
     setup = token(message, CP210_MSG_PATH_PTR, CP210_MSG_PATH_LENGTH, "/pair-setup");
     if (!verify && !setup) {
-        if (token(message, CP210_MSG_METHOD_PTR, CP210_MSG_METHOD_LENGTH, "SETUP")) {
-            if(admission_closed) {
-                *result=respond(http,message,503,NULL,0);
-                pthread_mutex_unlock(&lock);return 1;
-            }
-            if (!cp_pair_is_encrypted(c->pair)) {
-                *result = respond(http, message, 403, NULL, 0);
-                pthread_mutex_unlock(&lock);
-                return 1;
-            }
+        int media_setup = token(message, CP210_MSG_METHOD_PTR, CP210_MSG_METHOD_LENGTH, "SETUP");
+        if (media_setup && admission_closed) {
+            *result = respond(http, message, 503, NULL, 0);
+            pthread_mutex_unlock(&lock);
+            return 1;
+        }
+        if (!cp_pair_is_encrypted(c->pair) && !allowed_before_pairing(message)) {
+            log_refusal(c, message);
+            *result = respond(http, message, 403, NULL, 0);
+            pthread_mutex_unlock(&lock);
+            return 1;
+        }
+        if (media_setup) {
             int media_err = cp_media_enabled() ? cp_media_normalize_setup(message) : kUnsupportedErr;
             if (!media_err) { pthread_mutex_unlock(&lock); return 0; }
             *result = respond(http, message, 461, NULL, 0);

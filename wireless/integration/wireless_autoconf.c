@@ -998,18 +998,20 @@ static int format_env_text(char *buf, size_t cap,
 static int file_matches_content(const char *path, const char *expected, size_t len)
 {
     struct stat st;
-    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || (size_t)st.st_size != len)
-        return 0;
-    if ((st.st_mode & 0777) != 0600)
-        return 0;
-    int fd = open(path, O_RDONLY);
+    /* O_NONBLOCK|O_NOCTTY: a FIFO or tty symlink at this path must not stall or attach. */
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOCTTY);
     if (fd < 0) return 0;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || (size_t)st.st_size != len ||
+        (st.st_mode & 0777) != 0600) {
+        close(fd);
+        return 0;
+    }
     char cur[4096];
     if (len > sizeof(cur)) { close(fd); return 0; }
     size_t got = 0;
     while (got < len) {
         ssize_t r = read(fd, cur + got, len - got);
-        if (r <= 0) { close(fd); return 0; }
+        if (r <= 0) { erase_buf(cur, sizeof(cur)); close(fd); return 0; }
         got += (size_t)r;
     }
     close(fd);

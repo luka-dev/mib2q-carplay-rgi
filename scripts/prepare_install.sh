@@ -6,10 +6,12 @@
 #   ./scripts/prepare_install.sh [hook_dir]         # optional custom hook dir (default: build/wireless)
 #
 # Stages build/release/{install,uninstall,logging}/mod/ and writes three flat
-# M.I.B. release archives (each containing mod/ directly at the ZIP root):
+# M.I.B. release archives (each containing mod/ directly at the ZIP root), plus the
+# rescue card for a unit stuck on the boot logo (its files at the ZIP root):
 #   build/install_<stamp>.zip
 #   build/uninstall_<stamp>.zip
 #   build/logging_<stamp>.zip
+#   build/rescue_<stamp>.zip
 set -e
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -96,6 +98,7 @@ OUT="$PROJECT_DIR/build/release"
 ZIP_OUT="$PROJECT_DIR/build/install_${CARPLAY_BUILD_STAMP}.zip"
 UNINSTALL_ZIP_OUT="$PROJECT_DIR/build/uninstall_${CARPLAY_BUILD_STAMP}.zip"
 LOGGING_ZIP_OUT="$PROJECT_DIR/build/logging_${CARPLAY_BUILD_STAMP}.zip"
+RESCUE_ZIP_OUT="$PROJECT_DIR/build/rescue_${CARPLAY_BUILD_STAMP}.zip"
 PKG="$OUT/install"
 MOD="$PKG/mod"
 UPKG="$OUT/uninstall"
@@ -108,7 +111,7 @@ SI="$PROJECT_DIR/deploy/smartphone_integrator"
 
 # Fail before replacing an existing output if any reviewed network resource changed.
 python3 "$PROJECT_DIR/scripts/network_patcher.py" status > /dev/null
-rm -rf "$OUT" "$ZIP_OUT" "$UNINSTALL_ZIP_OUT" "$LOGGING_ZIP_OUT"
+rm -rf "$OUT" "$ZIP_OUT" "$UNINSTALL_ZIP_OUT" "$LOGGING_ZIP_OUT" "$RESCUE_ZIP_OUT"
 mkdir -p "$HOOKS" "$ROOT/mnt/app/eso/hmi/lsd/jars" "$ROOT/mnt/app/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh"
 
 cp "$PROJECT_DIR/install_MoreIncredibleBash/mod/custom.sh" "$PROJECT_DIR/install_MoreIncredibleBash/mod/command.sh" "$MOD/"
@@ -256,6 +259,7 @@ rm -f "$ZIP_OUT" "$UNINSTALL_ZIP_OUT" "$LOGGING_ZIP_OUT"
 ( cd "$PKG"  && COPYFILE_DISABLE=1 zip -qrX "$ZIP_OUT" mod )
 ( cd "$UPKG" && COPYFILE_DISABLE=1 zip -qrX "$UNINSTALL_ZIP_OUT" mod )
 ( cd "$LPKG" && COPYFILE_DISABLE=1 zip -qrX "$LOGGING_ZIP_OUT" mod )
+"$SCRIPT_DIR/pack_rescue.sh" "$RESCUE_ZIP_OUT"
 
 echo "Built $BUILD_HUMAN from $GIT_REV$GIT_DIRTY, audio: yes, wireless: yes"
 ( cd "$PKG" && find . -type f | sort )
@@ -263,3 +267,4 @@ echo "Staged:        build/release/{install,uninstall,logging}/mod"
 echo "Install zip:   build/$(basename "$ZIP_OUT")  (extract mod/ onto M.I.B. SD card root)"
 echo "Uninstall zip: build/$(basename "$UNINSTALL_ZIP_OUT")"
 echo "Logging zip:   build/$(basename "$LOGGING_ZIP_OUT")"
+echo "Rescue zip:    build/$(basename "$RESCUE_ZIP_OUT")  (extract over an M.I.B. 3.7.1 SD card)"

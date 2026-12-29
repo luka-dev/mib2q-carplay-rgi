@@ -2,13 +2,14 @@
 
 ## 📦 Build and package
 
-Run `scripts/prepare_install.sh` from the repository root to build the unified release archives (USB + Wireless CarPlay, cluster renderers, APAC audio, UpMix and MMI controls). Pass `--no-build` to re-verify and repack existing build outputs without recompiling. Each run stages `build/release/{install,uninstall,logging}/mod/` and writes three flat ZIP archives with `mod/` directly at the ZIP root. [Packaging script](../../scripts/prepare_install.sh)
+Run `scripts/prepare_install.sh` from the repository root to build the unified release archives (USB + Wireless CarPlay, cluster renderers, APAC audio, UpMix and MMI controls). Pass `--no-build` to re-verify and repack existing build outputs without recompiling. Each run stages `build/release/{install,uninstall,logging}/mod/` and writes three flat ZIP archives with `mod/` directly at the ZIP root, plus the rescue card. Publish all four with every release. [Packaging script](../../scripts/prepare_install.sh)
 
 | Archive | Staged folder | Operation |
 | --- | --- | --- |
 | `build/install_<stamp>.zip` | `build/release/install/mod/` | Install or update CarPlay |
 | `build/uninstall_<stamp>.zip` | `build/release/uninstall/mod/` | Restore stock backups and remove project files |
 | `build/logging_<stamp>.zip` | `build/release/logging/mod/` | Collect logs and enable verbose logging |
+| `build/rescue_<stamp>.zip` | [`rescue_MoreIncredibleBash/`](../../rescue_MoreIncredibleBash/README.md) | Take the CarPlay jar off a unit stuck on the boot logo |
 
 ### The artifact map
 
@@ -53,6 +54,8 @@ To install, run the M.I.B. custom-script entry with CarPlay disconnected. Its na
 Until 2026-09-24 the package shipped only `custom.sh`, so on a release-zip M.I.B. the entry printed "Nothing to do!" and nothing was installed. The package now also ships `mod/command.sh`, a three-line forwarder to `custom.sh` (a symlink is impossible: the SD card is FAT). The M.I.B. launcher also sources `/mod/command.sh` while it installs M.I.B. itself (`apps/launcher:114-117`); `$0` is then the launcher, so the forwarder does nothing. The install and uninstall folders carry the forwarder.
 
 The installer runs on MMX, remounts the target filesystems, checks the payload list and firmware, then activates files by rename. It removes conflicting NavActiveIgnore jars, applies the stock component patches, records the audio capabilities and configures the SI child, NCM, firewall, DIO and language resources. A fresh wireless installation also requests clearing saved CarPlay and Bluetooth pairings by default, and both fresh installs and upgrades request enabling MMI Wi-Fi hotspot SSID visibility. [Installer](../../install_MoreIncredibleBash/mod/custom.sh)
+
+If the power goes away during an install or an uninstall, run the same card again. The next run first removes the temporary files and the Wi-Fi patch lock the interrupted run left (`clean_leftovers` in `stock_guard.sh`), then finishes the job. `tests/test_install_power_cut.py` cuts a synthetic unit at every file operation and checks that both a second install and an uninstall end in the exact expected state.
 
 After a successful install the script flushes persistence and waits 20 seconds by default. On QNX it then requests a clean IOC reboot. When automatic reboot is disabled or the IOC command is unavailable or fails, the console asks for a clean manual restart.
 
@@ -111,11 +114,19 @@ flowchart LR
 |---|---|
 | `tmp/` | `/tmp/*.log*`, `carplay_*`, `spatial_*`, `*.pid`; never the shared-memory objects that also live in `/tmp` |
 | `config/` | `dio_manager.json`, `smartphone_integrator.json`, `pf.conf`, `pf.ecm0.conf` |
-| `core/` | cores of `dio_manager`, both renderers and `smartphone_integrator` from `/mnt/ota/system/core` |
 | `*.txt` | `sloginfo` of MMX and RCC, `pidin ar` / `info`, `mount`, `df`, `ifconfig`, `netstat -rn`, `pfctl -sr`, the hook and jar listing, every `*.carplay-stock`, the `/tmp` and core listings |
 
+| In `NNN-private/` | Content |
+|---|---|
+| `core/` | crash dumps from `/mnt/ota/system/core`, except those already in the previous save |
+| `si_errors/` | the five newest `smartphone_integrator_error_*.tar.gz` |
+| `tmp/*.bplist`, `tmp/*.bin`, `tmp/*.png`, `tmp/*.jpg` | binary property lists, opaque PCM/packet captures and cached app icons |
+| `uncleaned/` | any text file that could not be cleaned (relative path preserved) |
+| `placeholders.txt` | what each placeholder stands for |
+
+- **Personal data:** files are collected in `NNN-pending/` and renamed to `NNN/` only after cleaning succeeds, so an interrupted run never publishes raw logs under a numbered folder. The same value gets the same placeholder in every file (`<mac-1>`, `<name-1>`, `<wifi-1>`, `<ipv6-1>`, `<udid-1>`, `<vin-1>`, `<mail-1>`, `<tel-1>`), so a phone can still be followed from one log to another. Serial numbers, passwords, coordinates, NMEA positions and destinations are removed. Road and maneuver names stay, because guidance bugs cannot be read without them. A file that could not be cleaned is moved to `NNN-private/uncleaned/`, never left in `NNN/`.
 - **Verbose:** the run ends by creating `/tmp/carplay_verbose` ([what it switches on](BUILD_SYSTEM.md)). The hook and the Java log read it at the next phone connect, `altscreen_render` at its next report. The marker is in RAM, so a reboot turns verbose off again.
-- **Check:** `scripts/test_logging_mib.sh` runs it on a fake card under every shell found (ksh93, mksh from the pdksh line like QNX 6.5 `/bin/sh`, dash, sh).
+- **Check:** `scripts/test_logging_mib.sh` runs it on a fake card under every shell found (ksh93, mksh from the pdksh line like QNX 6.5 `/bin/sh`, dash, sh), and tests cleaning with every available awk (the unit ships GNU Awk 3.1.5).
 
 ## 🔧 Manual install (without M.I.B.)
 

@@ -42,6 +42,11 @@ cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     -lm -o "$OUT/switch"
 "$OUT/switch"
 
+printf '%-32s ' aac_bridge_init_test
+cc -std=gnu99 -O1 -g -Wall -Wextra -Werror -Ihook \
+    tests/aac_bridge_init_test.c -lpthread -ldl -o "$OUT/aac_bridge_init"
+"$OUT/aac_bridge_init"
+
 printf '%-32s ' media_route_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/media_route_test.c -lpthread -o "$OUT/media_route"
@@ -61,6 +66,16 @@ printf '%-32s ' receiver_wait_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
     tests/receiver_wait_test.c -lpthread -o "$OUT/receiver_wait"
 "$OUT/receiver_wait"
+
+printf '%-32s ' ap_status_test
+cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook/framework \
+    tests/test_ap_status.c -o "$OUT/ap_status"
+"$OUT/ap_status"
+
+printf '%-32s ' paired_screen_crypto_test
+cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -Ihook \
+    tests/paired_screen_crypto_test.c -o "$OUT/paired_screen_crypto"
+"$OUT/paired_screen_crypto"
 
 printf '%-32s ' wireless_peer_health_test
 cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic \
@@ -216,6 +231,11 @@ env -u CP_MFI_KEY_FILE "CP_MFI_CERT_FILE=$PWD/tests/carplay_lab/fixtures/diplay_
     "$OUT/file_mfi_hook_test" partial
 unset MFI_FILE_STOCK_LIB FILE_MFI_LIBCRYPTO
 
+printf '%-32s ' paired_screen_aead_test
+cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic $OPENSSL_CPPFLAGS -Ihook \
+    tests/paired_screen_aead_test.c $OPENSSL_LDFLAGS -lcrypto -o "$OUT/paired_screen_aead"
+"$OUT/paired_screen_aead"
+
 printf '%-32s ' coverart_stream_test
 cc -std=c99 -D_POSIX_C_SOURCE=200809L -O2 -Wall -Wextra -Werror -Ihook \
     tests/coverart_stream_test.c hook/coverart/coverart_stream.c \
@@ -279,6 +299,11 @@ printf '%-32s ' alt_receiver_io_test
 cc -std=gnu99 -O2 -Wall -Wextra -Werror tests/alt_receiver_io_test.c -lpthread -o "$OUT/alt_receiver_io"
 "$OUT/alt_receiver_io"
 
+printf '%-32s ' alt_receiver_runtime_test
+cc -std=gnu99 -O2 -Wall -Wextra -Werror -Ihook \
+    tests/alt_receiver_runtime_test.c -lpthread -o "$OUT/alt_receiver_runtime"
+"$OUT/alt_receiver_runtime"
+
 printf '%-32s ' h264_sps_test
 cc -std=gnu99 -O1 -Wall -Wextra -Werror -Ialtscreen_render \
     tests/h264_sps_test.c -o "$OUT/h264_sps"
@@ -312,12 +337,15 @@ cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -Ialtscreen_render/hostcheck -Icommon tests/gl_program_cache_test.c -o "$OUT/gl_program_cache"
 "$OUT/gl_program_cache"
 
-printf '%-32s ' altscreen_present_test
 if [ "$(uname)" = Darwin ]; then ALT_DEAD_STRIP=-Wl,-dead_strip; else ALT_DEAD_STRIP=-Wl,--gc-sections; fi
-cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
-    -ffunction-sections -fdata-sections -Ialtscreen_render/hostcheck -Icommon \
-    tests/altscreen_present_test.c "$ALT_DEAD_STRIP" -lpthread -lm -o "$OUT/altscreen_present"
-"$OUT/altscreen_present"
+for suite in present first_frame; do
+    printf '%-32s ' "altscreen_${suite}_test"
+    cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
+        -ffunction-sections -fdata-sections -Ialtscreen_render/hostcheck -Icommon \
+        -Itoolchain/qnx65-abi/include/OMX "tests/altscreen_${suite}_test.c" \
+        "$ALT_DEAD_STRIP" -lpthread -lm -o "$OUT/altscreen_$suite"
+    "$OUT/altscreen_$suite"
+done
 
 printf '%-32s ' maneuver_surface_test
 cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
@@ -558,6 +586,8 @@ bash scripts/audit_java_variants.sh
 
 printf '%-32s ' binpatch_test
 bash scripts/test_binpatch.sh
+printf '%-32s ' stock_guard_test
+python3 tests/test_stock_guard.py
 printf '%-32s ' airplay_profile_test
 python3 -m unittest discover -s tests -p test_airplay_profile.py
 printf '%-32s ' airplay_layout_test

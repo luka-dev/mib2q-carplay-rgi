@@ -9,7 +9,9 @@ static const char *last_fatal_reason;
 #undef main
 #include <assert.h>
 static pthread_mutex_t test_lock = PTHREAD_MUTEX_INITIALIZER;
-static int picture_ready, publisher_stop;
+static int picture_ready, output_stalled, publisher_stop;
+static int last_pub_soft, observed_video_off_during_soft;
+static unsigned soft_samples_seen;
 static unsigned recovery_callbacks;
 static int listener, accepted = -1;
 int av_sink_open(void) { return 0; }
@@ -36,12 +38,31 @@ void av_sink_session_end(void) {
     pthread_mutex_unlock(&test_lock);
 }
 int av_sink_loader_ready(void) { return 0; }
+int av_sink_output_stalled(void) {
+    int s;
+    pthread_mutex_lock(&test_lock);
+    s = output_stalled;
+    pthread_mutex_unlock(&test_lock);
+    return s;
+}
 int av_sink_video_ready(void) {
     int r;
     pthread_mutex_lock(&test_lock);
     r = picture_ready;
     pthread_mutex_unlock(&test_lock);
     return r;
+}
+void av_sink_present_snapshot(int *v, int *l, int *s) {
+    int r, st;
+    pthread_mutex_lock(&test_lock);
+    r = picture_ready;
+    st = r && output_stalled;
+    last_pub_soft = st;
+    if (st) ++soft_samples_seen;
+    pthread_mutex_unlock(&test_lock);
+    if (v) *v = r;
+    if (l) *l = 0;
+    if (s) *s = st;
 }
 const char *av_sink_omx_stage(void) { return 0; }
 void av_sink_fatal_exit(int code, const char *reason) {
@@ -87,7 +108,12 @@ static void *publish(void *unused) {
         pthread_mutex_unlock(&test_lock);
         if (stop)
             return NULL;
-        (void)(decode_presentation_state() == ALT_PRESENT_VIDEO);
+        int state = decode_presentation_state();
+        pthread_mutex_lock(&test_lock);
+        if (last_pub_soft && state != ALT_PRESENT_VIDEO)
+            observed_video_off_during_soft = 1;
+        last_pub_soft = 0;
+        pthread_mutex_unlock(&test_lock);
         nanosleep(&pause, NULL);
     }
 }
@@ -137,18 +163,58 @@ int main(void) {
         nanosleep(&pause, NULL);
     }
     assert(healthy && !__sync_add_and_fetch(&recovery_callbacks, 0));
+    /* Soft output stall (#250): emits STATUS 0 so hook requests a fresh IDR
+     * while keeping ALT_PRESENT_VIDEO (no Java VIDEO_OFF) and the link alive. */
+    pthread_mutex_lock(&test_lock);
+    output_stalled = 1;
+    pthread_mutex_unlock(&test_lock);
+    begin = alt_timing_now_us();
+    while (__sync_add_and_fetch(&recovery_callbacks, 0) < 1 &&
+           alt_timing_now_us() - begin < 1500000u) {
+        struct timespec pause = {0, 10000000L};
+        nanosleep(&pause, NULL);
+    }
+    assert(__sync_add_and_fetch(&recovery_callbacks, 0) == 1);
+    {
+        int saw_off;
+        unsigned samples;
+        pthread_mutex_lock(&test_lock);
+        saw_off = observed_video_off_during_soft;
+        samples = soft_samples_seen;
+        output_stalled = 0;
+        pthread_mutex_unlock(&test_lock);
+        assert(samples > 0 && !saw_off && !altav_take_failure(1));
+    }
+    begin = alt_timing_now_us();
+    healthy = 0;
+    while (alt_timing_now_us() - begin < 2500000u) {
+        struct timespec pause = {0, 10000000L};
+        pthread_mutex_lock(&g_forward.lock);
+        healthy = g_forward.recovery.health_seen && g_forward.recovery.health_ready && !g_forward.recovery.active;
+        pthread_mutex_unlock(&g_forward.lock);
+        if (healthy)
+            break;
+        nanosleep(&pause, NULL);
+    }
+    {
+        int saw_off;
+        pthread_mutex_lock(&test_lock);
+        saw_off = observed_video_off_during_soft;
+        pthread_mutex_unlock(&test_lock);
+        assert(healthy && !saw_off);
+    }
     pthread_mutex_lock(&test_lock);
     assert(accepted >= 0);
     assert(!shutdown(accepted, SHUT_RDWR));
     pthread_mutex_unlock(&test_lock);
     pthread_join(peer, NULL);
     begin = alt_timing_now_us();
-    while (!__sync_add_and_fetch(&recovery_callbacks, 0) &&
+    while (__sync_add_and_fetch(&recovery_callbacks, 0) < 2 &&
            alt_timing_now_us() - begin < 1000000u) {
         struct timespec pause = {0, 10000000L};
         nanosleep(&pause, NULL);
     }
-    assert(__sync_add_and_fetch(&recovery_callbacks, 0) == 1);
+    assert(__sync_add_and_fetch(&recovery_callbacks, 0) == 2);
     for (unsigned i = 0; i < 20; ++i)
         assert(!altav_keyframe_permit(1, ALT_KEYFRAME_RECOVERY));
     assert(altav_claim(2));

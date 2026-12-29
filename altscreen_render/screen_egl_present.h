@@ -42,10 +42,10 @@ void *screen_egl_present_source_pointer(screen_egl_present_t *p,
 unsigned int screen_egl_present_source_capacity(screen_egl_present_t *p,
                                                  unsigned int index);
 
-/* Stop/join the waiting loader, fly through the Apple for 700 ms, then draw
- * decoded 32m buffers directly through
- * the Adreno external-image sampler into
- * the RGBA cluster window.  The call completes GPU reads before returning, so
+/* Stop/join the waiting loader and present decoded 32m buffers through the
+ * Adreno external-image sampler into the RGBA cluster window. The optional
+ * 700 ms flight samples live video before switching to the direct draw.
+ * The call completes GPU reads before returning, so
  * the presentation worker may safely recycle that exact OMX output buffer.
  * Never call from the decoder callback; queue its source index to the worker. */
 int screen_egl_present_frame(screen_egl_present_t *p,

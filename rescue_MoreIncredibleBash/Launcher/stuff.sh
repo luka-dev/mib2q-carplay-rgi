@@ -27,12 +27,19 @@ sync 2>/dev/null
 ls -l /net/mmx$CPJ 2>&1 | $TEE -i -a $LOG
 
 # The installer's USB Lua patch back to stock (when it left a .carplay-stock): if USB/CarPlay
-# connect broke after an install. A copy, so the backup stays for the uninstaller.
+# connect broke after an install. A copy, so the backup stays for the uninstaller. It is written
+# beside the live file and renamed, so a power cut never leaves half a file in its place.
 echo -ne "\n--- CarPlay rescue: restoring stock usblauncher_otg.lua --\n" | $TEE -i -a $LOG
 CPL=/mnt/system/etc/usblauncher_otg.lua
+CPT=$CPL.carplay-tmp.0
 mount -uw /net/mmx/mnt/system 2>/dev/null
-[ -f /net/mmx$CPL.carplay-stock ] && cp /net/mmx$CPL.carplay-stock /net/mmx$CPL 2>/dev/null
-on -f mmx /bin/sh -c "mount -uw /mnt/system; [ -f $CPL.carplay-stock ] && cp $CPL.carplay-stock $CPL; sync" 2>/dev/null
+if [ -f /net/mmx$CPL.carplay-stock ]; then
+    cp -p /net/mmx$CPL.carplay-stock /net/mmx$CPT 2>/dev/null &&
+        on -f mmx sync 2>/dev/null &&
+        mv -f /net/mmx$CPT /net/mmx$CPL 2>/dev/null
+    rm -f /net/mmx$CPT 2>/dev/null
+fi
+on -f mmx /bin/sh -c "mount -uw /mnt/system; [ -f $CPL.carplay-stock ] && cp -p $CPL.carplay-stock $CPT && sync && mv -f $CPT $CPL; rm -f $CPT; sync" 2>/dev/null
 sync 2>/dev/null
 ls -l /net/mmx$CPL* 2>&1 | $TEE -i -a $LOG
 

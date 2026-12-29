@@ -456,6 +456,9 @@ static int decode_queue_frame_ex(uint32_t generation, const uint8_t *data, uint3
     if (generation != g_decode_generation || g_decode_failed)
         result = -1;
     else {
+        /* Sample before an IDR can discard a backlog. Only a genuinely idle
+         * worker gets a new watchdog interval on the first successful push. */
+        int wasIdle = !g_decode_head && !g_decode_worker_busy;
         /* Startup keeps its large buffer budget.  After a healthy, drained
          * stream an accumulating compressed queue is a LATENCY condition, not a
          * decoder fault: the picture stays on screen, the 100 ms tick reports
@@ -473,6 +476,8 @@ static int decode_queue_frame_ex(uint32_t generation, const uint8_t *data, uint3
             dropped = decode_queue_drop_frames_locked();
         result = decode_queue_push_ex_locked(DECODE_FRAME, generation, data, len, meta,
                                              owned, owned_cap);
+        if (result == 0 && wasIdle && g_decode_tail->received_ms != 0)
+            g_decode_last_progress_ms = g_decode_tail->received_ms;
         if (result == 0 && len)
             g_decode_latest_input_ms = decode_origin_ms(g_decode_tail, nowMs);
         if (backlogged && !g_decode_backlog_reported) {
@@ -483,7 +488,7 @@ static int decode_queue_frame_ex(uint32_t generation, const uint8_t *data, uint3
     }
     nowMs = decode_now_ms();
     if (result == 0 && g_decode_items > 2 && nowMs != 0 &&
-        g_decode_last_progress_ms != 0 &&
+        g_decode_last_progress_ms != 0 && nowMs >= g_decode_last_progress_ms &&
         nowMs - g_decode_last_progress_ms > 20000ULL)
         workerStuck = 1;
     pthread_mutex_unlock(&g_decode_lock);
@@ -516,7 +521,11 @@ static void decode_queue_end(uint32_t generation) {
     pthread_mutex_lock(&g_decode_lock);
     if (generation == g_decode_generation) {
         g_decode_client_fd = -1;
-        decode_queue_push_locked(DECODE_END, generation, NULL, 0);
+        /* A reconnect can start while the worker is still ending this session. */
+        int wasIdle = !g_decode_head && !g_decode_worker_busy;
+        if (decode_queue_push_locked(DECODE_END, generation, NULL, 0) == 0 &&
+            wasIdle && g_decode_tail->received_ms != 0)
+            g_decode_last_progress_ms = g_decode_tail->received_ms;
     }
     pthread_mutex_unlock(&g_decode_lock);
 }
@@ -569,7 +578,7 @@ static int decode_startup_drained_locked(int ready, uint64_t now) {
 }
 
 static int decode_presentation_state(void) {
-    int ready, loader = 0, current, backlogged = 0;
+    int ready = 0, loader = 0, current, backlogged = 0, soft_stalled = 0;
     uint32_t generation;
     pthread_mutex_lock(&g_decode_lock);
     /* Keep the generation and sink snapshot together. The sink readiness lock
@@ -577,8 +586,11 @@ static int decode_presentation_state(void) {
      * or queued END must never make a new/unconnected stream appear ready. */
     current = !g_decode_stop && !g_decode_failed && g_decode_client_fd >= 0 &&
         g_decode_active_generation == g_decode_generation;
-    ready = current && av_sink_video_ready();
-    if (current && !ready) loader = av_sink_loader_ready();
+    if (current) {
+        av_sink_present_snapshot(&ready, &loader, &soft_stalled);
+        if (ready) loader = 0;
+        else soft_stalled = 0;
+    }
     {
         uint64_t now = decode_now_ms();
         if (!g_decode_steady && decode_startup_drained_locked(ready, now))
@@ -588,10 +600,10 @@ static int decode_presentation_state(void) {
             alt_queue_has_backlog(g_decode_steady, g_decode_items,
                                   g_decode_head ? decode_origin_ms(g_decode_head, now) : 0, now);
     }
-    /* STATUS 0 while backlogged makes the hook request an IDR (its recovery
-     * policy, no link change); the video stays ON and the generation stays
-     * valid: see decode_queue_frame_ex. */
-    decode_health_send_locked(backlogged ? 0 : ready);
+    /* STATUS 0 while backlogged or silently output-stalled makes the hook
+     * request an IDR (its recovery policy, no link change); the video stays ON
+     * and the generation stays valid: see decode_queue_frame_ex. */
+    decode_health_send_locked((backlogged || soft_stalled) ? 0 : ready);
     pthread_mutex_unlock(&g_decode_lock);
     (void)generation;
     return ready ? ALT_PRESENT_VIDEO : (loader ? ALT_PRESENT_LOADER : ALT_PRESENT_OFF);

@@ -131,6 +131,9 @@ stock_text_src() {
 
 STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
 STOCK_TMP=/tmp/
+APP_DIR=/mnt/app/
+ETC_DIR=/mnt/system/etc/
+RUN_DIR=/ramdisk/
 . "$RES/stock_guard.sh" || exit 1
 
 E2P_AMP_READ=${E2P_AMP_READ:-"on -f rcc /usr/apps/modifyE2P r FC 1"}
@@ -770,6 +773,13 @@ ncm_lua() {
     done < "$1" > "$2" || return 1
     [ $n_start = 1 ] && { [ $block = 1 ] || [ $n_stop = 1 ]; }
 }
+# Backup from a known stock copy. The rename keeps a power cut from leaving half a backup,
+# which the uninstaller would then restore.
+backup_from() {
+    _btmp=$2.carplay-stock.tmp.$$
+    cp "$1" "$_btmp" && chmod $(mode_for "$2") "$_btmp" && sync && mv -f "$_btmp" "$2.carplay-stock" ||
+        { rm -f "$_btmp"; echo "FAILED backup $2"; return 1; }
+}
 patch_ncm() {
     ok=1
     for dest in $NCM_SCRIPTS; do
@@ -781,8 +791,7 @@ patch_ncm() {
     [ $ok = 1 ] && for dest in $NCM_SCRIPTS; do
         n=${dest##*/}
         if [ ! -e "$dest.carplay-stock" ]; then
-            cp "$RES/ncm/stock/$n" "$dest.carplay-stock" && chmod $(mode_for "$dest") "$dest.carplay-stock" ||
-                { echo "FAILED backup $dest"; rm -f "$dest.carplay-stock"; return 1; }
+            backup_from "$RES/ncm/stock/$n" "$dest" || return 1
         fi
         if same_text "$dest" "$RES/ncm/payload/$n"; then echo "  $dest already fenced"; continue; fi
         tmp=$dest.carplay-new.$$
@@ -800,8 +809,7 @@ patch_ncm() {
         src=$dest
         grep -q 'stopncm.sh carplay0' "$dest" && src=$RES/ncm/stock/${dest##*/}
         grep -q 'iopkt_instance .. " $(busno)' "$dest" && src=$RES/ncm/stock/${dest##*/}
-        cp "$src" "$dest.carplay-stock" && chmod $(mode_for "$dest") "$dest.carplay-stock" ||
-            { echo "FAILED backup $dest"; rm -f "$tmp" "$dest.carplay-stock"; return 1; }
+        backup_from "$src" "$dest" || { rm -f "$tmp"; return 1; }
     fi
     chmod $(mode_for "$dest") "$tmp" && mv -f "$tmp" "$dest" || { echo "FAILED install $dest"; rm -f "$tmp"; return 1; }
     echo "  $dest (NCM commands patched)"
@@ -894,8 +902,16 @@ del_ids() {
 DIO_SENT_IDS="0x5000 0x5002 0xAE00 0xAE02 0xFFFB 0x4154 0x4157 0x415B 0x415C 0x415D 0x415F 0x4160 0x4170 0x5200 0x5203 0xA101 0xAD00 0xAD02 0xAD03 0x10DA 0x10DC 0x10DD"
 DIO_RECV_IDS="0x5001 0xAE01 0xFFFA 0xFFFC 0x4155 0x4158 0x4171 0x5201 0x5202 0x5204 0xA100 0xA102 0xAD01 0xAD04 0x10DB"
 add_nmea_speed() {
+    # Only the last hex digit changes. No $((0x...)): the unit's shell rejects hex numbers.
     l=$1; pre=${l%%\"nmea\":\"*}; v=${l#*\"nmea\":\"}; rest=${v#*\"}; v=${v%%\"*}
-    case $v in 0x[0-9A-Fa-f]*) printf '%s"nmea":"0x%04X"%s\n' "$pre" $((v | 8)) "$rest" ;; *) printf '%s\n' "$l" ;; esac
+    case $v in
+        0x|0x*[!0-9A-Fa-f]*) ;;
+        0x*)
+            d=${v#"${v%?}"}; v=${v%?}
+            case $d in 0) d=8 ;; 1) d=9 ;; 2) d=A ;; 3) d=B ;; 4) d=C ;; 5) d=D ;; 6) d=E ;; 7) d=F ;; esac
+            l=$pre'"nmea":"'$v$d'"'$rest ;;
+    esac
+    printf '%s\n' "$l"
 }
 patch_dio() {
     [ -f "$DIO" ] || { echo "  WARN no $DIO - route guidance will not arrive"; return 0; }
@@ -922,11 +938,16 @@ patch_dio() {
     n=0; want=0
     for id in $DIO_SENT_IDS $DIO_RECV_IDS; do want=$((want+1)); grep -q "\"$id\"" "$tmp" && n=$((n+1)); done
     [ "$n" = "$want" ] || { echo "  WARN dio_manager.json: only $n/$want IDs after edit; left as-is"; rm -f "$tmp"; return 1; }
+    nmea_note=" (nmea +PASCD)"
+    if ! grep -q '"nmea":"0x[0-9A-Fa-f]*[89A-Fa-f]"' "$tmp"; then
+        echo "  WARN dio_manager.json: nmea PASCD bit not set (missing or unexpected nmea line)"
+        nmea_note=""
+    fi
     if [ "$(cat "$tmp")" = "$(cat "$DIO")" ]; then
         rm -f "$tmp"; echo "  dio_manager.json IDs already registered"; return 0
     fi
     backup_once "$DIO" "$DIO.carplay-stock" || { rm -f "$tmp"; return 1; }
-    chmod 644 "$tmp" && mv -f "$tmp" "$DIO" && echo "  dio_manager.json: all hook message IDs registered (nmea +PASCD)"
+    chmod 644 "$tmp" && mv -f "$tmp" "$DIO" && echo "  dio_manager.json: all hook message IDs registered$nmea_note"
 }
 
 # ---- lang_data.zip: CarPlay MMI labels (preserves foreign slots; idempotent) -
@@ -1369,6 +1390,7 @@ if [ -f "$RES/build_info.txt" ]; then
         esac
     done < "$RES/build_info.txt"
 fi
+single_run || exit 1
 echo "Remounting app and system read-write..."
 mount -uw /mnt/app    2>/dev/null || true
 mount -uw /mnt/system 2>/dev/null || true
@@ -1463,6 +1485,7 @@ EOF
         fi
         echo "  WARN another CarPlay mod is installed ($MODS) - installing anyway (second run)"
     fi
+    clean_leftovers
     wifi_runtime_action check && record_train || { rm -f "$LIST"; exit 1; }
     rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch
 
@@ -1591,6 +1614,7 @@ uninstall)
     read_train
     repair_legacy_si_stock || { rm -f "$LIST"; exit 1; }
     check_stock || { rm -f "$LIST"; exit 1; }
+    clean_leftovers
     RESTORE_FAIL=0
     # Restore stock SI first before uninstall_wireless removes $SI_WIRELESS_DIR.
     if [ -e "$SI_BIN.carplay-stock" ]; then
@@ -1624,9 +1648,6 @@ uninstall)
             esac
             rm -f "$dest" "$dest.carplay-stock"
         done < "$LIST"
-        rm -f "$SI_BIN.carplay-new" "$BT_BIN.carplay-new" "$AIRPLAY_LIB.carplay-new" \
-              "$DEVA_LIB.carplay-new" "$ACDB_FILE.carplay-new" "$DM_LIB.carplay-new" \
-              "$MCD_BIN.carplay-new" "$LANG_ZIP.carplay-new"
         rm -rf /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
     fi
     rm -f "$LIST"

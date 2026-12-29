@@ -12,6 +12,10 @@ pub const SYNTHETIC_START_TIMEOUT_MS: u64 = 30_000;
 /* Must exceed first-time Wi-Fi join + SRP-6a 3072-bit pair-setup/verify (~15-18 s
  * under QEMU TCG or cold iOS join) while staying under SI's 55 s idle-teardown. */
 pub const AWAITING_MEDIA_TIMEOUT_MS: u64 = 25_000;
+/// Bounded window after a 0x4E0D Wi-Fi toggle during an active session: if the
+/// receiver reports Ended/Restarted within this window, immediately resume the
+/// restored offer; if the session survives longer, expire the stale intent.
+pub const RESUME_AFTER_END_WINDOW_MS: u64 = 30_000;
 pub const MAX_CONNECT_ATTEMPTS: u8 = 3;
 const MAX_SI_BUSY_RETRIES: u8 = 5;
 #[cfg(any(test, target_os = "nto"))]
@@ -1041,6 +1045,7 @@ pub struct Recovery {
     busy_retries: u8,
     last_start_failed: bool,
     awaiting_media_since: u64,
+    resume_after_end_until: Option<u64>,
 }
 impl Default for Recovery {
     fn default() -> Self {
@@ -1056,6 +1061,7 @@ impl Default for Recovery {
             busy_retries: 0,
             last_start_failed: false,
             awaiting_media_since: 0,
+            resume_after_end_until: None,
         }
     }
 }
@@ -1089,6 +1095,7 @@ impl Recovery {
         self.stage = Stage::Starting;
         self.probing = false;
         self.deferred = false;
+        self.resume_after_end_until = None;
         self.connect_attempts = 0;
         self.busy_retries = 0;
         self.last_start_failed = false;
@@ -1108,9 +1115,26 @@ impl Recovery {
             self.stage = Stage::Blocked;
             self.probing = false;
             self.deferred = true;
+            self.resume_after_end_until = None;
         } else if matches!(self.stage, Stage::Blocked | Stage::AwaitPeer) {
             self.probing = false;
             self.deferred = true;
+            self.resume_after_end_until = None;
+        }
+    }
+    /// The phone lost and regained Wi-Fi before the receiver noticed: if the
+    /// session still counted as running ends within `RESUME_AFTER_END_WINDOW_MS`,
+    /// promote the offer to deferred so it resumes immediately. If the session
+    /// survives longer, is preempted (`Blocked`), or `AwaitingMedia` exhausts,
+    /// the bounded intent expires cleanly instead of firing a stale restart.
+    pub fn resume_after_end(&mut self, generation: u32, now: u64) {
+        if self.generation == Some(generation)
+            && matches!(
+                self.stage,
+                Stage::AwaitingMedia | Stage::Connecting | Stage::Streaming | Stage::Draining
+            )
+        {
+            self.resume_after_end_until = Some(now.saturating_add(RESUME_AFTER_END_WINDOW_MS));
         }
     }
     /// True while the current RFCOMM generation is in `Stage::Starting`.
@@ -1158,6 +1182,7 @@ impl Recovery {
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
         self.deferred = false;
+        self.resume_after_end_until = None;
         self.probing = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;
@@ -1232,6 +1257,7 @@ impl Recovery {
             self.stage = Stage::AwaitPeer;
             self.due = now.saturating_add(2000);
             self.probing = false;
+            self.resume_after_end_until = None;
             return ConnectRetryAction::None;
         }
         if self.connect_attempts < MAX_CONNECT_ATTEMPTS - 1 {
@@ -1251,6 +1277,7 @@ impl Recovery {
         }
         self.stage = Stage::AwaitPeer;
         self.probing = false;
+        self.resume_after_end_until = None;
         self.due = now.saturating_add(5_000);
         ConnectRetryAction::Exhausted
     }
@@ -1263,23 +1290,29 @@ impl Recovery {
         let next = match phase {
             ReceiverPhase::Connecting => {
                 self.deferred = false;
+                self.resume_after_end_until = None;
                 self.last_start_failed = false;
                 Stage::Connecting
             }
             ReceiverPhase::Streaming => {
                 self.connect_attempts = 0;
                 self.deferred = false;
+                self.resume_after_end_until = None;
                 self.last_start_failed = false;
                 Stage::Streaming
             }
             ReceiverPhase::Draining => Stage::Draining,
             ReceiverPhase::Blocked => {
                 self.bound_reply = None;
+                self.resume_after_end_until = None;
                 self.last_start_failed = false;
                 Stage::Blocked
             }
             ReceiverPhase::Ended | ReceiverPhase::Restarted => {
                 self.bound_reply = None;
+                if self.resume_after_end_until.take().is_some_and(|until| now <= until) {
+                    self.deferred = true;
+                }
                 Stage::AwaitPeer
             }
             _ => return false,
@@ -1352,6 +1385,7 @@ impl Recovery {
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
         self.deferred = false;
+        self.resume_after_end_until = None;
         self.probing = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;
@@ -1370,6 +1404,7 @@ impl Recovery {
         let reply = self.template.clone()?;
         self.stage = Stage::Starting;
         self.deferred = false;
+        self.resume_after_end_until = None;
         self.probing = false;
         self.connect_attempts = 0;
         self.busy_retries = 0;

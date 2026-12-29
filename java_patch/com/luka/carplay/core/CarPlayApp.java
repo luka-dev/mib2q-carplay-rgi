@@ -317,7 +317,13 @@ public final class CarPlayApp {
                     break;
                 }
             }
+            if (lifecycleGeneration != generation) return;
         }
+        /* Share the existing teardown deadline, outside the lifecycle lock. */
+        try {
+            if (!com.luka.carplay.applinks.AppLinksManager.getInstance().flushUntil(deadline))
+                Log.w(TAG, "AppLinks save incomplete at teardown");
+        } catch (Throwable t) { Log.w(TAG, "AppLinks teardown: " + t); }
     }
 
 

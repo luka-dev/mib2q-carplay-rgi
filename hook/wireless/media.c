@@ -881,6 +881,13 @@ HOOK_EXPORT int HTTPClientCreateWithSocket(void **out,int fd)
     }
     return err;
 }
+/* Keep total request age for diagnostics. A successful flush starts the
+ * reply wait exactly once. EAGAIN on either side cannot extend a deadline. */
+static uint64_t event_write_ms(const struct event_slot *ev)
+{
+    return ev->write_done && ev->write_done_ms > ev->req_start_ms
+        ? ev->write_done_ms - ev->req_start_ms : 0;
+}
 int cp_media_event_read(int fd,void *message,int *result)
 {
     unsigned i;int handled=0;
@@ -904,8 +911,7 @@ int cp_media_event_read(int fd,void *message,int *result)
             if(ev->in_flight) {
                 status=cp_media_parse_http_status(message);
                 rtt_ms=after_ms>=ev->req_start_ms?after_ms-ev->req_start_ms:0;
-                write_ms=(ev->write_done && ev->write_done_ms>=ev->req_start_ms)
-                    ?ev->write_done_ms-ev->req_start_ms:0;
+                write_ms=event_write_ms(ev);
                 wait_ms=(ev->write_done && after_ms>=ev->write_done_ms)
                     ?after_ms-ev->write_done_ms:rtt_ms;
                 if(ev->completed<UINT32_MAX)ev->completed++;
@@ -1032,7 +1038,7 @@ void cp_media_events_check_stall(void)
     struct {
         int fd, write_done, rx_pending;
         uint32_t seq, tx_eagain, rx_eagain, completed;
-        uint64_t age_ms;
+        uint64_t age_ms, write_ms;
         char kind[40];
     } snaps[SESSIONS];
     unsigned count=0;
@@ -1041,6 +1047,9 @@ void cp_media_events_check_stall(void)
         if(!ev->used || ev->retired || !ev->in_flight || !ev->req_start_ms || now<ev->req_start_ms) continue;
         uint64_t age_ms=now-ev->req_start_ms;
         if(age_ms<CP_EVENTS_STALL_FIRST_MS) continue;
+        /* A write can finish between the clock sample and trylock. Leave
+         * the warning for the next poll so write_ms cannot exceed age_ms. */
+        if(ev->write_done && now<ev->write_done_ms) continue;
         if(ev->stall_log_count>=CP_EVENTS_STALL_MAX_LOGS) continue;
         if(ev->stall_log_count>0 && ev->last_stall_log_ms && now>=ev->last_stall_log_ms &&
            now-ev->last_stall_log_ms<CP_EVENTS_STALL_REPEAT_MS) continue;
@@ -1059,15 +1068,17 @@ void cp_media_events_check_stall(void)
         snaps[count].rx_eagain=ev->rx_eagain;
         snaps[count].completed=ev->completed;
         snaps[count].age_ms=age_ms;
+        snaps[count].write_ms=event_write_ms(ev);
         memcpy(snaps[count].kind,ev->kind,sizeof(snaps[count].kind));
         count++;
     }
     pthread_mutex_unlock(&event_lock);
     for(unsigned i=0;i<count;++i) {
         LOG_WARN(LOG_MODULE,
-                 "events stall fd=%d seq=%u kind=%s age_ms=%llu write_done=%d rx_pending=%d tx_eagain=%u rx_eagain=%u completed=%u",
+                 "events stall fd=%d seq=%u kind=%s age_ms=%llu write_done=%d write_ms=%llu rx_pending=%d tx_eagain=%u rx_eagain=%u completed=%u",
                  snaps[i].fd, snaps[i].seq, snaps[i].kind,
                  (unsigned long long)snaps[i].age_ms, snaps[i].write_done,
+                 (unsigned long long)snaps[i].write_ms,
                  snaps[i].rx_pending, snaps[i].tx_eagain, snaps[i].rx_eagain,
                  snaps[i].completed);
     }
@@ -1086,7 +1097,10 @@ int cp_media_events_take_recovery(void *session, uint64_t now_ms,
         if(!ev->used || ev->retired || ev->recovery_fired || ev->session!=session) continue;
         if(!ev->in_flight || !ev->req_start_ms || now_ms<ev->req_start_ms) continue;
         uint64_t age_ms=now_ms-ev->req_start_ms;
-        if(age_ms<CP_EVENTS_RECOVERY_MS) continue;
+        uint64_t write_ms=event_write_ms(ev);
+        /* The poll may have sampled its clock before the final write. Never
+         * charge local send backpressure against the phone's response time. */
+        if(age_ms<write_ms || age_ms-write_ms<CP_EVENTS_RECOVERY_MS) continue;
         /* If the peer already replied and bytes are waiting unread in the kernel
          * RX buffer, this is a local main_queue reader delay, not a dead peer. */
         if(ev->write_done && ev->fd>2) {
@@ -1109,6 +1123,7 @@ int cp_media_events_take_recovery(void *session, uint64_t now_ms,
             out->rx_eagain=ev->rx_eagain;
             out->completed=ev->completed;
             out->age_ms=age_ms;
+            out->write_ms=write_ms;
             memcpy(out->kind,ev->kind,sizeof(out->kind));
         }
         triggered=1;

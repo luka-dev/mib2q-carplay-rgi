@@ -340,7 +340,7 @@ static void clear_maneuver(void) {
     g_persp_deferred = 0;
     g_fade_active    = 0;
     g_fade_alpha     = 0.0f;
-    render_set_global_alpha(0.0f);
+    if (platform_surface_ready()) render_set_global_alpha(0.0f);
     g_cleared        = 1;
     g_engine.dirty   = 1;
 }
@@ -515,6 +515,9 @@ int main(int argc, char **argv) {
     struct timespec health_last = {0, 0};
     struct timespec hb_last = {0, 0};
     int idle_frames = 0;
+    int pending_screenshot = 0;
+    char pending_screenshot_label[17];
+    pending_screenshot_label[0] = '\0';
     g_render_loop_started = 1;
 
 #ifdef CR_DIAG_FRAME_LOG
@@ -587,8 +590,6 @@ int main(int argc, char **argv) {
             anim_prev = progress_now;
             render_set_frame_step(step);
         }
-        int got_screenshot = 0;
-        char screenshot_label[17];
 
         watch_stage(WATCH_COMMANDS);
         while (cr_server_read_cmd(&cmd)) {
@@ -617,9 +618,9 @@ int main(int argc, char **argv) {
                 break;
             }
             case CMD_SCREENSHOT: {
-                got_screenshot = 1;
-                memcpy(screenshot_label, cmd.payload, 16);
-                screenshot_label[16] = '\0';
+                pending_screenshot = 1;
+                memcpy(pending_screenshot_label, cmd.payload, 16);
+                pending_screenshot_label[16] = '\0';
                 break;
             }
             case CMD_VISIBLE_AREA:
@@ -692,7 +693,7 @@ int main(int argc, char **argv) {
                 g_cleared = 0;
                 g_fade_alpha = 0.0f;
                 g_fade_active = 1;
-                render_set_global_alpha(0.0f);
+                if (platform_surface_ready()) render_set_global_alpha(0.0f);
             }
             if (pending_flags & MAN_FLAG_SET_PERSP) {
                 g_persp_deferred = 1;
@@ -749,8 +750,8 @@ int main(int argc, char **argv) {
             dirty = 1;
         }
 
-        /* Fade-in animation */
-        if (g_fade_active) {
+        /* Fade-in animation (hold alpha progress while surface is unavailable) */
+        if (g_fade_active && platform_surface_ready()) {
             g_fade_alpha += FADE_SPEED * render_frame_step();
             if (g_fade_alpha >= 1.0f) {
                 g_fade_alpha = 1.0f;
@@ -772,7 +773,7 @@ int main(int argc, char **argv) {
                              g_engine.has_next?g_engine.next_scene:NULL,content_frame);
         render_set_content_framing(content_frame[0],content_frame[1],content_frame[2]);
         watch_stage(WATCH_IDLE);
-        if (g_engine.dirty || render_is_animating() || maneuver_needs_redraw() || got_screenshot
+        if (g_engine.dirty || render_is_animating() || maneuver_needs_redraw() || pending_screenshot
             || cr_lane_panel_animating(g_lane_panel,progress_now)
 #ifdef CR_DEBUG_GRID
             || 1  /* always render when grid is compiled in */
@@ -782,8 +783,23 @@ int main(int argc, char **argv) {
         g_engine.dirty = 0;
 
         int rendered_this_frame = 0;
+        if (dirty && !platform_surface_ready()) {
+            /* A recreate was suppressed or failed. Drawing now would reach no
+             * context, but would still mark the masks as current. Retry first;
+             * if recovery succeeds immediately we draw this tick, otherwise
+             * keep the frame owed and let idle pacing sleep. */
+            watch_stage(WATCH_WINDOW_PROBE);
+            platform_check_and_recover_window();
+            watch_stage(WATCH_IDLE);
+            if (platform_should_close()) break;
+            if (!platform_surface_ready()) {
+                g_engine.dirty = 1;
+                dirty = 0;
+            }
+        }
         if (dirty) {
             rendered_this_frame = 1;
+            render_set_global_alpha(g_fade_alpha);
             int clear_only = g_cleared && g_fade_alpha <= 0.0f && !render_is_debug_grid();
 #ifdef CR_DIAG_FRAME_LOG
             struct timespec rt_start, t_after_prep, t_after_draw;
@@ -827,12 +843,15 @@ int main(int argc, char **argv) {
 #endif
 
             watch_stage(WATCH_SCREENSHOT);
-            if (got_screenshot)
-                save_screenshot(fb_w, fb_h, screenshot_label);
+            if (pending_screenshot) {
+                save_screenshot(fb_w, fb_h, pending_screenshot_label);
+            }
 
             watch_stage(WATCH_SWAP);
             int swap_ok = platform_swap();
             watch_stage(WATCH_IDLE);
+            if (swap_ok && pending_screenshot) pending_screenshot = 0;
+            if (platform_should_close()) break;
             if (!swap_ok) {
                 /* platform_swap recreated the QNX surface.  Repaint it on the
                  * next iteration even when the engine is otherwise idle.  Also
@@ -934,8 +953,11 @@ int main(int argc, char **argv) {
         if (timespec_elapsed_at_least(&t_start, &health_last, 5, 0)) {
             health_last = t_start;
             watch_stage(WATCH_WINDOW_PROBE);
-            platform_check_and_recover_window();
+            /* The recreated surface has no content and nothing else asks for a
+             * frame while the maneuver stays the same. */
+            if (platform_check_and_recover_window()) g_engine.dirty = 1;
             watch_stage(WATCH_IDLE);
+            if (platform_should_close()) break;
         }
 
         /* Heartbeat — single-thread design: send EVT_HEARTBEAT to Java
@@ -952,11 +974,11 @@ int main(int argc, char **argv) {
         /* Background lazy warmup: compile/upload at most one deferred shader,
          * FBO set or asset per idle tick after startup settles (1.5 s delay so
          * altscreen_render and displaymanager boot uncontended, 200 ms pacing
-         * between steps). Immediately skipped whenever a frame is active or a
-         * TCP command is waiting. */
+         * between steps). Immediately skipped whenever a frame is active,
+         * no EGL surface/context is current, or a TCP command is waiting. */
         int warmed_this_iter = 0;
-        if (!rendered_this_frame && !dirty && g_engine.phase == ENGINE_IDLE
-                && !render_is_animating()) {
+        if (platform_surface_ready() && !rendered_this_frame && !dirty && !g_engine.dirty
+                && g_engine.phase == ENGINE_IDLE && !render_is_animating()) {
             if (!render_warmup_pending()) {
                 raise_render_priority();
             } else if (!cr_server_has_pending_data()
@@ -978,7 +1000,7 @@ int main(int argc, char **argv) {
          * on any incoming command/EOF instead of sleeping through a blind 333 ms
          * nanosleep. ACTIVE output pacing still rides eglSwapBuffers. */
         g_anim_prev_rendered = rendered_this_frame;
-        if (rendered_this_frame) {
+        if (rendered_this_frame || (g_engine.dirty && platform_surface_ready())) {
             idle_frames = 0;
         } else if (!warmed_this_iter) {
             if (idle_frames < 10000) idle_frames++;
@@ -1048,7 +1070,7 @@ int main(int argc, char **argv) {
     maneuver_set_scene_provider(NULL);
     cr_scene_destroy(g_engine.current_scene);cr_scene_destroy(g_engine.next_scene);
     cr_lane_panel_destroy(g_lane_panel);
-    render_shutdown();
+    if (platform_surface_ready()) render_shutdown();
     platform_shutdown();
     g_renderer_running = 0;
 
