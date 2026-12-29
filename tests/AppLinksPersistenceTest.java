@@ -4,6 +4,7 @@ import com.luka.carplay.framework.Log;
 import de.audi.app.terminalmode.SmartphoneManager;
 import de.audi.app.terminalmode.device.TMDevice;
 import de.audi.app.terminalmode.device.TMDeviceID;
+import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -26,6 +27,7 @@ public final class AppLinksPersistenceTest implements CarplayBus.Listener {
     private static final CarplayBus bus = CarplayBus.getInstance();
     private static String root;
     private DataOutputStream wire;
+    private DataInputStream outWire;
     private int sequence;
     private final CountDownLatch first = new CountDownLatch(1);
     private final CountDownLatch last = new CountDownLatch(1);
@@ -38,13 +40,28 @@ public final class AppLinksPersistenceTest implements CarplayBus.Listener {
     /** Block only the actual opening of phones.dat.tmp. renameTo checks write access too. */
     private static final class Gate extends SecurityManager {
         final String path = new File(root, "phones.dat.tmp").getPath();
+        final String dataPath = new File(root, "phones.dat").getPath();
         final CountDownLatch opened = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
         final CountDownLatch denied = new CountDownLatch(1);
+        final CountDownLatch readEntered = new CountDownLatch(1);
+        final CountDownLatch readRelease = new CountDownLatch(1);
+        volatile boolean pauseReaderRead;
         volatile boolean fail;
         volatile int attempts;
 
         public void checkPermission(Permission permission) {}
+        public void checkRead(String file) {
+            if (!pauseReaderRead || !dataPath.equals(file)) return;
+            if (!"test-carplay-bus-reader".equals(Thread.currentThread().getName())) return;
+            pauseReaderRead = false;
+            readEntered.countDown();
+            try {
+                if (!readRelease.await(10, TimeUnit.SECONDS)) throw new SecurityException("read gate timeout");
+            } catch (InterruptedException e) {
+                throw new SecurityException("interrupted");
+            }
+        }
         public void checkWrite(String file) {
             if (!path.equals(file)) return;
             Class[] stack = getClassContext();
@@ -75,9 +92,13 @@ public final class AppLinksPersistenceTest implements CarplayBus.Listener {
     private void startReader() throws Exception {
         PipedInputStream input = new PipedInputStream(65536);
         wire = new DataOutputStream(new PipedOutputStream(input));
+        PipedInputStream outIn = new PipedInputStream(65536);
+        PipedOutputStream outOut = new PipedOutputStream(outIn);
+        outWire = new DataInputStream(outIn);
         busField("running").setBoolean(bus, true);
         busField("sock").set(bus, new Socket());
         busField("in").set(bus, input);
+        busField("out").set(bus, outOut);
         busField("connectionGeneration").setInt(bus, 1);
         bus.on(CarplayBus.EVT_APPLINKS_CATALOG, manager);
         bus.on(CarplayBus.EVT_AUDIO_FORMAT, this);
@@ -91,6 +112,16 @@ public final class AppLinksPersistenceTest implements CarplayBus.Listener {
         }, "test-carplay-bus-reader");
         thread.setDaemon(true);
         thread.start();
+        final Method writer = bus.getClass().getDeclaredMethod("writerLoop", new Class[] { Integer.TYPE });
+        writer.setAccessible(true);
+        Thread writerThread = new Thread(new Runnable() {
+            public void run() {
+                try { writer.invoke(bus, new Object[] { new Integer(0) }); }
+                catch (Exception e) { throw new RuntimeException(e); }
+            }
+        }, "test-carplay-bus-writer");
+        writerThread.setDaemon(true);
+        writerThread.start();
     }
 
     private void frame(int type, int flags, byte[] payload) throws Exception {
@@ -155,6 +186,53 @@ public final class AppLinksPersistenceTest implements CarplayBus.Listener {
     }
 
     private void run(String mode, Gate gate) throws Exception {
+        if ("handover".equals(mode)) {
+            gate.release.countDown();
+            select(A);
+            startReader();
+            Field loadedField = AppLinksManager.class.getDeclaredField("loaded");
+            loadedField.setAccessible(true);
+            loadedField.setBoolean(manager, false);
+            gate.pauseReaderRead = true;
+            catalog("discarded");
+            check(gate.readEntered.await(5, TimeUnit.SECONDS), "reader never entered loadFromDisk");
+            /* Flip loaded=true so select(B) skips the monitor held by loadFromDisk() and
+             * switches A -> B right before handleCatalogFrame re-checks deviceGeneration. */
+            loadedField.setBoolean(manager, true);
+            select(B);
+            gate.readRelease.countDown();
+            /* Expect one CMD_APPLINKS_REFRESH {2} replay request scoped to connection gen 1. */
+            int magic = outWire.readInt();
+            outWire.readInt(); /* seq */
+            int type = outWire.readUnsignedShort();
+            int flags = outWire.readUnsignedByte();
+            outWire.readUnsignedByte(); /* reserved */
+            int plen = outWire.readInt();
+            byte[] payload = new byte[plen];
+            outWire.readFully(payload);
+            check(magic == CarplayBus.MAGIC, "bad replay frame magic");
+            check(type == CarplayBus.CMD_APPLINKS_REFRESH, "expected CMD_APPLINKS_REFRESH");
+            check((flags & CarplayBus.FLAG_BINARY) != 0, "expected binary refresh command");
+            check(plen == 1 && payload[0] == 2, "expected cached catalog replay payload {2}");
+            check(manager.getPhoneCount() == 0, "discarded A->B frame must not be assigned to B");
+            catalog("replayed-B");
+            long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+            while (true) {
+                Constructor ctor = AppLinksManager.class.getDeclaredConstructor(new Class[0]);
+                ctor.setAccessible(true);
+                AppLinksManager fresh = (AppLinksManager)ctor.newInstance(new Object[0]);
+                fresh.setStorageRootForTest(root);
+                AppLinksManager.PhoneProfile[] phones = fresh.getPhones();
+                if (phones.length == 1 && B.equals(phones[0].phoneKey)
+                        && phones[0].apps.length == 1 && "replayed-B".equals(phones[0].apps[0].displayName)) {
+                    break;
+                }
+                check(System.nanoTime() < end, "replayed catalog for B did not persist");
+                Thread.sleep(10);
+            }
+            System.out.println("handover replay_requested=true persisted=replayed-B");
+            return;
+        }
         boolean slow = "slow".equals(mode);
         boolean retry = "retry".equals(mode);
         if (!slow) gate.release.countDown();
@@ -167,10 +245,12 @@ public final class AppLinksPersistenceTest implements CarplayBus.Listener {
         if (retry) {
             awaitStored("initial", null);
             gate.fail = true;
-            catalog("latest");
+            catalog("retried");
             check(gate.denied.await(5, TimeUnit.SECONDS), "fault not exercised");
             check(stored("initial", null), "previous catalog lost after failed write");
             gate.fail = false;
+            /* Must converge from the delayed retry alone without any new event or flush. */
+            awaitStored("retried", null);
         }
         // Repeat the same catalog, then supersede it while the initial save is blocked.
         if (!retry) {
@@ -217,6 +297,7 @@ public final class AppLinksPersistenceTest implements CarplayBus.Listener {
             new AppLinksPersistenceTest().run(args[1], gate);
         } finally {
             gate.release.countDown();
+            gate.readRelease.countDown();
             bus.stop();
             System.setSecurityManager(null);
         }

@@ -17,4 +17,6 @@ for sample in normal slow retry; do
     run_test "$tmp/$sample" "$sample" || failed=1
     run_test "$tmp/$sample" restart || failed=1
 done
+mkdir "$tmp/handover"
+run_test "$tmp/handover" handover || failed=1
 exit "$failed"

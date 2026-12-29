@@ -141,6 +141,7 @@ for variant in us eu cn cn1301 cn1404; do
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         AppLinksPresetTest
 done
+bash "$PROJECT_DIR/tests/test_applinks_persistence.sh"
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar" -d "$TEST_DIR" \
     "$PROJECT_DIR/tests/CarplayBusTransportTest.java" \
     "$PROJECT_DIR/tests/RendererServerTransportTest.java" \

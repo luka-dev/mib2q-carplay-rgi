@@ -102,6 +102,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
     private AppEntry[][] chunkParts = null;
     private int lastReplayBusGen = -1;
     private int lastReplayRequestedGen = -1;
+    private int lastHandoverReplayBusGen = -1;
+    private int lastHandoverReplayDeviceGen = -1;
 
     /* One timer serializes phones.dat writes. Only the next save is queued,
      * never a backlog of snapshots. State below is guarded by lock. */
@@ -735,8 +737,19 @@ public final class AppLinksManager implements CarplayBus.Listener {
         boolean needReplay = false;
         loadFromDisk();
         synchronized (lock) {
-            if (deviceGen != deviceGeneration || busGen != CarplayBus.getInstance().getConnectionGeneration()) return;
-            if (parts <= 1) {
+            if (busGen != CarplayBus.getInstance().getConnectionGeneration()) return;
+            if (deviceGen != deviceGeneration) {
+                /* A -> B handover landed while this catalog was being parsed; the bus
+                 * already consumed the sticky frame, so request a cached replay for the
+                 * newly active phone on this live connection (at most once per handover). */
+                if (activePhoneKey != null && !sessionHasCatalog
+                        && (lastHandoverReplayBusGen != busGen
+                            || lastHandoverReplayDeviceGen != deviceGeneration)) {
+                    lastHandoverReplayBusGen = busGen;
+                    lastHandoverReplayDeviceGen = deviceGeneration;
+                    needReplay = true;
+                }
+            } else if (parts <= 1) {
                 clearCatalogChunksLocked();
                 completeArr = partArr;
             } else if (parts <= MAX_CATALOG_PARTS && part >= 0 && part < parts) {
@@ -772,7 +785,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
             if (completeArr != null) acceptCatalogLocked(completeArr, state, busGen);
         }
         if (needReplay) {
-            CarplayBus.getInstance().sendBinary(CarplayBus.CMD_APPLINKS_REFRESH, new byte[]{ 2 });
+            CarplayBus.getInstance().sendBinaryForGeneration(busGen, CarplayBus.CMD_APPLINKS_REFRESH, new byte[]{ 2 });
         }
         if (completeArr == null) return;
         Log.i(TAG, "Catalog updated: apps=" + completeArr.length + " (gen=" + busGen + ")");
