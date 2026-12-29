@@ -830,6 +830,7 @@ int main(void) {
         assert(!alt_show_ui_for_mode(1, ALT_ZONE_FULLSCREEN, "layout"));
         alt_layout_set(ALT_LAYOUT_LEFT);
         alt_url_mode_set(alt_url_mode_get());
+        alt_speed_limit_set(alt_speed_limit_get());
         alt_rgi_active_set(0);
         alt_zone_mode_set(ALT_ZONE_FULLSCREEN);
         assert(alt_ui_intent_get() == seq_before);
@@ -839,6 +840,18 @@ int main(void) {
         assert(!strcmp(wait_show_ui(++shown), off_right));
         assert(!strcmp(wait_show_ui(++shown), off_left));
         expect_show_ui_total(shown, NULL);
+
+        /* #196: a speed-limit change bumps intent_seq like layout/url_mode, so a
+         * showUI built before it is rejected at queue admission. */
+        {
+            int sl_before = alt_speed_limit_get();
+            uint64_t sl_seq = alt_ui_intent_get();
+            alt_speed_limit_set(sl_before == ALT_SPEED_LIMIT_YES ? ALT_SPEED_LIMIT_NO : ALT_SPEED_LIMIT_YES);
+            assert(alt_ui_intent_get() > sl_seq);
+            assert(alt_show_ui_url(1, ALT_ZONE_FULLSCREEN, off_left, "stale-speed-limit", 0, sl_seq) == ALT_CMD_SUPERSEDED);
+            alt_speed_limit_set(sl_before);
+            expect_show_ui_total(shown, NULL);
+        }
 
         /* Round 2 P2: Zone change advances queue watermark even without enqueuing a new showUI,
          * rejecting an older fullscreen Right prime built before the zone change. */

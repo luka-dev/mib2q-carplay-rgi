@@ -1187,7 +1187,10 @@ static void alt_speed_limit_set(int v)
 {
     if (v < ALT_SPEED_LIMIT_NO || v > ALT_SPEED_LIMIT_USER)
         v = ALT_SPEED_LIMIT_NO;
-    __atomic_store_n(&g_alt_speed_limit, v, __ATOMIC_RELEASE);
+    /* The value is part of the cluster URL: bump like url_mode/layout so a queued
+     * showUI built with the old value is superseded. */
+    if (__atomic_exchange_n(&g_alt_speed_limit, v, __ATOMIC_ACQ_REL) != v)
+        (void)alt_ui_intent_bump();
 }
 static int alt_scale_get(void) { return __atomic_load_n(&g_alt_scale, __ATOMIC_ACQUIRE); }
 static void alt_scale_set(int v)
