@@ -961,6 +961,12 @@ int altav_enqueue_owned(uint32_t gen, uint8_t **data, uint32_t *capacity,
     ++g_forward.count;
     g_forward.bytes += p->cap;
     g_forward.need_idr = 0;
+    /* Consume any pending failure for this generation atomically when an IDR
+     * enters the current epoch, so a failure racing between altav_take_failure()
+     * and IDR admission cannot strand the receiver in WAIT_IDR on the next P.
+     * Recovery stays active until the renderer reports healthy presentation. */
+    if (info->idr && g_forward.failure == gen)
+        g_forward.failure = 0;
     pthread_cond_signal(g_forward.cond);
     rc = 0;
     goto out;

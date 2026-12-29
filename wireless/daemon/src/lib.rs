@@ -3571,6 +3571,7 @@ mod tests {
 
         #[derive(Clone, Default)]
         struct ColdBootOps {
+            discovery_costs: Arc<std::sync::Mutex<Vec<Duration>>>,
             connects: Arc<AtomicUsize>,
             probes: Arc<AtomicUsize>,
             phase: Arc<AtomicU8>,
@@ -3578,10 +3579,16 @@ mod tests {
         impl carplay_control::ConnectorOps for ColdBootOps {
             fn discover(
                 &self,
-                _: &str,
+                peer: &str,
                 _: Duration,
                 _: &AtomicBool,
             ) -> Result<carplay_control::Controller, String> {
+                assert_eq!(peer, "bt:06:05:04:03:02:01");
+                // The network is scripted. Measure only time inside discovery,
+                // not SI admission, loop cadence or the DNS-SD timeout budget.
+                let begin = Instant::now();
+                std::thread::sleep(Duration::from_millis(25));
+                self.discovery_costs.lock().unwrap().push(begin.elapsed());
                 Ok(carplay_control::Controller {
                     address: "127.0.0.1:7001".parse().unwrap(),
                     host_name: "iphone.local.".into(),
@@ -3637,9 +3644,12 @@ mod tests {
 
         struct IdleBridge {
             stop: Arc<AtomicBool>,
+            clock: Arc<std::sync::atomic::AtomicU64>,
         }
         impl Read for IdleBridge {
             fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                // Advance only after serve_stream_inner has armed its cold start.
+                self.clock.fetch_max(5_000, Ordering::AcqRel);
                 if self.stop.load(Ordering::Acquire) {
                     return Ok(0);
                 }
@@ -3675,6 +3685,7 @@ mod tests {
         let phase = Arc::new(AtomicU8::new(0));
         let starts = Arc::new(AtomicUsize::new(0));
         let ops = ColdBootOps {
+            discovery_costs: Default::default(),
             connects: Arc::new(AtomicUsize::new(0)),
             probes: Arc::new(AtomicUsize::new(0)),
             phase: phase.clone(),
@@ -3692,8 +3703,6 @@ mod tests {
         let clock_bg = clock_offset.clone();
 
         let driver = std::thread::spawn(move || {
-            // Advance virtual clock past COLD_START_BACKOFF_MS[0] (2s) so probe fires immediately.
-            clock_bg.store(5_000, Ordering::Release);
             let deadline = Instant::now() + Duration::from_secs(5);
             while connects_bg.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
@@ -3708,7 +3717,7 @@ mod tests {
             stop_bg.store(true, Ordering::Release);
         });
 
-        let mut bridge = IdleBridge { stop };
+        let mut bridge = IdleBridge { stop, clock: clock_offset.clone() };
         let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
         serve_stream_inner(
             &mut bridge,
@@ -3734,6 +3743,9 @@ mod tests {
         let _ = std::fs::remove_file(&fb_path);
         let _ = std::fs::remove_file(&rf_path);
         let _ = std::fs::remove_file(&ready_path);
+        let costs = ops.discovery_costs.lock().unwrap();
+        eprintln!("synthetic reconnect: injected=25ms, discovery={costs:?}, total={:?}", costs.iter().sum::<Duration>());
+        assert_eq!(costs.len(), 1, "same synthetic START should not browse twice");
     }
 
     #[test]

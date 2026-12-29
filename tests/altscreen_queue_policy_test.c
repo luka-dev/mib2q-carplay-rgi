@@ -17,7 +17,13 @@ int av_sink_frame_ex(const uint8_t *b, uint32_t n, uint64_t t, const alt_frame_m
 }
 void av_sink_session_end(void) {}
 int av_sink_loader_ready(void) { return 0; }
+int av_sink_output_stalled(void) { return 0; }
 int av_sink_video_ready(void) { return 1; }
+void av_sink_present_snapshot(int *v, int *l, int *s) {
+    if (v) *v = 1;
+    if (l) *l = 0;
+    if (s) *s = 0;
+}
 const char *av_sink_omx_stage(void) { return 0; }
 void av_sink_fatal_exit(int code, const char *reason) {
     /* test seam: remember the last watchdog death instead of exiting */

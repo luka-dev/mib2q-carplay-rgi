@@ -130,8 +130,9 @@ struct screen_egl_present {
     GLuint logo_texture, sig_texture;
     pthread_t loader_thread;
     volatile int loader_thread_started;
-    volatile int loader_stop;
-    volatile int loader_exited;
+    int loader_stop;   /* atomic: stop must not wait on a wedged GL lock */
+    int loader_exited; /* atomic: signals that the loader has left EGL */
+    uint64_t loader_min_hold_ns;
     volatile uint64_t loader_hold_until_ns;
     int loader_stream_pending;
     unsigned long loader_frames;
@@ -956,11 +957,7 @@ static uint64_t ep_monotonic_ns(void) {
 }
 
 static int ep_loader_should_stop(screen_egl_present_t *p) {
-    int stop;
-    pthread_mutex_lock(&p->gl_lock);
-    stop = p->loader_stop;
-    pthread_mutex_unlock(&p->gl_lock);
-    return stop;
+    return __atomic_load_n(&p->loader_stop, __ATOMIC_ACQUIRE);
 }
 
 /* GL context current, gl_lock held. No allocation and no video copy. */
@@ -1006,7 +1003,7 @@ static int ep_loader_frame(screen_egl_present_t *p, uint64_t elapsed_ms) {
                           p->loader_show_signature);
 
     pthread_mutex_lock(&p->gl_lock);
-    if (p->loader_stop) {
+    if (ep_loader_should_stop(p)) {
         pthread_mutex_unlock(&p->gl_lock);
         return 1;
     }
@@ -1049,20 +1046,27 @@ out:
 
 #define EP_LOADER_DEFAULT_MIN_MS 1000ULL
 
-static uint64_t ep_loader_min_hold_ns(void) {
+/* Read both settings once for this loader. Only the cosmetic hold and
+ * transition are optional: every mode posts a fresh waiting frame. */
+static void ep_configure_loader(screen_egl_present_t *p) {
+    const char *mode = getenv("ALTSCREEN_LOADER_MODE");
+    int instant = mode && strcmp(mode, "instant") == 0;
+    int fast = mode && strcmp(mode, "fast") == 0;
+    uint64_t hold_ms = fast || instant ? 0 : EP_LOADER_DEFAULT_MIN_MS;
     const char *env = getenv("ALTSCREEN_LOADER_MIN_MS");
+    /* Preserve the explicit duration override independently of the flight. */
     if (env && *env) {
         long v = atol(env);
-        if (v >= 0) return (uint64_t)v * 1000000ULL;
+        if (v >= 0) hold_ms = (uint64_t)v;
     }
-    return EP_LOADER_DEFAULT_MIN_MS * 1000000ULL;
+    p->loader_min_hold_ns = hold_ms * 1000000ULL;
+    p->transition_pending = !instant;
 }
 
 static void ep_arm_loader_hold(screen_egl_present_t *p) {
     uint64_t now = ep_monotonic_ns();
-    uint64_t hold = ep_loader_min_hold_ns();
-    if (p && now != 0 && hold != 0)
-        p->loader_hold_until_ns = now + hold;
+    p->loader_hold_until_ns = now && p->loader_min_hold_ns
+        ? now + p->loader_min_hold_ns : 0;
 }
 
 /* The waiting loader stops completely before the first video draw. Preserve
@@ -1081,12 +1085,12 @@ static void *ep_loader_thread_main(void *context) {
 
         if (ep_loader_frame(p, elapsed_ms) == 1) break;
         uint64_t end = ep_monotonic_ns();
-        uint64_t remaining = __sync_fetch_and_add(&p->loader_stream_pending, 0)
+        uint64_t remaining = __atomic_load_n(&p->loader_stream_pending, __ATOMIC_RELAXED)
             ? alt_loader_decode_remaining_ns(now, end)
             : alt_frame_remaining_ns(now, end);
         if (remaining) {
             uint64_t sleep_end = end + remaining;
-            while (!__sync_fetch_and_add(&p->loader_stop, 0)) {
+            while (!ep_loader_should_stop(p)) {
                 uint64_t cur = ep_monotonic_ns();
                 if (!cur || cur >= sleep_end) break;
                 uint64_t step = sleep_end - cur;
@@ -1096,9 +1100,7 @@ static void *ep_loader_thread_main(void *context) {
             }
         }
     }
-    __sync_synchronize();
-    p->loader_exited = 1;
-    __sync_synchronize();
+    __atomic_store_n(&p->loader_exited, 1, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -1112,13 +1114,16 @@ int screen_egl_present_start_loader(screen_egl_present_t *p) {
     }
     const char *disable_signature = getenv("DISABLE_SIGNATURE");
     p->loader_show_signature = !disable_signature || strcmp(disable_signature, "1") != 0;
-    p->transition_pending=1;
+    ep_configure_loader(p);
     p->transition_active=0;
     p->transition_started_ns=0;
     p->transition_work_ns=p->transition_max_ns=0;
     p->transition_frames=0;
-    p->loader_stop = 0;
-    p->loader_exited = 0;
+    __atomic_store_n(&p->loader_stop, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&p->loader_exited, 0, __ATOMIC_RELAXED);
+    /* An early OMX_Init failure can stop the loader without clearing pending.
+     * The next stream must arm its own deadline after hardware settle. */
+    __atomic_store_n(&p->loader_stream_pending, 0, __ATOMIC_RELAXED);
     p->loader_frames = 0;
     p->loader_failures = 0;
     p->loader_first_logged = 0;
@@ -1131,7 +1136,7 @@ int screen_egl_present_start_loader(screen_egl_present_t *p) {
     pthread_mutex_lock(&p->gl_lock);
     result = pthread_create(&p->loader_thread, NULL, ep_loader_thread_main, p);
     if (result == 0) p->loader_thread_started = 1;
-    else p->loader_exited = 1;
+    else __atomic_store_n(&p->loader_exited, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&p->gl_lock);
     if (result != 0)
         fprintf(stderr,
@@ -1143,7 +1148,8 @@ int screen_egl_present_start_loader(screen_egl_present_t *p) {
 void screen_egl_present_set_stream_pending(screen_egl_present_t *p, int pending) {
     int was_pending;
     if (!p) return;
-    was_pending=__sync_lock_test_and_set(&p->loader_stream_pending, pending ? 1 : 0);
+    was_pending = __atomic_exchange_n(&p->loader_stream_pending, pending ? 1 : 0,
+                                      __ATOMIC_RELAXED);
     /* One deadline per incoming stream, including a persistent idle loader.
      * Source attachment calls this again: it must not prolong the UX hold. */
     if (pending && !was_pending && p->loader_thread_started)
@@ -1165,18 +1171,18 @@ void screen_egl_present_stop_loader(screen_egl_present_t *p) {
     int started;
     uint64_t deadline;
     if (!p || !p->gl_lock_initialized) return;
-    if (!p->loader_thread_started && p->loader_stop) return;
+    if (!p->loader_thread_started && ep_loader_should_stop(p)) return;
 
     /* Do not take gl_lock to request stop: the loader deliberately holds that
      * lock across eglSwapBuffers(), and an Adreno/WFD wedge there would block
      * this caller forever before a timeout could even start. */
     started = p->loader_thread_started;
-    __sync_lock_test_and_set(&p->loader_stop, 1);
+    __atomic_store_n(&p->loader_stop, 1, __ATOMIC_RELEASE);
     thread = p->loader_thread;
     if (!started) return;
 
     deadline = ep_monotonic_ns() + ALT_LOADER_STOP_WAIT_MS * 1000000ULL;
-    while (!p->loader_exited) {
+    while (!__atomic_load_n(&p->loader_exited, __ATOMIC_ACQUIRE)) {
         uint64_t now = ep_monotonic_ns();
         struct timespec pause = { 0, 1L * 1000000L };
         if (now == 0 || now >= deadline) {
@@ -1189,7 +1195,6 @@ void screen_egl_present_stop_loader(screen_egl_present_t *p) {
         }
         nanosleep(&pause, NULL);
     }
-    __sync_synchronize();
     /* The terminal flag makes this a collection-only join. */
     pthread_join(thread, NULL);
     pthread_mutex_lock(&p->gl_lock);

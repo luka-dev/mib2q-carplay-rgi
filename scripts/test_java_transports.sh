@@ -25,6 +25,7 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/SoundProcessingProfilesTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsJumpTest.java" \
     "$PROJECT_DIR/tests/HuTimePresentationTest.java" \
+    "$PROJECT_DIR/tests/NativeRouteStopTest.java" \
     "$PROJECT_DIR/tests/VehicleFuelSearchTest.java" \
     "$PROJECT_DIR/tests/GatedPhoneCallTest.java" \
     "$PROJECT_DIR/tests/CockpitContactNameTest.java" \
@@ -79,6 +80,9 @@ for variant in us eu cn cn1301 cn1404; do
     JAVA \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         HuTimePresentationTest
+    JAVA \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
+        com.luka.carplay.rgd.NativeRouteStopTest
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         com.luka.carplay.core.VehicleFuelSearchTest
@@ -141,6 +145,7 @@ for variant in us eu cn cn1301 cn1404; do
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         AppLinksPresetTest
 done
+bash "$PROJECT_DIR/tests/test_applinks_persistence.sh"
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar" -d "$TEST_DIR" \
     "$PROJECT_DIR/tests/CarplayBusTransportTest.java" \
     "$PROJECT_DIR/tests/RendererServerTransportTest.java" \

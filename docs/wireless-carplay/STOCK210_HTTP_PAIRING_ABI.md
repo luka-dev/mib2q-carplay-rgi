@@ -102,6 +102,26 @@ write=`Control-Read-Encryption-Key`, both with `Control-Salt`, from the complete
 Verify context. The SDK's 64x64 ChaCha/Poly1305 transport owns record framing and
 nonces. Global libc read/write are not interposed.
 
+<a id="pairing-gate"></a>
+
+## 🔐 Pairing gate
+
+Stock 210.81 dispatches every route without asking for pairing. The hook answers
+403 on a connection that has not completed Verify, before stock sees the request.
+The SDK 280 source does the same when pairing is required
+(`AirPlayReceiverServer.c`, "Reject requests except").
+
+| Request before Verify | Answer |
+|---|---|
+| `/pair-setup`, `/pair-verify` | Handled by the hook |
+| `GET /info` without a body | Stock; the receiver bridge uses it over loopback as its readiness probe |
+| `SETUP` while the receiver drains | 503 |
+| Anything else, `GET /info` with a body included | 403 |
+
+The first refusal of a connection is logged as `refused before pairing`. iOS 26.1
+and 27 [skip the public `/info` fetch](IOS_WIRELESS_SESSION_GATES.md#3-info-does-not-rescue-a-legacy-only-receiver-before-pairing)
+for CarPlay, according to the static analysis. The gate has not been tried with an iPhone.
+
 <a id="stock-mfi-seam"></a>
 
 ## 🔐 Stock MFi seam

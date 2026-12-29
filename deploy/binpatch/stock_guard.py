@@ -117,7 +117,12 @@ def _sha256_bytes(data):
 
 
 def _si_has_our_patch(data):
-    """True if data carries any CarPlay SI launcher, re-arm, fallback, or torn site word."""
+    """True if data carries any CarPlay SI launcher, re-arm, fallback, or torn patched word.
+
+    Uses positive word-level detection of our patched instructions rather than
+    rejecting arbitrary stock mismatches, so untested pure-stock MHI2Q builds
+    with a different branch offset or register layout still pass preflight.
+    """
     if SI_LAUNCHER in data or SI_OLD_LAUNCHER in data:
         return True
     if (SI_REARM_PRE + SI_REARM_NEW + SI_REARM_POST) in data:
@@ -126,15 +131,31 @@ def _si_has_our_patch(data):
         return True
     ra = _find_once(data, SI_REARM_PRE + SI_REARM_OLD + SI_REARM_POST)
     if ra >= 20 and (ra & 3) == 0 and data[ra - 20:ra - 12] == SI_REARM_FLAG_GUARD:
-        if _si_stock_flag_old(data, ra) is None:
-            return True
+        for k in range(0, len(SI_REARM_FLAG_NEW), 4):
+            if data[ra - 12 + k:ra - 8 + k] == SI_REARM_FLAG_NEW[k:k + 4]:
+                return True
     sp_at = _find_once(data, SI_SWITCHPORT_ANCHOR)
     if sp_at >= 0x74 and (sp_at & 3) == 0 and sp_at + 0x2a4 <= len(data):
-        if _si_stock_setup_old(data, sp_at) is None:
-            return True
-        for rel, s_old, _ in SI_SWITCHPORT_SITES:
-            if data[sp_at + rel:sp_at + rel + len(s_old)] != s_old:
+        setup_at = sp_at + SI_SWITCHPORT_SETUP_REL
+        # Words 3..8 of SI_SWITCHPORT_SETUP_NEW are unique patched instructions.
+        for k in range(12, len(SI_SWITCHPORT_SETUP_NEW), 4):
+            if data[setup_at + k:setup_at + k + 4] == SI_SWITCHPORT_SETUP_NEW[k:k + 4]:
                 return True
+        # Words 0..2 are stock words 1..3 shifted down by 4B; any torn subset
+        # touching only words 0..2 leaves an adjacent duplicate at its highest index.
+        for k in (0, 4, 8):
+            w = SI_SWITCHPORT_SETUP_NEW[k:k + 4]
+            if (data[setup_at + k:setup_at + k + 4] == w
+                    and data[setup_at + k + 4:setup_at + k + 8] == w):
+                return True
+        # Round-1 fallback words at +0x110..+0x117
+        if (data[sp_at + 0x110:sp_at + 0x114] == b'\xfc\xb0\x9d\xe5'
+                or data[sp_at + 0x114:sp_at + 0x118] == b'\xbb\xff\xff\xea'):
+            return True
+        for rel, _, s_new in SI_SWITCHPORT_SITES:
+            for k in range(0, len(s_new), 4):
+                if data[sp_at + rel + k:sp_at + rel + k + 4] == s_new[k:k + 4]:
+                    return True
     return False
 
 
@@ -278,9 +299,9 @@ def is_legacy_si_stock(si_path):
 
 def repair_legacy_si_stock(si_path, out_path):
     """Write exact pure stock reconstructed from a legacy 4-byte .carplay-stock and verify."""
-    stock_path = si_path + '.carplay-stock'
-    if not _is_regular(stock_path) or not _is_regular(si_path):
+    if not is_legacy_si_stock(si_path):
         return False
+    stock_path = si_path + '.carplay-stock'
     try:
         with open(stock_path, 'rb') as f:
             bak = f.read()

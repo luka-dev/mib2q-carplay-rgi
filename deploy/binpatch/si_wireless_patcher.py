@@ -273,15 +273,22 @@ def parse_elf32(raw):
         raise ValueError('not an ARM32 ET_EXEC')
     e_phoff, e_shoff = struct.unpack_from('<II', raw, 28)
     e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHHHH', raw, 42)
-    if e_phentsize != 32 or e_phnum < 4:
+    if e_phentsize != 32 or e_phnum < 4 or e_phoff + e_phnum * 32 > len(raw):
         raise ValueError('unexpected PHDR layout')
     phdrs = [list(struct.unpack_from('<8I', raw, e_phoff + i * 32)) for i in range(e_phnum)]
     secs = {}
     shdrs = []
     if e_shoff and e_shnum and e_shentsize == 40:
+        if e_shstrndx >= e_shnum or e_shoff + e_shnum * 40 > len(raw):
+            raise ValueError('truncated section headers')
         shdrs = [struct.unpack_from('<10I', raw, e_shoff + i * 40) for i in range(e_shnum)]
-        shstr = raw[shdrs[e_shstrndx][4]:shdrs[e_shstrndx][4] + shdrs[e_shstrndx][5]]
+        shstr_sh = shdrs[e_shstrndx]
+        if shstr_sh[4] + shstr_sh[5] > len(raw):
+            raise ValueError('truncated shstrtab')
+        shstr = raw[shstr_sh[4]:shstr_sh[4] + shstr_sh[5]]
         for sh in shdrs:
+            if sh[1] != 8 and sh[4] + sh[5] > len(raw):
+                raise ValueError('truncated section data')
             end = shstr.find(b'\x00', sh[0])
             nm = shstr[sh[0]:end].decode('ascii') if end >= sh[0] else ''
             if nm:
@@ -464,23 +471,32 @@ def resolve_si(raw):
     if len(plt_vals) != len(want_plt):
         return None, 'missing UnicodeString8 PLT symbols'
 
-    # 4. Resolve job_alloc via .rel.dyn GOT slot of FakeConnectJob vtable
+    # 4. Resolve job_alloc via .rel.dyn GOT slot of FakeConnectJob vtable, and
+    # verify CONNECTION_FLAG_REPORT_CARPLAY_SUPPORTED == 0x40 when replacing the GOT load.
     rd = secs['.rel.dyn']
     got_va = secs['.got'][3]
     ztv_got = None
+    flag_sym_va = None
+    want_flag_got = (got_va + flag_lit) & 0xFFFFFFFF if flag_lit is not None else None
     for off in range(rd[4], rd[4] + rd[5], 8):
         r_off, r_info = struct.unpack_from('<II', raw, off)
         if (r_info & 0xFF) != 21:  # R_ARM_GLOB_DAT
             continue
         sym_idx = r_info >> 8
-        ni = struct.unpack_from('<I', raw, ds[4] + sym_idx * ds[9])[0]
+        ni, val = struct.unpack_from('<II', raw, ds[4] + sym_idx * ds[9])
         end = strtab.find(b'\x00', ni)
         nm = strtab[ni:end].decode('ascii') if end >= ni else ''
         if nm == '_ZTVN10smartphone40CControllerInternalJob_FakeConnectDeviceE':
             ztv_got = r_off
-            break
+        elif (want_flag_got is not None and r_off == want_flag_got
+              and nm == '_ZN10smartphone27CTypesSmartphoneIntegration40CONNECTION_FLAG_REPORT_CARPLAY_SUPPORTEDE'):
+            flag_sym_va = val
     if ztv_got is None:
         return None, 'missing FakeConnectJob vtable GOT entry'
+    if want_flag_got is not None:
+        flag_fo = v2f(loads, flag_sym_va) if flag_sym_va is not None else None
+        if flag_fo is None or raw[flag_fo] != 0x40:
+            return None, 'CARPLAY_SUPPORTED flag constant != 0x40'
 
     # Find FakeConnectJob::ctor by locating GOT offset (ztv_got - got_va) in literal pool
     # of a function that sets vtable+8 and is NOT job_dtor0 / job_delete.

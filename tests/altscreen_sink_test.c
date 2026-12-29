@@ -216,6 +216,312 @@ static void fatal_hardening(void) {
     clear_fatal_state();
 }
 
+static OMX_BUFFERHEADERTYPE *sync_fbd_buf;
+static OMX_ERRORTYPE submit_with_sync_fbd(OMX_HANDLETYPE h, OMX_BUFFERHEADERTYPE *b) {
+    OMX_ERRORTYPE rc = submit(h, b);
+    if (rc == OMX_ErrorNone && sync_fbd_buf)
+        _OnFillDone(h, &g_ss, sync_fbd_buf);
+    return rc;
+}
+static OMX_ERRORTYPE submit_with_sync_omx_err(OMX_HANDLETYPE h, OMX_BUFFERHEADERTYPE *b) {
+    OMX_ERRORTYPE rc = submit(h, b);
+    if (rc == OMX_ErrorNone)
+        _OnEvent(h, &g_ss, OMX_EventError, (OMX_U32)OMX_ErrorUndefined, 0, NULL);
+    return rc;
+}
+static volatile int poll_race_stop;
+static void *poll_snapshot_race_thread(void *unused) {
+    (void)unused;
+    while (!__atomic_load_n(&poll_race_stop, __ATOMIC_ACQUIRE)) {
+        int r = 0, l = 0, s = 0;
+        av_sink_present_snapshot(&r, &l, &s);
+        assert(!(s && !r));
+        (void)av_sink_output_stalled();
+    }
+    return NULL;
+}
+
+static void silent_output_stall(void) {
+    const uint8_t idr[]    = {0, 0, 0, 1, 0x65, 0x55};
+    const uint8_t pframe[] = {0, 0, 0, 1, 0x41, 0x66};
+    const uint8_t aud[]    = {0, 0, 0, 1, 0x09, 0x10};
+    OMX_BUFFERHEADERTYPE b = {0};
+    OMX_BUFFERHEADERTYPE *out[] = {&b};
+    ScreenSink saved = g_ss;
+
+    g_ss.outBufs = out;
+    g_ss.nOutBufs = 1;
+    g_ss.winReady = g_ss.running = g_ss.started = 1;
+    g_ss.callbacksClosing = g_ss.omxError = g_ss.presentStop = 0;
+    g_ss.bitstreamStallArmed = 0;
+    g_ss.presentRecoveryPending = 0;
+    g_ss.presentFlightActive = 0;
+    g_ss.needsIDR = 0;
+    g_ss.fedConfig = 1;
+    g_ss.outputFilled = g_ss.outputNonEmptyFilled = g_ss.outputEmptyFilled = 0;
+    g_ss.outputPosted = 0;
+    g_ss.presentationHealthy = 0;
+    g_ss.silentRestartAtMs = 0;
+    g_ss.loaderHoldStartedMs = g_ss.loaderHoldUntilMs = 0;
+    _ClearSilentStallLocked(&g_ss);
+    gpu_block = 0;
+    gpu_error = 0;
+    transition_until_present = 0;
+    b.nFlags = 0;
+    b.nFilledLen = 1024;
+    assert(_StartPresentThread(&g_ss) == 0);
+
+    /* Seed one valid presented picture (post-flight steady state). */
+    present_and_wait(&b);
+    assert(g_ss.outputNonEmptyFilled == 1 && g_ss.outputPosted == 1 &&
+           av_sink_video_ready() && !av_sink_output_stalled());
+
+    /* (1) Stage 1 soft stall: 11 pics even after >2s do NOT arm; 12th pic + >=2s arms
+     *     soft stall while preserving av_sink_video_ready() == 1 (no Java VIDEO_OFF). */
+    for (unsigned i = 0; i < 11; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    g_ss.silentStallSinceMs = _NowMs() - 2500ULL;
+    assert(!av_sink_output_stalled() && av_sink_video_ready() && !g_ss.omxError);
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(av_sink_output_stalled() && av_sink_video_ready() && !g_ss.omxError);
+
+    /* (2) Empty FBD (nFilledLen == 0) and non-picture AUD do NOT clear or advance stall. */
+    b.nFilledLen = 0;
+    present_and_wait(&b);
+    assert(g_ss.outputEmptyFilled == 1 && av_sink_output_stalled());
+    assert(av_sink_frame(aud, sizeof(aud), 1000) == 0);
+    assert(g_ss.silentStallSoftPics == 0);
+
+    /* (3) Valid non-empty FBD immediately clears soft stall without omxError. */
+    b.nFilledLen = 1024;
+    present_and_wait(&b);
+    assert(!av_sink_output_stalled() && g_ss.silentStallPics == 0 && !g_ss.omxError);
+
+    /* (4) Synchronous non-empty FBD during OMX_EmptyThisBuffer never counts as unanswered. */
+    sync_fbd_buf = &b;
+    component.EmptyThisBuffer = submit_with_sync_fbd;
+    for (unsigned i = 0; i < 15; ++i) {
+        unsigned target = recycled + 1;
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+        wait_recycled(target);
+    }
+    component.EmptyThisBuffer = submit;
+    sync_fbd_buf = NULL;
+    assert(g_ss.silentStallPics == 0 && !av_sink_output_stalled() && !g_ss.omxError);
+
+    /* (5) Idle-gap reset (>1500 ms) and idle expiry on av_sink_output_stalled(). */
+    for (unsigned i = 0; i < 11; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    g_ss.silentStallSinceMs = _NowMs() - 2500ULL;
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(av_sink_output_stalled());
+    g_ss.silentStallLastPicMs = _NowMs() - (ALT_SILENT_STALL_GAP_MS + 10ULL);
+    assert(!av_sink_output_stalled() && !g_ss.silentStallSoft && g_ss.silentStallPics == 0);
+
+    for (unsigned i = 0; i < 10; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    g_ss.silentStallLastPicMs = _NowMs() - (ALT_SILENT_STALL_GAP_MS + 10ULL);
+    for (unsigned i = 0; i < 10; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(g_ss.silentStallPics == 10 && !av_sink_output_stalled());
+    _ClearSilentStallLocked(&g_ss);
+
+    /* (6) Flight-active exclusion: never arms during Apple flight. */
+    g_ss.presentFlightActive = 1;
+    for (unsigned i = 0; i < 15; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(g_ss.silentStallPics == 0 && !av_sink_output_stalled());
+    g_ss.presentFlightActive = 0;
+
+    /* (7) Stage 2 hard escalation: 12 more pics + >=3000 ms after soft -> returns -1
+     *     immediately on the triggering picture, latches omxError, arms 30s cooldown. */
+    for (unsigned i = 0; i < 11; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    g_ss.silentStallSinceMs = _NowMs() - 2500ULL;
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(av_sink_output_stalled());
+    for (unsigned i = 0; i < 11; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    g_ss.silentStallSoftSinceMs = _NowMs() - 3100ULL;
+    assert(av_sink_frame(idr, sizeof(idr), 1000) < 0);
+    assert(g_ss.omxError && !g_ss.silentStallSoft &&
+           g_ss.silentRestartAtMs != 0 && g_ss.silentStallSoftIdrs == 1);
+
+    /* (8) 30 s cooldown across reconnects: keeps soft recovery active, suppresses second
+     *     hard restart until cooldown expires, then restarts on fresh input. */
+    g_ss.omxError = 0;
+    _ClearSilentStallLocked(&g_ss);
+    for (unsigned i = 0; i < 11; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    g_ss.silentStallSinceMs = _NowMs() - 2500ULL;
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(av_sink_output_stalled());
+    for (unsigned i = 0; i < 11; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    g_ss.silentStallSoftSinceMs = _NowMs() - 3100ULL;
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(!g_ss.omxError && av_sink_output_stalled() && g_ss.silentRestartCooldownLogged);
+    g_ss.silentRestartAtMs = _NowMs() - (ALT_SILENT_RESTART_COOLDOWN_MS + 10ULL);
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) < 0 && g_ss.omxError);
+
+    /* (9) Startup before first FBD: protected during loader hold & single static IDR;
+     *     hard-restarts after 12 pics + >=5000 ms once loader hold has expired. */
+    g_ss.omxError = 0;
+    g_ss.outputFilled = g_ss.outputNonEmptyFilled = g_ss.outputEmptyFilled = 0;
+    g_ss.outputPosted = 0;
+    g_ss.presentationHealthy = 0;
+    g_ss.needsIDR = 1;
+    g_ss.silentRestartAtMs = 0;
+    _ClearSilentStallLocked(&g_ss);
+    g_ss.loaderHoldStartedMs = _NowMs();
+    g_ss.loaderHoldUntilMs = _NowMs() + 5000ULL;
+    assert(av_sink_frame(idr, sizeof(idr), 1000) == 0 && !g_ss.needsIDR);
+    for (unsigned i = 0; i < 15; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(g_ss.silentStallPics == 0 && !g_ss.omxError);
+    g_ss.loaderHoldUntilMs = 0;
+    assert(av_sink_frame(idr, sizeof(idr), 1000) == 0);
+    g_ss.silentStallSinceMs = _NowMs() - 6000ULL;
+    assert(g_ss.silentStallPics == 1 && !g_ss.omxError); /* single static IDR protected */
+    for (unsigned i = 0; i < 10; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(!g_ss.omxError);
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) < 0 && g_ss.omxError);
+
+    /* (10) Bitstream-stall idle-gap rebase: StreamCorrupt + 1 P + 20 s idle + IDR must
+     *      NOT kill the recovery IDR before asynchronous decode can run. */
+    g_ss.omxError = 0;
+    g_ss.outputNonEmptyFilled = 1;
+    g_ss.outputPosted = 1;
+    g_ss.presentationHealthy = 1;
+    g_ss.bitstreamStallArmed = 0;
+    g_ss.bitstreamStallSinceMs = 0;
+    g_ss.bitstreamStallLastPicMs = 0;
+    _ClearSilentStallLocked(&g_ss);
+    _OnEvent(&component, &g_ss, OMX_EventError, (OMX_U32)OMX_ErrorStreamCorrupt, 0, NULL);
+    assert(g_ss.bitstreamStallArmed && !g_ss.omxError);
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0 && !g_ss.omxError);
+    assert(g_ss.bitstreamStallSinceMs != 0 && g_ss.bitstreamStallLastPicMs != 0);
+    g_ss.bitstreamStallSinceMs = _NowMs() - 20000ULL;
+    g_ss.bitstreamStallLastPicMs = _NowMs() - 20000ULL;
+    assert(av_sink_frame(idr, sizeof(idr), 1000) == 0 && !g_ss.omxError);
+    /* (10b) A 2nd unanswered recovery IDR >2s later in a static scene MUST NOT
+     *       rebase indefinitely — restart the dead decoder instead. */
+    g_ss.bitstreamStallSinceMs = _NowMs() - 2100ULL;
+    g_ss.bitstreamStallLastPicMs = _NowMs() - 2100ULL;
+    assert(av_sink_frame(idr, sizeof(idr), 1000) < 0 && g_ss.omxError);
+
+    /* (11) Failed first post + no further FBD: after the failed draw returns
+     *      (GPUfails=1, healthy=0, pending=0, presentGpuInFlight=0), the
+     *      conservative hard-only watch catches a stalled decoder (12 pics + 5s),
+     *      while an in-progress GPU draw (presentGpuInFlight=1) stays excluded. */
+    g_ss.omxError = 0;
+    g_ss.bitstreamStallArmed = 0;
+    g_ss.outputFilled = g_ss.outputNonEmptyFilled = g_ss.outputEmptyFilled = 0;
+    g_ss.outputPosted = 0;
+    g_ss.presentConsecutiveFails = 0;
+    g_ss.presentRecoveryPending = 0;
+    g_ss.presentationHealthy = 0;
+    g_ss.silentRestartAtMs = 0;
+    _ClearSilentStallLocked(&g_ss);
+    gpu_error = 1;
+    b.nFilledLen = 1024;
+    present_and_wait(&b);
+    gpu_error = 0;
+    assert(g_ss.outputNonEmptyFilled == 1 && g_ss.outputPosted == 0 &&
+           !g_ss.presentationHealthy && !g_ss.presentRecoveryPending &&
+           !g_ss.presentGpuInFlight && g_ss.presentCount == 0);
+    pthread_mutex_lock(&g_ss.lock);
+    g_ss.presentGpuInFlight = 1;
+    pthread_mutex_unlock(&g_ss.lock);
+    for (unsigned i = 0; i < 15; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    assert(g_ss.silentStallPics == 0 && !g_ss.omxError);
+    pthread_mutex_lock(&g_ss.lock);
+    g_ss.presentGpuInFlight = 0;
+    pthread_mutex_unlock(&g_ss.lock);
+    for (unsigned i = 0; i < 11; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    /* An empty FBD (nFilledLen == 0) must NOT reset the unhealthy stall watch. */
+    b.nFilledLen = 0;
+    present_and_wait(&b);
+    b.nFilledLen = 1024;
+    assert(g_ss.silentStallPics == 11);
+    g_ss.silentStallSinceMs = _NowMs() - 5100ULL;
+    assert(av_sink_frame(idr, sizeof(idr), 1000) < 0 && g_ss.omxError);
+
+    /* (12) Post-StreamCorrupt failed draw: 1 valid FBD disarms bitstream recovery,
+     *      its GPU draw fails once (healthy=0, pending=0), then no further FBD ->
+     *      unhealthy hard-only watch catches it instead of stalling forever. */
+    g_ss.omxError = 0;
+    g_ss.presentConsecutiveFails = 0;
+    g_ss.presentRecoveryPending = 0;
+    g_ss.presentationHealthy = 1;
+    g_ss.outputPosted = 1;
+    g_ss.silentRestartAtMs = 0;
+    g_ss.inputReturned = g_ss.inputSubmitted;
+    _ClearSilentStallLocked(&g_ss);
+    _OnEvent(&component, &g_ss, OMX_EventError, (OMX_U32)OMX_ErrorStreamCorrupt, 0, NULL);
+    assert(g_ss.bitstreamStallArmed && !g_ss.presentationHealthy);
+    g_ss.inputSubmitted++;
+    gpu_error = 1;
+    present_and_wait(&b);
+    gpu_error = 0;
+    assert(!g_ss.bitstreamStallArmed && !g_ss.presentationHealthy && !g_ss.presentRecoveryPending);
+    for (unsigned i = 0; i < 11; ++i)
+        assert(av_sink_frame(pframe, sizeof(pframe), 1000) == 0);
+    g_ss.silentStallSinceMs = _NowMs() - 5100ULL;
+    assert(av_sink_frame(pframe, sizeof(pframe), 1000) < 0 && g_ss.omxError);
+
+    /* (13) Synchronous OMX error latched during CODECCONFIG submission returns -1
+     *      immediately instead of waiting for the next picture. */
+    {
+        const uint8_t cfg[] = {0, 0, 0, 1, 0x67, 0x11, 0, 0, 1, 0x68, 0x22};
+        g_ss.omxError = 0;
+        g_ss.configLen = 0;
+        g_ss.fedConfig = 0;
+        g_ss.needsIDR = 1;
+        component.EmptyThisBuffer = submit_with_sync_omx_err;
+        assert(av_sink_frame(cfg, sizeof(cfg), 1000) < 0 && g_ss.omxError);
+        component.EmptyThisBuffer = submit;
+    }
+
+    /* (14) Concurrent control-thread snapshot vs _Teardown reset (TSan coverage). */
+    {
+        pthread_t poller;
+        g_ss.omxError = 0;
+        g_ss.presentationHealthy = 1;
+        g_ss.silentStallSoft = 1;
+        g_ss.silentStallLastPicMs = _NowMs();
+        __atomic_store_n(&poll_race_stop, 0, __ATOMIC_RELEASE);
+        assert(pthread_create(&poller, NULL, poll_snapshot_race_thread, NULL) == 0);
+        for (unsigned iter = 0; iter < 50; ++iter) {
+            pthread_mutex_lock(&g_ss.lock);
+            g_ss.callbacksClosing = 0;
+            g_ss.started = g_ss.running = 1;
+            g_ss.presentationHealthy = 1;
+            g_ss.silentStallSoft = 1;
+            g_ss.silentStallLastPicMs = _NowMs();
+            pthread_mutex_unlock(&g_ss.lock);
+            _DrainCallbacksAndPresenter(&g_ss);
+            pthread_mutex_lock(&g_ss.lock);
+            _ClearSilentStallLocked(&g_ss);
+            g_ss.started = 0;
+            g_ss.presentationHealthy = 0;
+            pthread_mutex_unlock(&g_ss.lock);
+        }
+        __atomic_store_n(&poll_race_stop, 1, __ATOMIC_RELEASE);
+        pthread_join(poller, NULL);
+    }
+
+    _DrainCallbacksAndPresenter(&g_ss);
+    g_ss = saved;
+    pthread_mutex_destroy(&g_ss.lock);
+    pthread_mutex_init(&g_ss.lock, NULL);
+    pthread_cond_destroy(&g_ss.cond);
+    _CondInit(&g_ss.cond);
+}
+
 int main(void) {
     const uint8_t config[] = {0,0,0,1,0x67,0x11,0,0,1,0x68,0x22};
     const uint8_t next_config[] = {0,0,0,1,0x67,0x33,0,0,1,0x68,0x44};
@@ -311,6 +617,7 @@ int main(void) {
     presentation_queue();
     presentation_faults();
     presentation_corrupt_output();
+    silent_output_stall();
     fatal_hardening();
 
     /* State notifications without a returned buffer must not extend the input

@@ -8,6 +8,69 @@ find_mp() {
     return 1
 }
 
+# One installer or uninstaller at a time: clean_leftovers would delete the other one's files.
+# /tmp is RAM, so a power cut never leaves this lock behind. Use atomic mkdir so two
+# concurrent runs cannot both pass a stale-PID check.
+RUN_LOCK=${STOCK_TMP%/}/carplay_installer.lock
+single_run() {
+    _try=0
+    while ! mkdir "$RUN_LOCK" 2>/dev/null; do
+        if [ ! -d "$RUN_LOCK" ]; then
+            echo "FAILED: cannot create installer lock $RUN_LOCK - nothing was changed"
+            return 1
+        fi
+        if [ -f "$RUN_LOCK/pid" ]; then
+            _pid=$(cat "$RUN_LOCK/pid" 2>/dev/null)
+            if [ -n "$_pid" ]; then
+                if [ "$_pid" != $$ ] && kill -0 "$_pid" 2>/dev/null; then
+                    echo "FAILED: another CarPlay install or uninstall is still running - nothing was changed"
+                    return 1
+                fi
+                if mkdir "${RUN_LOCK}.reclaim" 2>/dev/null; then
+                    _pid2=$(cat "$RUN_LOCK/pid" 2>/dev/null)
+                    if [ -n "$_pid2" ] && { [ "$_pid2" = $$ ] || ! kill -0 "$_pid2" 2>/dev/null; }; then
+                        rm -rf "$RUN_LOCK"
+                    fi
+                    rmdir "${RUN_LOCK}.reclaim" 2>/dev/null || true
+                fi
+            fi
+        fi
+        _try=$((_try + 1))
+        if [ "$_try" -ge 5 ]; then
+            echo "FAILED: another CarPlay install or uninstall is still running - nothing was changed"
+            return 1
+        fi
+        sleep 1
+    done
+    if ! (echo $$ > "$RUN_LOCK/pid.$$" && mv -f "$RUN_LOCK/pid.$$" "$RUN_LOCK/pid"); then
+        rm -rf "$RUN_LOCK"
+        echo "FAILED: cannot write installer lock $RUN_LOCK/pid - nothing was changed"
+        return 1
+    fi
+    trap 'rm -rf "$RUN_LOCK"' 0
+}
+
+# Remove the temporary files of a run that lost power. They carry our own suffixes, and
+# no patched or backed-up file does. A left Wi-Fi lock would block every later install.
+clean_leftovers() {
+    _a=${APP_DIR%/}; _e=${ETC_DIR%/}
+    for _d in $_a/root $_a/root/hooks $_a/root/hooks/mfi $_a/root/si-wireless $_a/eso/bin/apps $_a/eso/lib \
+              $_a/eso/hmi/lsd/jars $_a/eso/hmi/lsd/images $_a/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh \
+              $_a/armle/lib/dll $_a/armle/usr/sbin $_e $_e/boot $_e/scripts $_e/eso/production $_e/acdb/mmx2_8064; do
+        for _l in $_d/*.carplay-new $_d/*.carplay-new.* $_d/*.carplay-chk $_d/*.carplay-prev8.* \
+                  $_d/*.carplay-stock.tmp.* $_d/*.carplay-stock.repair.* $_d/.carplay-stock-train.tmp.* \
+                  $_d/*.carplay-tmp.* $_d/*.carplay-scaf.* $_d/*.carplay-clean.*; do
+            [ -f "$_l" ] || continue
+            rm -f "$_l" && echo "  removed $_l (left by an interrupted run)"
+        done
+        for _l in $_d/*.carplay-install-lock; do
+            [ -d "$_l" ] || continue
+            rmdir "$_l" && echo "  removed $_l (left by an interrupted run)"
+        done
+    done
+    return 0
+}
+
 # ---- E2P / firmware / foreign-mod gates --------------------------------------
 e2p_bytes() {
     out=$STOCK_TMP/carplay_e2p.$$
