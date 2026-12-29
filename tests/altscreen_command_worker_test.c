@@ -869,6 +869,19 @@ int main(void) {
             alt_speed_limit_set(sl_before);
             expect_show_ui_total(shown, NULL);
         }
+        /* #218: the same for the traffic setting. */
+        {
+            int tr_before = alt_traffic_get();
+            uint64_t tr_seq = alt_ui_intent_get();
+            alt_traffic_set(tr_before == ALT_TRAFFIC_ON ? ALT_TRAFFIC_OFF : ALT_TRAFFIC_ON);
+            assert(alt_ui_intent_get() > tr_seq);
+            assert(alt_show_ui_url(1, ALT_ZONE_FULLSCREEN, off_left, "stale-traffic", 0, tr_seq) == ALT_CMD_SUPERSEDED);
+            tr_seq = alt_ui_intent_get();
+            alt_traffic_set(alt_traffic_get());
+            assert(alt_ui_intent_get() == tr_seq);
+            alt_traffic_set(tr_before);
+            expect_show_ui_total(shown, NULL);
+        }
 
         /* Round 2 P2: Zone change advances queue watermark even without enqueuing a new showUI,
          * rejecting an older fullscreen Right prime built before the zone change. */

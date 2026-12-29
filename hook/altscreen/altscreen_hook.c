@@ -1205,8 +1205,10 @@ static void alt_speed_limit_set(int v)
 static int alt_traffic_get(void) { return __atomic_load_n(&g_alt_traffic, __ATOMIC_ACQUIRE); }
 static void alt_traffic_set(int v)
 {
-    __atomic_store_n(&g_alt_traffic, v == ALT_TRAFFIC_ON ? ALT_TRAFFIC_ON : ALT_TRAFFIC_OFF,
-                     __ATOMIC_RELEASE);
+    int nv = v == ALT_TRAFFIC_ON ? ALT_TRAFFIC_ON : ALT_TRAFFIC_OFF;
+    /* Part of the cluster URL: bump like the speed limit, url_mode and layout. */
+    if (__atomic_exchange_n(&g_alt_traffic, nv, __ATOMIC_ACQ_REL) != nv)
+        (void)alt_ui_intent_bump();
 }
 static int alt_scale_get(void) { return __atomic_load_n(&g_alt_scale, __ATOMIC_ACQUIRE); }
 static void alt_scale_set(int v)
