@@ -1113,6 +1113,20 @@ impl Recovery {
             self.deferred = true;
         }
     }
+    /// The phone lost and regained Wi-Fi before the receiver noticed: the session still
+    /// counted as running is stale, so resume the offer as soon as it ends. If that
+    /// session survives, the offer waits for its end and still needs the phone to
+    /// report wireless CarPlay available then.
+    pub fn resume_after_end(&mut self, generation: u32) {
+        if self.generation == Some(generation)
+            && matches!(
+                self.stage,
+                Stage::AwaitingMedia | Stage::Connecting | Stage::Streaming | Stage::Draining
+            )
+        {
+            self.deferred = true;
+        }
+    }
     /// True while the current RFCOMM generation is in `Stage::Starting`.
     pub fn is_starting(&self, generation: u32) -> bool {
         self.generation == Some(generation) && self.stage == Stage::Starting

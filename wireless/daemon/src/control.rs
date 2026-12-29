@@ -301,6 +301,10 @@ pub struct ControlMachine<A: AuthProvider> {
     pending_peer_name: Option<String>,
     wireless_available: bool,
     wireless_refused: bool,
+    /// The phone reported wireless CarPlay unavailable (0x4E0D) on this link and has not
+    /// offered it again since.
+    wireless_lost: bool,
+    wireless_restored: bool,
     metadata: std::collections::VecDeque<Vec<u8>>,
     semantic: std::collections::VecDeque<Vec<u8>>,
     identification_published: bool,
@@ -321,6 +325,8 @@ impl<A: AuthProvider> ControlMachine<A> {
             pending_peer_name: None,
             wireless_available: false,
             wireless_refused: false,
+            wireless_lost: false,
+            wireless_restored: false,
             metadata: std::collections::VecDeque::new(),
             semantic: std::collections::VecDeque::new(),
             identification_published: false,
@@ -340,6 +346,11 @@ impl<A: AuthProvider> ControlMachine<A> {
     /// in 0x4300 (user declined or disabled Wireless CarPlay on the phone).
     pub fn take_wireless_refused(&mut self) -> bool {
         std::mem::take(&mut self.wireless_refused)
+    }
+    /// Returns true once after the phone reported wireless CarPlay available again
+    /// (0x4E0D) on a link where it had been lost.
+    pub fn take_wireless_restored(&mut self) -> bool {
+        std::mem::take(&mut self.wireless_restored)
     }
     /// Returns true once after a speculatively resumed Wi-Fi tunnel rolled back
     /// into a real Identify/Auth handshake because the phone sent 0x1D00/0xAA00/0xAA02.
@@ -684,6 +695,7 @@ impl<A: AuthProvider> ControlMachine<A> {
                     return Ok(None);
                 }
                 self.wireless_refused = false;
+                self.wireless_lost = false;
                 Ok(Some(self.start_session()))
             }
             (Phase::Authenticated, 0x4E0D) => {
@@ -695,6 +707,18 @@ impl<A: AuthProvider> ControlMachine<A> {
                     "[iap2] 0x4E0D WirelessCarPlayUpdate status={status:?} available={}",
                     self.wireless_available
                 );
+                if !self.wireless_available {
+                    self.wireless_lost = true;
+                    return Ok(None);
+                }
+                /* Wi-Fi is back on a link that never dropped. The phone may not send
+                 * another 0x4300, and it cannot join the AP without a new 0x4301, so
+                 * offer the session again. An initial Available still waits for 0x4300,
+                 * and the recovery ledger holds the offer until a running session ends. */
+                if std::mem::take(&mut self.wireless_lost) {
+                    self.wireless_restored = true;
+                    return Ok(Some(self.start_session()));
+                }
                 Ok(None)
             }
             (_, 0x5702 | 0x4300) => {
@@ -1570,6 +1594,50 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn wireless_status_offers_a_session_only_after_it_was_lost() {
+        let status = |available| {
+            WirelessCarPlayUpdate {
+                status: if available {
+                    WirelessCarPlayStatus::Available
+                } else {
+                    WirelessCarPlayStatus::Unavailable
+                },
+            }
+            .encode()
+        };
+        let offer = CarPlayAvailability {
+            wired_attributes: None,
+            wireless_attributes: Some(CarPlayAvailabilityWirelessAttributes {
+                available: Some(true),
+                bluetooth_transport_identifier: None,
+            }),
+        }
+        .encode();
+        let mut machine = ControlMachine::new(config(), TestAuth);
+        machine.handle(&IdentificationAccepted {}.encode()).unwrap();
+        machine.handle(&AuthenticationSucceeded {}.encode()).unwrap();
+
+        // Ordinary connection: the status alone starts nothing, 0x4300 does.
+        assert!(machine.handle(&status(true)).unwrap().is_none());
+        assert!(machine.handle(&offer).unwrap().is_some());
+        assert!(machine.handle(&status(true)).unwrap().is_none());
+
+        // Wi-Fi off, then on: exactly one new offer, whatever is repeated.
+        assert!(machine.handle(&status(false)).unwrap().is_none());
+        assert!(machine.handle(&status(false)).unwrap().is_none());
+        assert!(!machine.wireless_available());
+        let start = machine.handle(&status(true)).unwrap().unwrap();
+        assert_eq!(message_id(&start).unwrap(), 0x4301);
+        assert!(machine.wireless_available());
+        assert!(machine.handle(&status(true)).unwrap().is_none());
+
+        // A phone that does send 0x4300 first is answered once.
+        assert!(machine.handle(&status(false)).unwrap().is_none());
+        assert!(machine.handle(&offer).unwrap().is_some());
+        assert!(machine.handle(&status(true)).unwrap().is_none());
     }
 
     #[test]
