@@ -31,6 +31,7 @@ interoperability and research, and the project license does not relicense them.
 | `wireless/vendor/carplay/sdk/` | CarPlay source tree from [maaiika/Carplay at 482d3d7](https://github.com/maaiika/Carplay/tree/482d3d7ea289317cc827f9df29734daad49a8e17). Apple files carry MFi license notices. Third-party implementations retain their respective notices. |
 | `wireless/vendor/carplay/sdk/Support/mh_carplay.h` | Neusoft Media Hub IPC header. [Original source at 76e97ff](https://github.com/cvetaevvitaliy/carplay/blob/76e97ff9a1070e8b509339e3e7deef9cc6b92bff/carplay/libmedia-hub2-carplay/include/mh_carplay.h) |
 | `wireless/daemon/vendor/` | `iap2-link` and `iap2-csm` from LIVI by f-io (GPL-3.0-or-later), unchanged; see [provenance](docs/wireless-carplay/IAP2_VENDOR_PROVENANCE.md) |
+| Android Auto (GAL) parts of `wireless/si/` | Kamil Gurgul ([mib2q-carplay](https://github.com/kamgurgul/mib2q-carplay)); GPL-3.0 |
 | `tests/carplay_lab/fixtures/diplay_mfi/` | MFi identity from the public DiPlay 0.2.16 release, not relicensed; see its README |
 | `tests/carplay_lab/legacy_ios/fixtures/ticket.shsh2` | Public restore ticket used as a lab fixture |
 | `docs/sources/papers/`, `docs/sources/*.xlsx` | Papers, manuals and data sheets of their authors and publishers (Analog Devices and others) |

@@ -10,7 +10,7 @@
 
 struct phone {
     char key[SI_PHONE_KEY_SIZE], name[SI_PHONE_NAME_SIZE];
-    uint32_t id, daemon, link, session, child;
+    uint32_t id, app, daemon, link, session, child;
     uint32_t state_sequence;
     int present, removing, forgetting, cancelling, media_cancelled;
     uint64_t seen_ms;
@@ -73,6 +73,12 @@ static struct phone *phone_by_id(uint32_t id) {
 }
 static int phone_live(const struct phone *p) {
     return p && p->present && !p->removing;
+}
+static int gal_key(const char *key) {
+    return strncmp(key,SI_GAL_KEY_PREFIX,sizeof(SI_GAL_KEY_PREFIX)-1)==0;
+}
+static int app_enabled(const struct phone *p) {
+    return p->app==1 ? control.policy.wireless_aa_enabled : control.policy.wireless_enabled;
 }
 static void fill(struct si_reply *r, struct phone *p) {
     r->si_epoch=control.epoch; r->app=control.native.app;
@@ -299,7 +305,7 @@ void si_control_tick(void *ctx) {
             active->media_cancelled=1;active->cancelling=1;media_cancel=active->id;
         }
     }
-    uint32_t wired=0, app=0, handover=0;
+    uint32_t wired=0, app=0, handover=0, handover_app=0;
     if (!control.active && state.app==-1 && !control.wired_draining) {
         if (control.wired_pending) {
             wired=control.wired_pending; app=control.wired_app; control.wired_pending=0;
@@ -310,7 +316,7 @@ void si_control_tick(void *ctx) {
             control.handover_pending=0;
             control.manual_switch_pending=0;
             control.manual_switch_deadline_ms=0;
-            if (hp && hp->present && !hp->removing && control.policy.wireless_enabled &&
+            if (hp && hp->present && !hp->removing && app_enabled(hp) &&
                 control.generation<UINT32_MAX) {
                 hp->session=++control.generation;
                 hp->media_cancelled=0;
@@ -319,7 +325,7 @@ void si_control_tick(void *ctx) {
                 control.active=hp->id;
                 control.had_session=1;
                 si_policy_set_last_used(&control.policy,hp->key);
-                handover=hp->id;
+                handover=hp->id; handover_app=hp->app;
             }
         }
     }
@@ -357,7 +363,7 @@ void si_control_tick(void *ctx) {
         }
     } else if (handover) {
         pthread_mutex_lock(&lock); control.activating_device=handover; pthread_mutex_unlock(&lock);
-        int hrc = control.ops.activate(ctx,handover,0);
+        int hrc = control.ops.activate(ctx,handover,handover_app);
         pthread_mutex_lock(&lock); control.activating_device=0; pthread_mutex_unlock(&lock);
         if (hrc!=SI_OK) {
             pthread_mutex_lock(&lock);
@@ -405,6 +411,8 @@ void si_control_execute(unsigned slot, void *ctx) {
         si_policy_clear_refusal(&control.policy, r.phone_key);
     } else if (r.operation==SI_FORGET_PEER) {
         si_policy_forget_peer(&control.policy, r.phone_key);
+    } else if (r.operation==SI_UPSERT_PHONE && ((r.flags&SI_FLAG_APP_GAL)!=0)!=gal_key(r.phone_key)) {
+        result=SI_BAD_REQUEST;
     } else if (r.operation==SI_UPSERT_PHONE) {
         if (!p) for (unsigned i=0;i<SI_CONTROL_PHONES;++i) {
             if (!control.phones[i].key[0]) { p=&control.phones[i]; break; }
@@ -429,7 +437,7 @@ void si_control_execute(unsigned slot, void *ctx) {
     if (result==SI_OK && r.operation==SI_ACTIVATE) {
         if (!p->present || p->removing || control.wired_pending || control.wired_draining) result=SI_UNAVAILABLE;
         else if (p->cancelling) result=SI_BUSY;
-        else if (!control.policy.wireless_enabled) result=SI_DENIED;
+        else if (!app_enabled(p)) result=SI_DENIED;
         else if (!manual && !control.policy.auto_connect) result=SI_DENIED;
         else if (!manual && si_policy_is_refused(&control.policy, p->key)) result=SI_DENIED;
         else if (!manual && control.policy.hfp_call_active) result=SI_BUSY;
@@ -485,7 +493,7 @@ void si_control_execute(unsigned slot, void *ctx) {
                 uint64_t tnow=now_ms();
                 pthread_mutex_lock(&lock);
                 memcpy(p->key,r.phone_key,sizeof(p->key)); memcpy(p->name,r.name,sizeof(p->name));
-                p->id=id; p->present=1; p->daemon=r.daemon_epoch; p->link=r.link_generation; p->seen_ms=tnow;
+                p->id=id; p->app=gal_key(r.phone_key); p->present=1; p->daemon=r.daemon_epoch; p->link=r.link_generation; p->seen_ms=tnow;
                 if (!control.first_seen_ms) control.first_seen_ms=tnow;
                 pthread_mutex_unlock(&lock);
             }
@@ -496,8 +504,8 @@ void si_control_execute(unsigned slot, void *ctx) {
                 if (handover_cancel) (void)control.ops.cancel(ctx, handover_cancel);
             } else {
                 if (!already) {
-                    pthread_mutex_lock(&lock); control.activating_device=id; pthread_mutex_unlock(&lock);
-                    result=control.ops.activate(ctx,id,0);
+                    pthread_mutex_lock(&lock); uint32_t phone_app=p->app; control.activating_device=id; pthread_mutex_unlock(&lock);
+                    result=control.ops.activate(ctx,id,phone_app);
                     pthread_mutex_lock(&lock); control.activating_device=0; pthread_mutex_unlock(&lock);
                 }
                 if (result==SI_OK) {
@@ -581,6 +589,10 @@ int si_control_wireless(uint32_t id) {
     pthread_mutex_lock(&lock); struct phone *p=phone_by_id(id);
     int yes=p!=NULL; pthread_mutex_unlock(&lock); return yes;
 }
+int si_control_wireless_app(uint32_t id) {
+    pthread_mutex_lock(&lock); struct phone *p=phone_by_id(id);
+    int app=p?(int)p->app:-1; pthread_mutex_unlock(&lock); return app;
+}
 int si_control_prepare(uint32_t id) {
     pthread_mutex_lock(&lock); struct phone *p=phone_by_id(id);
     int yes=p && p->present && !p->removing && !p->cancelling && !control.wired_pending &&
@@ -636,7 +648,7 @@ int si_control_connect_wireless(void *ctx, uint32_t id) {
      * DIFFERENT wireless peer right after Phone A deactivated in Connection Manager. */
     int same_recent = recent_end && control.last_wireless_device == id;
     int target_exists = phone_live(phone_by_id(id));
-    int switch_active = control.policy.wireless_enabled && target_exists &&
+    int switch_active = target_exists && app_enabled(phone_by_id(id)) &&
         control.active != 0 && control.active != id &&
         !control.wired_pending && !control.wired_draining;
     uint32_t cancel_old = 0;
@@ -659,9 +671,9 @@ int si_control_connect_wireless(void *ctx, uint32_t id) {
 }
 void si_control_manual_connect(uint32_t id) {
     pthread_mutex_lock(&lock);
-    if (control.policy.wireless_enabled && !control.wired_pending && !control.wired_draining) {
+    struct phone *p=phone_by_id(id);
+    if ((p?app_enabled(p):control.policy.wireless_enabled) && !control.wired_pending && !control.wired_draining) {
         char key_copy[SI_PHONE_KEY_SIZE] = {0};
-        struct phone *p=phone_by_id(id);
         if (phone_live(p)) {
             si_policy_clear_refusal(&control.policy, p->key);
             snprintf(key_copy, sizeof(key_copy), "%s", p->key);
@@ -699,9 +711,9 @@ int si_control_before_connect(void *ctx, uint32_t device, uint32_t app) {
     if (preempt) (void)control.ops.cancel(ctx,current);
     return preempt;
 }
-int si_control_child(uint32_t *session, uint32_t *link) {
+int si_control_child(uint32_t app, uint32_t *session, uint32_t *link) {
     pthread_mutex_lock(&lock); struct phone *p=phone_by_id(control.active);
-    int yes=p && p->present && !p->removing && !p->cancelling && !control.wired_pending;
+    int yes=p && p->app==app && p->present && !p->removing && !p->cancelling && !control.wired_pending;
     if (yes) { *session=p->session; *link=p->link; }
     pthread_mutex_unlock(&lock); return yes;
 }

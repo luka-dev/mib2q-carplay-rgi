@@ -51,6 +51,7 @@ static int g_endpoint_lock = -1;
 
 #define ARENA_SZ 4096
 #define MAX_INJECT 8
+#define SI_GAL_CHILD "aa_startup.sh" /* what children.gal starts with the Android Auto module */
 #define MAX_LOG_LINE 256
 #define SOCK_BACKLOG 2
 #define SOCK_BUF 256
@@ -233,11 +234,16 @@ SI_EXPORT int spawn(const char *path, int fd_count, const int *fd_map,
         }
         envp=(char *const *)clean_entries;
         uint32_t session=0, link=0;
-        int transport=match && g_stat.published ? si_native_child_transport():0;
-        int admitted=transport==1 && g_cfg.wireless && si_control_child(&session,&link);
+        int transport=match && g_stat.published ? si_native_child_transport(0):0;
+        /* gal: only a phone SI itself lists as wireless changes anything. Whatever else
+         * starts gal, a cable session first of all, goes through untouched. */
+        int gal=!match && g_stat.published && si_envv_path_matches(path,SI_GAL_CHILD) &&
+            si_native_child_transport(1)==1;
+        if (gal) transport=1;
+        int admitted=transport==1 && g_cfg.wireless && si_control_child(gal?1u:0u,&session,&link);
         int mode=si_envv_child_mode(transport,g_cfg.wireless,admitted);
-        int wireless_child=match && mode==1;
-        if (match && mode<0) {
+        int wireless_child=(match || gal) && mode==1;
+        if ((match || gal) && mode<0) {
             /* A cancelled/stale WLAN spawn must fail, never be relabelled
              * wired just because it lost admission during an earlier job. */
             pthread_mutex_unlock(&g_spawn_lock); errno=ECANCELED; return -1;
@@ -257,6 +263,7 @@ SI_EXPORT int spawn(const char *path, int fd_count, const int *fd_map,
                 inject[inject_count++]=child_socket;
             }
         }
+        if (gal) inject[inject_count++]="AA_WIRELESS_MODE=1";
 #else
         char tmp[512];
         if (match && g_cfg.inject_str[0]) {
@@ -276,7 +283,7 @@ SI_EXPORT int spawn(const char *path, int fd_count, const int *fd_map,
         }
 #endif
         int count = 0, dropped = 0, appended = 0;
-        if (si_envv_apply(envp, "CARPLAY_SI_HOOK", match, inject, match ? inject_count : 0,
+        if (si_envv_apply(envp, "CARPLAY_SI_HOOK", inject_count > 0, inject, inject_count,
                           arena, sizeof(arena), entries, &count, &dropped, &appended) != 0) {
             pthread_mutex_unlock(&g_spawn_lock);
             errno = E2BIG;

@@ -169,6 +169,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
                 'cargo check --manifest-path wireless/daemon/Cargo.toml --all-targets --features software-mfi-test && cargo test --manifest-path wireless/daemon/Cargo.toml --features software-mfi-test'
             run_step "test_software_mfi" python3 scripts/test_software_mfi.py --out "$LOG_DIR/software-mfi-validation"
             run_step "graft test_dial_retry (ASan+GCC)" run_graft_dial_retry
+            run_step "test_si_control" sh scripts/test_si_control.sh
             run_step "graft test_eir" python3 wireless/graft/test_eir.py
             run_step "test_wireless_hook_contract" python3 tests/test_wireless_hook_contract.py
             run_step "test_wireless_audio_codec" python3 tests/test_wireless_audio_codec.py

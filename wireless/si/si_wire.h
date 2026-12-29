@@ -13,14 +13,20 @@ enum si_operation { SI_HELLO=1, SI_SNAPSHOT, SI_UPSERT_PHONE, SI_ACTIVATE,
                     SI_CANCEL, SI_REMOVE_PHONE, SI_DETACH_PEER,
                     SI_SET_POLICY=9, SI_RECORD_REFUSAL=10, SI_CLEAR_REFUSAL=11,
                     SI_FORGET_PEER=12 };
-/* Request flags byte (frame[6], bits 0..3; upper bits must stay 0). */
+/* Request flags byte (frame[6], bits 0..4; upper bits must stay 0). */
 #define SI_FLAG_MANUAL    0x01u  /* SI_ACTIVATE: explicit manual connect / handover */
 #define SI_FLAG_PERM      0x02u  /* SI_RECORD_REFUSAL: persist across reboots */
+/* The phone runs Android Auto (native app 1, gal) instead of CarPlay (app 0). Its key starts
+ * with SI_GAL_KEY_PREFIX. An SI that predates the flag answers SI_BAD_REQUEST, so it never
+ * starts CarPlay for such a phone. */
+#define SI_FLAG_APP_GAL   0x10u  /* SI_UPSERT_PHONE */
+#define SI_GAL_KEY_PREFIX "aa:"
 #define SI_POL_WIRELESS   0x01u  /* SI_SET_POLICY: allow Wireless CarPlay */
 #define SI_POL_USB        0x02u  /* SI_SET_POLICY: allow USB CarPlay & preemption */
 #define SI_POL_AUTO       0x04u  /* SI_SET_POLICY: allow automatic CarPlay activation */
 #define SI_POL_HFP_ACTIVE 0x08u  /* SI_SET_POLICY: native HU HFP call active (volatile) */
-#define SI_FLAGS_MASK     0x0Fu
+#define SI_POL_WIRELESS_AA 0x10u /* SI_SET_POLICY: allow Wireless Android Auto (off unless set) */
+#define SI_FLAGS_MASK     0x1Fu
 
 /* Result codes 8..11 classify native SI activation denials (issue #193).
  * New daemon + old SI stays compatible (7 -> PermissionDenied); install updates

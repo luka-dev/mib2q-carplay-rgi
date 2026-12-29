@@ -12,7 +12,7 @@
 static uint64_t g_fake_ms = 10000;
 static uint64_t fake_clock(void) { return g_fake_ms; }
 
-struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; int fail_next_wired_start; int fail_next_wireless_start; uint32_t next_id; };
+struct mock { struct si_native_status s; unsigned adds, removes, starts, stops, child_events; int child_alive; int fail_next_wired_start; int fail_next_wireless_start; int async_stop; uint32_t next_id; };
 static int snap(void *v,struct si_native_status *s) { *s=((struct mock *)v)->s; return 1; }
 static int upsert(void *v,uint32_t *id,const char *key,const char *name) {
     struct mock *m=v; assert(*key && *name); ++m->adds;
@@ -31,6 +31,7 @@ static int stop(void *v,uint32_t id) {
     struct mock *m=v;
     if (m->s.app==-1) return SI_OK; /* si_native.c cancel(): nothing runs, nothing to stop */
     assert(m->s.device==id); ++m->stops;
+    if (m->async_stop) return SI_OK; /* the child is still ending */
     m->s.app=-1; m->s.state=0; m->s.device=0; return SI_OK;
 }
 static int alive(void *v,uint32_t pid) { assert(pid==1234||pid==1235); return ((struct mock *)v)->child_alive; }
@@ -279,7 +280,73 @@ static void unsolicited_connect_blocked_after_disconnect(void) {
     assert(snapshot(&m).manual_connect==1);
     puts("SI unsolicited connect guard: blocks post-DISCONNECTED auto-respawn, preserves idle manual tap PASS");
 }
+/* Wireless Android Auto: native app 1, off unless the policy allows it, one owner at a time. */
+static void wireless_gal(void) {
+    struct mock m; init(&m);
+    struct si_request up=request(SI_UPSERT_PHONE), act=request(SI_ACTIVATE);
+    strcpy(up.phone_key,"aa:11:22:33:44:55:66"); strcpy(act.phone_key,up.phone_key);
+
+    /* The flag and the key say the same thing, or nothing is added. */
+    assert(execute(&m,&up).result==SI_BAD_REQUEST && !m.adds);
+    struct si_request carplay=request(SI_UPSERT_PHONE); carplay.flags=SI_FLAG_APP_GAL;
+    assert(execute(&m,&carplay).result==SI_BAD_REQUEST && !m.adds);
+    carplay=request(SI_UPSERT_PHONE);
+    assert(execute(&m,&carplay).result==SI_OK && si_control_wireless_app(100)==0);
+
+    up.request_id=++serial; up.flags=SI_FLAG_APP_GAL;
+    struct si_reply r=execute(&m,&up);
+    assert(r.result==SI_OK && si_control_wireless_app(r.device_id)==1 && si_control_wireless_app(7)==-1);
+
+    /* Off by default, and with the flags an older daemon sends. */
+    act.request_id=++serial; assert(execute(&m,&act).result==SI_DENIED && !m.starts);
+    si_control_manual_connect(r.device_id);
+    assert(snapshot(&m).manual_connect==0);
+    struct si_request policy=request(SI_SET_POLICY);
+    policy.flags=SI_POL_WIRELESS|SI_POL_USB|SI_POL_AUTO;
+    assert(execute(&m,&policy).result==SI_OK);
+    act.request_id=++serial; assert(execute(&m,&act).result==SI_DENIED);
+    policy.request_id=++serial; policy.flags|=SI_POL_WIRELESS_AA;
+    assert(execute(&m,&policy).result==SI_OK);
+    si_control_init(0x1122334455667788ULL,&ops); /* the policy survives a restart of SI */
+    struct si_request hello=request(SI_HELLO); hello.si_epoch=0; assert(execute(&m,&hello).result==SI_OK);
+    up.request_id=++serial; r=execute(&m,&up); assert(r.result==SI_OK);
+
+    act.request_id=++serial; r=execute(&m,&act);
+    uint32_t session=0,link=0;
+    assert(r.result==SI_OK && m.s.app==1 && m.s.device==r.device_id);
+    assert(!si_control_child(0,&session,&link) && si_control_child(1,&session,&link) &&
+           session==r.session_generation);
+    si_control_child_started(session,1234); m.child_alive=1;
+    struct si_media_target target; assert(!si_control_media_target(&target));
+
+    /* No CarPlay phone starts by itself while it runs. */
+    carplay.request_id=++serial; assert(execute(&m,&carplay).result==SI_OK);
+    struct si_request other=request(SI_ACTIVATE);
+    assert(execute(&m,&other).result==SI_BUSY && m.starts==1);
+
+    /* The link is lost: SI stops gal, still reports the old id, and the phone is removed. */
+    struct si_request drop=request(SI_REMOVE_PHONE);
+    strcpy(drop.phone_key,up.phone_key); drop.session_generation=session;
+    m.async_stop=1; unsigned removed=m.removes;
+    assert(execute(&m,&drop).result==SI_OK && m.stops==1 && m.removes==removed);
+    m.s.app=-1; m.s.state=0; m.child_alive=0;
+    si_control_tick(&m);
+    assert(m.removes==removed+1 && !si_control_prepare(r.device_id));
+
+    /* It comes back, and a cable takes over. */
+    m.async_stop=0; m.s.device=0;
+    up.request_id=++serial; ++up.link_generation; assert(execute(&m,&up).result==SI_OK);
+    act.request_id=++serial; ++act.link_generation;
+    assert(execute(&m,&act).result==SI_OK && m.s.app==1);
+    assert(si_control_before_connect(&m,7,1)==1);
+    si_control_tick(&m);
+    assert(m.s.device==7 && m.s.app==1 && !si_control_child(1,&session,&link));
+
+    unlink("/tmp/test_si_policy_none.conf");
+    puts("SI wireless Android Auto: flag/key, policy, start, exclusion, link loss, reconnect, cable PASS");
+}
 int main(void) {
+    wireless_gal();
     child_state_lifetime();
     wired_release();
     manual_connect_wakeup();
@@ -305,17 +372,17 @@ int main(void) {
     assert(execute(&m,&activate).result==SI_BUSY && !m.stops);
     m.s.app=-1; m.s.device=0; activate=request(SI_ACTIVATE);
     result=execute(&m,&activate); assert(result.result==SI_OK && result.session_generation==1 && m.starts==1);
-    uint32_t session,link; assert(si_control_child(&session,&link) && session==1 && link==3);
-    assert(si_envv_child_mode(1,1,si_control_child(&session,&link))==1);
+    uint32_t session,link; assert(si_control_child(0,&session,&link) && session==1 && link==3);
+    assert(si_envv_child_mode(1,1,si_control_child(0,&session,&link))==1);
     si_control_child_started(session,1234); m.child_alive=1;
     struct si_request wrong=request(SI_CANCEL); wrong.session_generation=99;
     assert(execute(&m,&wrong).result==SI_STALE && !m.stops);
     assert(si_control_before_connect(&m,1,0)==1 && m.stops==1);
-    assert(si_envv_child_mode(1,1,si_control_child(&session,&link))==-1);
+    assert(si_envv_child_mode(1,1,si_control_child(0,&session,&link))==-1);
     assert(si_envv_child_mode(0,0,0)==0 && si_envv_child_mode(-1,1,1)==-1);
     si_control_tick(&m); assert(m.starts==1); /* live old PID blocks new child */
     m.child_alive=0; si_control_tick(&m); assert(m.starts==2 && m.s.device==1);
-    assert(!si_control_child(&session,&link));
+    assert(!si_control_child(0,&session,&link));
     m.s.app=-1; m.s.device=0; activate=request(SI_ACTIVATE);
     result=execute(&m,&activate); assert(result.result==SI_OK && result.session_generation==2);
     wrong=request(SI_CANCEL); wrong.session_generation=1;
@@ -342,7 +409,7 @@ int main(void) {
     struct si_request detached=request(SI_DETACH_PEER); detached.session_generation=result.session_generation;
     assert(execute(&m,&detached).result==SI_OK && !m.stops && !m.removes);
     si_control_tick(&m); assert(m.s.app==0 && !m.removes && !si_control_prepare(100));
-    assert(si_envv_child_mode(1,1,si_control_child(&session,&link))==-1);
+    assert(si_envv_child_mode(1,1,si_control_child(0,&session,&link))==-1);
     m.s.app=-1; m.s.device=0; si_control_tick(&m);
     assert(m.removes==1); /* deferred presence removal after native media ends */
     }
@@ -382,7 +449,7 @@ int main(void) {
     struct si_request cancel=request(SI_CANCEL); cancel.session_generation=result.session_generation;
     result=execute(&m,&cancel);
     assert(result.result==SI_OK && result.present==1 && m.stops==1 && m.removes==0);
-    assert(!si_control_prepare(100) && !si_control_child(&session,&link));
+    assert(!si_control_prepare(100) && !si_control_child(0,&session,&link));
     /* Concurrent connectDevice bounce from HMI during drain must NOT remove phone. */
     assert(si_control_connect_wireless(&m, 100)==0 && m.removes==0);
     struct si_request retry_act=request(SI_ACTIVATE);

@@ -60,11 +60,16 @@ static int receiver_available(void) {
     return ok && (held.l_type==F_UNLCK ||
         (held.l_pid>1 && (uint32_t)held.l_pid==si_control_owner_pid()));
 }
+/* Method bits of SI's own device record. SI converts them for the HMI: 0x1 MirrorLink, 0x2 CarPlay,
+ * 0x4 GAL, 0x8 CarLife. They are not the bits the HMI sees, where GAL is 8. */
+#define RECORD_METHOD_CARPLAY 0x2u
+#define RECORD_METHOD_GAL     0x4u
 static int upsert(void *ctx, uint32_t *id, const char *key, const char *name) {
     const struct si_cave_header *h=hdr();
     if (!h) return SI_UNAVAILABLE;
     void *dp=data(ctx);
     void *record=*id?find(dp,*id):NULL;
+    int gal=!strncmp(key,SI_GAL_KEY_PREFIX,sizeof(SI_GAL_KEY_PREFIX)-1);
     if (record) {
         if (get(record,28)!=2) return SI_DENIED;
         string_set((char *)record+36,name); publish(ctx); return SI_OK;
@@ -73,8 +78,14 @@ static int upsert(void *ctx, uint32_t *id, const char *key, const char *name) {
     memset(&temporary,0,sizeof(temporary));
     ((void *(*)(void *))(uintptr_t)h->record_ctor)(temporary.bytes);
     void *info=temporary.bytes+8;
-    *(uint16_t *)((char *)info+8)=0x05ac;
-    put(info,20,2); put(info,24,2);
+    put(info,20,2); /* WLAN */
+    if (gal) {
+        *(uint16_t *)((char *)info+8)=0x18d1; *(uint16_t *)((char *)info+10)=0x2d00;
+        put(info,24,RECORD_METHOD_GAL);
+    } else {
+        *(uint16_t *)((char *)info+8)=0x05ac;
+        put(info,24,RECORD_METHOD_CARPLAY);
+    }
     put(info,188,0); put(info,192,0);
     string_set((char *)info+28,name); string_set((char *)info+68,key);
     uint32_t native_id=((uint32_t (*)(void *,void *))(uintptr_t)h->upsert)(dp,info);
@@ -103,7 +114,7 @@ static int activate(void *ctx, uint32_t id, uint32_t app) {
     void *dp=data(ctx);
     if (!find(dp,id)) return SI_NOT_FOUND;
     if ((int32_t)get(dp,1240)!=-1 && get(dp,1256)!=id) return SI_BUSY;
-    if (!receiver_available()) return SI_BUSY;
+    if (app==0 && !receiver_available()) return SI_BUSY; /* that lock is dio_manager's */
     ((void (*)(void *,uint32_t,uint32_t))(uintptr_t)h->connect_fn)(ptr(c->controller),id,app);
     if (get(dp,1256)==id && get(dp,1240)==app) return SI_OK;
     int coding_ok=((int (*)(void *,uint32_t,uint32_t))(uintptr_t)h->chk_app_dev)(dp,app,id);
@@ -147,13 +158,13 @@ static int child_state(void *ctx,uint32_t kind,uint32_t value,uint32_t cookie) {
 }
 const struct si_native_ops si_native_operations={snapshot,upsert,remove_phone,activate,cancel,alive,child_state};
 
-int si_native_child_transport(void) {
+int si_native_child_transport(uint32_t app) {
     const struct si_cave_header *h=hdr();
     if (!h) return -1;
     uint32_t controller=get(ptr(h->controller_ptr),0);
     if (!controller) return -1;
     void *dp=ptr(controller+DP_OFF);
-    if (get(dp,1240)!=0) return -1;
+    if (get(dp,1240)!=app) return -1;
     uint32_t id=get(dp,1256); void *r=find(dp,id);
     if (r && get(r,28)==1) return 0;
     if (si_control_wireless(id) || (r && get(r,28)==2)) return 1;
@@ -179,7 +190,7 @@ int32_t si_native_prepare(void *h, uint32_t retry, uint32_t unused) {
     const struct si_cave_header *ch=hdr();
     (void)unused; uint32_t id;
     if (!ch || !wireless_handler(h,&id)) return 0;
-    if (!receiver_available() || !si_control_prepare(id)) { event(h,11); return 1; }
+    if ((si_control_wireless_app(id)!=1 && !receiver_available()) || !si_control_prepare(id)) { event(h,11); return 1; }
     void *dp=ptr(get(h,40)); put(dp,1272,0);
     reset_jobs(h,retry?3u:1u);
     if (!retry) event(h,16);
@@ -200,7 +211,9 @@ int32_t si_native_connect(void *controller, uint32_t device, uint32_t app) {
     struct si_native_context ctx={(uint32_t)(uintptr_t)controller,get(controller,0xcc4)};
     void *dp=data(&ctx), *r=find(dp,device);
     if (r && get(r,28)==2) {
-        if (app!=0) return 1;
+        int expected=si_control_wireless_app(device);
+        if (expected<0) expected=get(r,32)==RECORD_METHOD_GAL;
+        if (app!=(uint32_t)expected) return 1;
         return si_control_connect_wireless(&ctx, device) ? 0 : 1;
     }
     if (!r || get(r,28)!=1 || app>3 ||
