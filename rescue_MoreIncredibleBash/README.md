@@ -22,3 +22,11 @@ Do this **before** installing CarPlay, on a second SD card, and keep it in the c
 7. The HMI boots normally.
 
 Afterwards, install CarPlay again with the current installer (it patches the Lua again from its kept backup). It reads the firmware version from E2P and installs the matching jar, or none.
+
+## If the red SWDL menu does not appear
+
+These points come from an owner who recovered an A4 this way ([#64](https://github.com/luka-dev/mib2q-carplay-rgi/issues/64)):
+
+- The M.I.B. files include a `_Swdlautorun.txt`. Delete it, so that the card root has only `Swdlautorun.txt`.
+- After disconnecting the battery, wait 5 to 10 minutes for the MMI to shut down completely.
+- One hard reset may not be enough. Wait 2 to 5 minutes, do the first one, let the splash → black sequence run again, wait another 2 to 5 minutes and do a second one.

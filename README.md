@@ -273,6 +273,8 @@ Choose a ZIP under **Assets** on the [release page](https://github.com/luka-dev/
 
 Check your equipment and full software version under **Version information**. The installer recognises the Audi MHI2Q trains below.
 
+Not sure, or your train is not listed? See [Compatibility and common questions](docs/build-and-deploy/COMPATIBILITY_FAQ.md).
+
 | Feature | Required equipment & prerequisites |
 | --- | --- |
 | **Wireless CarPlay** | Compatible MHI2Q firmware, CarPlay FEC (`00060800`) and 5F CarPlay / USB=`iPod` coding enabled. Works with a factory CarPlay USB hub (wired + wireless) or a **charge-only USB port without an MFi chip** (wireless-only). [Charge-only USB](#charge-only-usb) · [Checked firmware](docs/wireless-carplay/README.md#firmware-compatibility) |
@@ -498,6 +500,8 @@ All touchpad and button changes apply immediately.
 | **A voice note or music app plays through the front speakers only** | Real-time stereo uses the front pair when the iPhone does not report **Playing**. Resume a music track and check **UpMix** in CarPlay 2.0. |
 | **Assign App to Favorite list is empty** | Connect CarPlay, check the selected iPhone and use **Refresh app list**. If the MMI asks for Enhanced Integration, open **Settings → General → CarPlay** on the iPhone, select your Audi, tap **Forget This Car** and pair again. |
 
+More answers on older firmware, wireless adapters and navigation apps: [Compatibility and common questions](docs/build-and-deploy/COMPATIBILITY_FAQ.md).
+
 ### Collecting diagnostic logs
 
 Every release includes a separate `logging_*.zip` in **Assets** ([latest release](https://github.com/luka-dev/mib2q-carplay-rgi/releases/latest)):
@@ -507,6 +511,15 @@ Every release includes a separate `logging_*.zip` in **Assets** ([latest release
 3. Reconnect your iPhone and reproduce the issue.
 4. Run the logging script again **before restarting the MMI** (restarting clears session logs).
 5. Attach the newest numbered folder inside `carplay_logs` on the SD card to your bug report, along with your full MMI firmware version, release package, iPhone model and iOS version.
+
+**The problem comes and goes, or the MMI restarts.** Verbose logging stops when the MMI restarts. Run the script once after each start, then drive as usual and run it again when the problem appears.
+
+**The screen is frozen.** If only CarPlay is stuck and the MMI menus still work, run the script right away. If nothing responds, wait a few minutes before restarting. After a restart, run it anyway: the session logs are gone, but crash dumps stay on the MMI and are collected.
+
+**The MMI crashed or restarted.** Attach the last two numbered folders. A crash dump that an earlier run already saved is not copied again.
+
+> [!WARNING]
+> **Logs contain personal data.** They can hold the name and Bluetooth address of your phones, the name of your Wi-Fi network, and the roads and destinations of your last routes. The script hides the Wi-Fi password in the settings it saves, but system logs and crash dumps are copied as they are. Anything attached to an issue is public, so look through the folder first and leave out what you do not want to share.
 
 For SSH commands and detailed diagnostics, see [log collection](docs/build-and-deploy/DEPLOY_AND_RELEASE.md#collecting-logs) and [logging options](docs/build-and-deploy/BUILD_SYSTEM.md#logging-options).
 
