@@ -5999,6 +5999,29 @@ mod tests {
     }
 
     #[test]
+    fn wifi_off_reported_by_the_offer_first_still_restarts_carplay() {
+        use receiver_control::ReceiverPhase;
+        let starts = run_wifi_toggle_phone("offer-first", |phone| {
+            phone.connect_bluetooth();
+            phone.report_status(true);
+            phone.offer(true);
+            assert!(phone.run_until(Duration::from_secs(5), |p| p.starts == 1));
+            phone.set_phase(ReceiverPhase::Streaming);
+            phone.run_until(Duration::from_millis(2_300), |_| false);
+            // Same event as above, but 0x4300 available=false comes before 0x4E0D.
+            phone.offer(false);
+            phone.report_status(false);
+            phone.set_phase(ReceiverPhase::Ended);
+            phone.run_until(Duration::from_millis(2_500), |_| false);
+            assert_eq!(phone.starts, 1, "no CarPlay start while the phone reports it unavailable");
+            phone.report_status(true);
+            phone.run_until(Duration::from_secs(6), |p| p.starts > 1);
+            phone.starts
+        });
+        assert_eq!(starts, 2, "the car must start CarPlay again once Wi-Fi is back");
+    }
+
+    #[test]
     fn wifi_flap_without_offer_or_after_explicit_refusal_never_starts_carplay() {
         // Stale bond: 0x4E0D flaps without any 0x4300 offer on the link.
         let starts_no_offer = run_wifi_toggle_phone("no-offer", |phone| {
