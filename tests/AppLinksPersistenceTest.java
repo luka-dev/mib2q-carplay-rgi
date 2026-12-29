@@ -202,6 +202,11 @@ public final class AppLinksPersistenceTest implements CarplayBus.Listener {
             select(B);
             gate.readRelease.countDown();
             /* Expect one CMD_APPLINKS_REFRESH {2} replay request scoped to connection gen 1. */
+            long replayDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (outWire.available() < 17) {
+                check(System.nanoTime() < replayDeadline, "handover replay request not sent");
+                Thread.sleep(10);
+            }
             int magic = outWire.readInt();
             outWire.readInt(); /* seq */
             int type = outWire.readUnsignedShort();

@@ -134,7 +134,7 @@ typedef struct {
     uint64_t                 newestInputMs; /* protected by lock; QNX is 32-bit */
     unsigned long long       lastPostMs;
     int                      presentationHealthy;
-    int                      presentFlightActive; /* published by presenter under lock */
+    int                      presentFlightActive; /* published by presenter under lock (flight or first-picture retry hold) */
     int                      presentGpuInFlight;  /* 1 while _PresentGpu executes outside lock */
     unsigned long long       loaderHoldStartedMs;
     unsigned long long       loaderHoldUntilMs;
