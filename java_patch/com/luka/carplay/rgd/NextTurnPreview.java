@@ -25,6 +25,11 @@
  * chip blink; a new pair, route generation, source or a gap change above 20 % re-arms it.
  * Gaps from 2 or 3 are rounded by the app, so only a new pair re-arms those.
  *
+ * Joined arrow: when the gap is at most 200 m, or the following turn comes at most 15 s
+ * after the current one at v, the following maneuver's icon and geometry ride along
+ * (CMD_THEN payload[22..45]) and the renderer may draw both turns as one arrow
+ * (maneuver_render/joined_rule.h). A joined pair is CLOSE, and latches like CLOSE.
+ *
  * Stopped (live speed <= 0.5 m/s for 2 s, until it exceeds 3 m/s) the chip shows in
  * Close turns and Always alike, grey or cyan by the same rule: a red light is the moment to look ahead.
  * Moving again, "Close turns" goes back to showing CLOSE only.
@@ -49,6 +54,9 @@ final class NextTurnPreview {
     static final int DEFAULT_SPEED_CMS = 1389; /* 50 km/h when neither source is known */
     static final int RELATCH_PERCENT = 20;
     static final int TIGHT_GAP_M = 200;         /* back-to-back pair: always CLOSE */
+    static final int JOIN_GAP_M = 200;          /* joined arrow: a back-to-back pair... */
+    static final int JOIN_SECONDS = 15;         /* ...or the second turn this soon after the first */
+    static final int JOIN_MAX_JUNCTIONS = 8;    /* CMD_THEN payload[26..41] */
     static final int STOP_ENTER_CMS = 50;      /* 0.5 m/s: creeping counts as stopped */
     static final long STOP_ENTER_MS = 2000L;   /* ...once held this long */
     static final int STOP_EXIT_CMS = 300;      /* 3 m/s, about 11 km/h: moving again */
@@ -70,32 +78,53 @@ final class NextTurnPreview {
     final String text;
     /** Wire payload[21]: roundabout circulation, 1 = left-hand traffic (clockwise). 0 otherwise. */
     final int leftHand;
+    /** The following maneuver, to be drawn joined to the current arrow; null when not. */
+    final RendererMapper.Mapping join;
 
     NextTurnPreview(int state, int kind, int direction, int corner, String text) {
         this(state, kind, direction, corner, text, 0);
     }
 
     NextTurnPreview(int state, int kind, int direction, int corner, String text, int leftHand) {
+        this(state, kind, direction, corner, text, leftHand, null);
+    }
+
+    NextTurnPreview(int state, int kind, int direction, int corner, String text, int leftHand,
+                    RendererMapper.Mapping join) {
         this.state = state;
         this.kind = kind;
         this.direction = direction;
         this.corner = corner;
         this.text = text == null ? "" : text;
         this.leftHand = leftHand == 1 ? 1 : 0;
+        this.join = join;
     }
 
     boolean visible() { return state != STATE_HIDDEN; }
 
     boolean same(NextTurnPreview o) {
         return o != null && o.state == state && o.kind == kind && o.direction == direction
-            && o.corner == corner && o.text.equals(text) && o.leftHand == leftHand;
+            && o.corner == corner && o.text.equals(text) && o.leftHand == leftHand
+            && sameJoin(o.join, join);
+    }
+
+    private static boolean sameJoin(RendererMapper.Mapping a, RendererMapper.Mapping b) {
+        if (a == null || b == null) return a == b;
+        if (a.icon != b.icon || a.direction != b.direction || a.exitAngle != b.exitAngle
+                || a.drivingSide != b.drivingSide || a.snapToRoad != b.snapToRoad) return false;
+        int na = a.junctionAngles == null ? 0 : a.junctionAngles.length;
+        int nb = b.junctionAngles == null ? 0 : b.junctionAngles.length;
+        if (na != nb) return false;
+        for (int i = 0; i < na; i++) if (a.junctionAngles[i] != b.junctionAngles[i]) return false;
+        return true;
     }
 
     public String toString() {
         if (state == STATE_HIDDEN) return "then=hidden";
         return "then=" + (state == STATE_CLOSE ? "close" : "far") + " kind=" + kind
             + " dir=" + direction + " corner=" + (corner == CORNER_LEFT ? "left" : "right")
-            + " text=" + text + (leftHand == 1 ? " lht" : "");
+            + " text=" + text + (leftHand == 1 ? " lht" : "")
+            + (join != null ? " joined=" + join.icon + "/" + join.exitAngle / 2 : "");
     }
 
     /* ============================================================
@@ -354,7 +383,7 @@ final class NextTurnPreview {
         private int curSlot = -1, curVer = -1, nextSlot = -1, nextVer = -1;
         private long generation = Long.MIN_VALUE, source = Long.MIN_VALUE;
         private int latchedGap = -1;
-        private boolean latchedClose;
+        private boolean latchedClose, latchedJoin;
         /* Vehicle state, independent of the route pair: never cleared by reset(). */
         private boolean stopped;
         private long slowSince = -1L;
@@ -375,7 +404,7 @@ final class NextTurnPreview {
         void reset() {
             curSlot = curVer = nextSlot = nextVer = latchedGap = -1;
             generation = source = Long.MIN_VALUE;
-            latchedClose = false;
+            latchedClose = latchedJoin = false;
         }
 
         NextTurnPreview update(RouteGuidance.State s, int mode, int vehicleSpeedCms,
@@ -411,13 +440,17 @@ final class NextTurnPreview {
                 curSlot = current.slot; curVer = curV; nextSlot = next; nextVer = nextV;
                 generation = s.routeGeneration; source = s.sourceRevision;
                 latchedGap = gap;
-                latchedClose = false;
+                latchedClose = latchedJoin = false;
             }
             int total = (int) Math.min((long) ahead + gap, 2L * MAX_PARSED_M);
-            if (!latchedClose && (gap <= TIGHT_GAP_M
-                    || within(total, speedCms(s.distDestM, s.timeRemainingSeconds,
-                        vehicleSpeedCms, trafficSpeedCms))))
-                latchedClose = true;
+            if (!latchedJoin || !latchedClose) {
+                int v = speedCms(s.distDestM, s.timeRemainingSeconds,
+                    vehicleSpeedCms, trafficSpeedCms);
+                if (!latchedJoin && (gap <= JOIN_GAP_M || gap * 100L <= (long) JOIN_SECONDS * v))
+                    latchedJoin = latchedClose = true;
+                if (!latchedClose && (gap <= TIGHT_GAP_M || within(total, v)))
+                    latchedClose = true;
+            }
 
             int state = latchedClose ? STATE_CLOSE : STATE_FAR;
             if (mode == MODE_CLOSE && state != STATE_CLOSE && !standing) return HIDDEN;
@@ -425,7 +458,8 @@ final class NextTurnPreview {
             if (text.length() > MAX_TEXT) text = "";
             int leftHand = g[0] == KIND_ROUNDABOUT
                 && nextMap.drivingSide == ManeuverMapper.DRIVING_SIDE_LEFT ? 1 : 0;
-            return new NextTurnPreview(state, g[0], g[1], corner(side(cur), g[1]), text, leftHand);
+            return new NextTurnPreview(state, g[0], g[1], corner(side(cur), g[1]), text, leftHand,
+                latchedJoin ? nextMap : null);
         }
     }
 }

@@ -179,6 +179,16 @@ void maneuver_set_scene_provider(const maneuver_scene_provider_t *p) { (void)p; 
 void maneuver_set_slide(float t) { (void)t; }
 void maneuver_start_push(void) {}
 void maneuver_toggle_debug(void) {}
+/* Joined arrow (#232): the sequences never join; the last request is recorded. */
+static int t_joined_set, t_joined_showing;
+static maneuver_state_t t_joined_second_seen;
+void maneuver_set_joined(const maneuver_state_t *f, const maneuver_state_t *s, float r) {
+    (void)f; (void)r;
+    t_joined_set++;
+    t_joined_showing = s != NULL;
+    if (s) t_joined_second_seen = *s;
+}
+int maneuver_joined_showing(void) { return t_joined_showing; }
 
 /* scenes / lane panel */
 cr_scene_t *cr_scene_create(void) { return (t_scene_toggle++ & 1) ? &t_scene_b : &t_scene_a; }
@@ -294,6 +304,37 @@ static int t_then_push_place(void) {
     t_then_live = 0;
     g_engine = saved;
     memset(g_then_hits, 0, sizeof(g_then_hits));
+    return fails;
+}
+
+/* Joined arrow (#232): main.c builds the second maneuver from CMD_THEN and
+ * asks joined_rule.h; a refused pair leaves the card in place. */
+static int t_then_joined(void) {
+    cr_then_t t;
+    maneuver_state_t cur, out;
+    int fails = 0;
+    memset(&t, 0, sizeof(t)); memset(&cur, 0, sizeof(cur));
+    t.state = CR_THEN_CLOSE; t.joined = 1; t.geometry = 1; t.icon = ICON_TURN;
+    t.exit_angle = -90; t.junction_count = 2; t.junctions[0] = 90; t.junctions[1] = 0;
+    t.has_side = 1; t.driving_side = 0; t.bap_geometry = 1;
+    cur.icon = ICON_TURN; cur.exit_angle = 135;
+    if (!then_joined_second(&t, &cur, &out)) { printf("then joined: sharp right > left refused\n"); fails++; }
+    if (out.icon != ICON_TURN || out.exit_angle != -90 || out.junction_angle_count != 2
+        || out.junction_angles[0] != 90 || !out.bap_geometry)
+        { printf("then joined: second maneuver not built from CMD_THEN\n"); fails++; }
+    cur.icon = ICON_UTURN; cur.exit_angle = -180;
+    if (then_joined_second(&t, &cur, &out)) { printf("then joined: U-turn > left joined\n"); fails++; }
+    t.exit_angle = 90;
+    if (!then_joined_second(&t, &cur, &out)) { printf("then joined: U-turn > right refused\n"); fails++; }
+    t.joined = 0;
+    if (then_joined_second(&t, &cur, &out)) { printf("then joined: not flagged by Java\n"); fails++; }
+    t.joined = 1; t.state = CR_THEN_HIDDEN;
+    if (then_joined_second(&t, &cur, &out)) { printf("then joined: hidden card joined\n"); fails++; }
+    t.state = CR_THEN_CLOSE; t.icon = ICON_COUNT;
+    if (then_joined_second(&t, &cur, &out)) { printf("then joined: bad icon joined\n"); fails++; }
+    t.icon = ICON_ROUNDABOUT_EXIT;
+    cur.icon = ICON_ROUNDABOUT; cur.exit_angle = 90;
+    if (then_joined_second(&t, &cur, &out)) { printf("then joined: same roundabout joined\n"); fails++; }
     return fails;
 }
 
@@ -572,6 +613,8 @@ int main(void) {
     runs += 6;
     t_failures += t_then_cache();
     t_failures += t_then_push_place();
+    t_failures += t_then_joined();
+    if (t_joined_showing) { printf("then joined: a sequence joined\n"); t_failures++; }
     runs += 2;
 
     fflush(stdout);

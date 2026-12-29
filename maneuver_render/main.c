@@ -40,6 +40,7 @@
 #include "lane_guidance.h"
 #include "lane_panel.h"
 #include "then_chip.h"
+#include "joined_rule.h"
 
 #define WINDOW_W CR_DEFAULT_WIDTH
 #define WINDOW_H CR_DEFAULT_HEIGHT
@@ -145,6 +146,30 @@ static int then_place(cr_rect_t visible) {
     return cr_then_chip_place(g_then_chip, visible, then_route_blocked, (void *)scenes);
 }
 static cr_then_t g_then;
+
+/* Joined arrow (#232): Java flags a close following maneuver and sends its
+ * icon and geometry; joined_rule.h decides whether the pair reads as one
+ * arrow. A refused pair keeps the normal arrow and the card. */
+static int then_joined_second(const cr_then_t *t, const maneuver_state_t *cur,
+                              maneuver_state_t *out) {
+    int i;
+    if (!t->joined || t->state == CR_THEN_HIDDEN) return 0;
+    memset(out, 0, sizeof(*out));
+    out->icon = t->icon ? t->icon : ICON_TURN;
+    if (out->icon >= ICON_COUNT) return 0;
+    out->direction = t->man_direction;
+    out->driving_side = t->has_side ? t->driving_side : cur->driving_side;
+    out->bap_geometry = t->bap_geometry;
+    out->exit_angle = t->geometry ? t->exit_angle : (float)(t->direction * 45);
+    if (t->geometry) {
+        out->junction_angle_count = t->junction_count;
+        for (i = 0; i < t->junction_count; ++i) out->junction_angles[i] = t->junctions[i];
+    } else if (out->icon == ICON_TURN) {
+        out->junction_angle_count = 1;   /* unknown: assume the road continues */
+        out->junction_angles[0] = 0;
+    }
+    return cr_joined_pair_ok(cur, out);
+}
 
 static cr_scene_t *engine_scene(const maneuver_state_t *m) {
     if(m==&g_engine.current)return g_engine.current_scene;
@@ -842,6 +867,16 @@ int main(int argc, char **argv) {
         watch_stage(WATCH_LANE_FRAMING);
         cr_lane_panel_framing(g_lane_panel,g_engine.current_scene,
                              g_engine.has_next?g_engine.next_scene:NULL,content_frame);
+        {
+            maneuver_state_t joined_second;
+            int joined = g_engine.phase != ENGINE_PUSHING && !g_cleared
+                && then_joined_second(&g_then, &g_engine.current, &joined_second);
+            float reserve = content_frame[2] > 0
+                ? (float)(CR_LANE_PANEL_HEIGHT + CR_LANE_PANEL_FADE_Y + 3) : 0.0f;
+            maneuver_set_joined(&g_engine.current, joined ? &joined_second : NULL, reserve);
+            if (maneuver_joined_showing())
+                content_frame[0] = content_frame[1] = content_frame[2] = 0;
+        }
         render_set_content_framing(content_frame[0],content_frame[1],content_frame[2]);
         memcpy(g_then_frame,content_frame,sizeof(g_then_frame));
         {
@@ -895,7 +930,13 @@ int main(int argc, char **argv) {
                 watch_stage(WATCH_LANE_DRAW);
                 cr_lane_panel_draw(g_lane_panel,panel_visible,progress_now);
                 watch_stage(WATCH_THEN_DRAW);
-                cr_then_chip_draw(g_then_chip,panel_visible,progress_now);
+                /* No second distance for a joinable pair, also while the push
+                 * into its first turn is still running. */
+                maneuver_state_t pending_second;
+                int pair_pending = then_joined_second(&g_then,
+                    g_engine.has_next ? &g_engine.next : &g_engine.current, &pending_second);
+                if (!maneuver_joined_showing() && !pair_pending)
+                    cr_then_chip_draw(g_then_chip,panel_visible,progress_now);
                 watch_stage(WATCH_IDLE);
                 render_debug_grid();
                 watch_stage(WATCH_END_FRAME);

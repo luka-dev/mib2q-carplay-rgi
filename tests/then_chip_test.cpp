@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include "then_chip.h"
 #include "then_font.h"
+#include "joined_rule.h"
 #include "render.h"
 
 static int failures;
@@ -221,12 +222,98 @@ static void placement() {
     cr_then_chip_destroy(chip);
 }
 
+/* Joined arrow (#232): payload[22..45] and the pair rule (joined_rule.h). */
+static void put16(uint8_t *p,int v) { p[0]=(uint8_t)((v>>8)&0xff);p[1]=(uint8_t)(v&0xff); }
+static void joined() {
+    uint8_t p[46];cr_then_t t;
+    payload(p,2,2,CR_THEN_ARROW,CR_THEN_LEFT,"200 m");
+    CHECK(cr_then_decode(p,&t)==1 && !t.joined && !t.geometry);          // old JAR: no join
+    p[22]=3;put16(p+23,-135);p[25]=3;put16(p+26,-90);put16(p+28,0);put16(p+30,90);
+    p[42]=ICON_ROUNDABOUT;p[43]=(uint8_t)(int8_t)-1;p[44]=0x81;p[45]=1;
+    CHECK(cr_then_decode(p,&t)==1 && t.joined && t.geometry);
+    CHECK(t.exit_angle==-135.0f && t.junction_count==3 && t.junctions[0]==-90.0f && t.junctions[2]==90.0f);
+    CHECK(t.icon==ICON_ROUNDABOUT && t.man_direction==-1 && t.has_side && t.driving_side==1 && t.bap_geometry==1);
+    p[25]=200;                                                          // count capped at 8
+    CHECK(cr_then_decode(p,&t)==1 && t.junction_count==CR_THEN_JOIN_MAX);
+    p[45]=7;CHECK(cr_then_decode(p,&t)==1 && t.bap_geometry==1);
+    p[0]=0;CHECK(cr_then_decode(p,&t)==0 && !t.joined);                 // hidden: nothing joins
+
+    /* The matrix rows and columns, right-hand traffic: icon, angle, direction. */
+    struct K { const char *name; int icon; float angle; int dir; };
+    const K first[]={{"straight",ICON_APPROACH,0,0},{"slight right",ICON_TURN,45,0},{"right",ICON_TURN,90,0},
+        {"sharp right",ICON_TURN,135,0},{"u-turn",ICON_UTURN,-180,0},{"keep right",ICON_LANE_CHANGE,0,1},
+        {"exit right",ICON_EXIT,0,1},{"rab 1st",ICON_ROUNDABOUT,90,0},{"rab straight",ICON_ROUNDABOUT,0,0},
+        {"rab 3rd",ICON_ROUNDABOUT,-90,0},{"leave rab",ICON_ROUNDABOUT_EXIT,0,0}};
+    const K second[]={{"slight left",ICON_TURN,-45,0},{"slight right",ICON_TURN,45,0},{"left",ICON_TURN,-90,0},
+        {"right",ICON_TURN,90,0},{"sharp left",ICON_TURN,-135,0},{"sharp right",ICON_TURN,135,0},
+        {"u-turn",ICON_UTURN,-180,0},{"keep left",ICON_LANE_CHANGE,0,-1},{"keep right",ICON_LANE_CHANGE,0,1},
+        {"exit left",ICON_EXIT,0,-1},{"exit right",ICON_EXIT,0,1},{"rab 1st",ICON_ROUNDABOUT,90,0},
+        {"rab straight",ICON_ROUNDABOUT,0,0},{"rab 3rd",ICON_ROUNDABOUT,-90,0},{"leave rab",ICON_ROUNDABOUT_EXIT,0,0},
+        {"arrive left",ICON_ARRIVED,0,-1},{"arrive ahead",ICON_ARRIVED,0,0},{"arrive right",ICON_ARRIVED,0,1}};
+    auto make=[](const K &k,bool mirror) {
+        maneuver_state_t m;std::memset(&m,0,sizeof(m));
+        m.icon=k.icon;m.exit_angle=mirror?-k.angle:k.angle;m.direction=mirror?-k.dir:k.dir;
+        m.driving_side=mirror?1:0;
+        return m;
+    };
+    int joined_n=0,refused=0;
+    for(const K &a : first) for(const K &b : second) {
+        bool want=true;
+        if(b.icon==ICON_ROUNDABOUT_EXIT)want=false;
+        if(a.icon==ICON_UTURN) {   // right-hand traffic: the U-turn goes left
+            bool toward=(b.icon==ICON_TURN && b.angle<0) || b.dir<0;
+            if(toward || b.icon==ICON_ROUNDABOUT || b.icon==ICON_UTURN)want=false;
+        }
+        maneuver_state_t ma=make(a,false),mb=make(b,false);
+        bool got=cr_joined_pair_ok(&ma,&mb)!=0;
+        if(got!=want)std::fprintf(stderr,"pair %s > %s: got %d\n",a.name,b.name,(int)got);
+        CHECK(got==want);
+        /* The mirrored pair in left-hand traffic gets the same answer. */
+        maneuver_state_t xa=make(a,true),xb=make(b,true);
+        CHECK(got==(cr_joined_pair_ok(&xa,&xb)!=0));
+        (got?joined_n:refused)++;
+    }
+    CHECK(joined_n==177 && refused==21);    // 198 pairs: 11 leave roundabout + 10 after the U-turn
+    auto m=[](int icon,float angle,int dir=0,int side=0) {
+        maneuver_state_t v;std::memset(&v,0,sizeof(v));
+        v.icon=icon;v.exit_angle=angle;v.direction=dir;v.driving_side=side;return v;
+    };
+    maneuver_state_t r90=m(ICON_TURN,90),l160=m(ICON_TURN,-160),r160=m(ICON_TURN,160),r45=m(ICON_TURN,45);
+    maneuver_state_t r150=m(ICON_TURN,150),hr=m(ICON_TURN,135),l90=m(ICON_TURN,-90);
+    CHECK(!cr_joined_pair_ok(&r90,&l160) && !cr_joined_pair_ok(&r160,&r45));   // past 150 degrees
+    CHECK(cr_joined_pair_ok(&r150,&r45) && cr_joined_pair_ok(&hr,&l90) && cr_joined_pair_ok(&hr,&hr));
+    maneuver_state_t arr=m(ICON_ARRIVED,0),none=m(ICON_NONE,0),bad=m(ICON_COUNT,0),nan=m(ICON_TURN,NAN);
+    CHECK(!cr_joined_pair_ok(&arr,&r90) && !cr_joined_pair_ok(&none,&r90));
+    CHECK(!cr_joined_pair_ok(&r90,&none) && !cr_joined_pair_ok(&r90,&bad) && !cr_joined_pair_ok(&nan,&r90));
+    CHECK(!cr_joined_pair_ok(nullptr,&r90) && !cr_joined_pair_ok(&r90,nullptr));
+    maneuver_state_t u_right=m(ICON_UTURN,180,1),u_lht=m(ICON_UTURN,180,0,1);   // explicit / LHT: right
+    CHECK(!cr_joined_pair_ok(&u_right,&r90) && cr_joined_pair_ok(&u_right,&l90));
+    CHECK(!cr_joined_pair_ok(&u_lht,&r90) && cr_joined_pair_ok(&u_lht,&l90));
+
+    /* Second-junction roads after a first maneuver that doubles back. */
+    float roads[4]={90,0,-90,180};
+    CHECK(cr_joined_prune_second(&hr,&l90,roads,4)==3 && roads[0]==0 && roads[1]==-90 && roads[2]==180);
+    float roads2[3]={-90,0,45};
+    CHECK(cr_joined_prune_second(&hr,&r90,roads2,3)==2 && roads2[0]==0 && roads2[1]==45);
+    float roads3[2]={90,0};
+    maneuver_state_t u=m(ICON_UTURN,-180);
+    CHECK(cr_joined_prune_second(&u,&l90,roads3,2)==1 && roads3[0]==0);
+    float keep[2]={90,0};
+    CHECK(cr_joined_prune_second(&r90,&l90,keep,2)==2);                 // a 90 degree first: all roads stay
+    maneuver_state_t rab=m(ICON_ROUNDABOUT,90);
+    CHECK(cr_joined_prune_second(&hr,&rab,keep,2)==2);                  // roundabout arms always stay
+    maneuver_state_t straight=m(ICON_TURN,10);
+    CHECK(cr_joined_prune_second(&hr,&straight,keep,2)==2);             // no side to keep
+    CHECK(cr_joined_prune_second(&hr,&l90,nullptr,2)==0);
+}
+
 int main() {
     decoding();
     font();
     geometry();
     fades();
     placement();
+    joined();
     if(failures) {std::fprintf(stderr,"then_chip_test: %d failure(s)\n",failures);return 1;}
     std::printf("then_chip_test: OK\n");
     return 0;

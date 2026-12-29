@@ -622,6 +622,21 @@ public class RendererServer {
         pkt[6] = (byte) n;
         if (n == 0) for (int i = 7; i < 7 + NextTurnPreview.MAX_TEXT; i++) pkt[i] = 0;
         pkt[23] = (byte) then.leftHand;
+        RendererMapper.Mapping j = then.join;
+        if (j != null) {
+            /* Joined arrow, payload[22..45]: flags, exit angle and junctions in whole
+             * degrees (the mapping holds half-degrees), then icon, direction, side, snap. */
+            pkt[24] = 3; // bit0 joined, bit1 geometry valid
+            putLaneShort(pkt, 25, j.exitAngle / 2);
+            int jn = j.junctionAngles == null ? 0
+                : Math.min(j.junctionAngles.length, NextTurnPreview.JOIN_MAX_JUNCTIONS);
+            pkt[27] = (byte) jn;
+            for (int i = 0; i < jn; i++) putLaneShort(pkt, 28 + i * 2, j.junctionAngles[i] / 2);
+            pkt[44] = (byte) j.icon;
+            pkt[45] = (byte) j.direction;
+            pkt[46] = (byte) (0x80 | (j.drivingSide == ManeuverMapper.DRIVING_SIDE_LEFT ? 1 : 0));
+            pkt[47] = (byte) (j.snapToRoad ? 0 : 1);
+        }
         return pkt;
     }
 

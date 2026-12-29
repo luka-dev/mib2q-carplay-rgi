@@ -15,9 +15,17 @@ enum { CR_THEN_HIDDEN = 0, CR_THEN_FAR = 1, CR_THEN_CLOSE = 2 };
 enum { CR_THEN_ARROW = 0, CR_THEN_ROUNDABOUT = 1, CR_THEN_ARRIVAL = 2 };
 enum { CR_THEN_LEFT = 0, CR_THEN_RIGHT = 1 };
 
+enum { CR_THEN_JOIN_MAX = 8 };
 typedef struct {
     int state, direction, kind, corner, left_hand;
     char text[CR_THEN_TEXT_MAX + 1];
+    /* Joined arrow: [22] bit0 close enough to join, bit1 geometry valid;
+     * [23..24] i16 exit angle (degrees), [25] count, [26..41] i16 junction angles,
+     * [42] renderer icon (0 = turn), [43] i8 direction, [44] bit7 set: bit0 driving
+     * side, [45] bap_geometry. */
+    int joined, geometry, junction_count;
+    int icon, man_direction, has_side, driving_side, bap_geometry;
+    float exit_angle, junctions[CR_THEN_JOIN_MAX];
 } cr_then_t;
 
 static inline int cr_then_text_glyph(char c) {
@@ -48,6 +56,20 @@ static inline int cr_then_decode(const uint8_t *payload, cr_then_t *out) {
         if (!cr_then_text_glyph((char)payload[5 + i])) { n = 0; break; }
     memcpy(out->text, payload + 5, (size_t)n);
     out->text[n] = '\0';
+    out->joined = payload[22] & 1;
+    out->icon = payload[42];
+    out->man_direction = (int8_t)payload[43];
+    out->has_side = (payload[44] & 0x80) != 0;
+    out->driving_side = payload[44] & 1;
+    out->bap_geometry = payload[45] ? 1 : 0;
+    if (payload[22] & 2) {
+        int c = payload[25] > (int)CR_THEN_JOIN_MAX ? (int)CR_THEN_JOIN_MAX : (int)payload[25];
+        out->geometry = 1;
+        out->exit_angle = (float)(int16_t)((payload[23] << 8) | payload[24]);
+        out->junction_count = c;
+        for (i = 0; i < c; ++i)
+            out->junctions[i] = (float)(int16_t)((payload[26 + 2 * i] << 8) | payload[27 + 2 * i]);
+    }
     return 1;
 }
 

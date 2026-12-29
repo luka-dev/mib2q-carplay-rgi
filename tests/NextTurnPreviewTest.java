@@ -471,6 +471,78 @@ public final class NextTurnPreviewTest {
         check(!run(turn, NextTurnPreview.MODE_ALWAYS).visible(), "destination gap is only for the arrival");
     }
 
+    private static void joined() {
+        // 200 m gap: joined, and the following turn's mapping rides along.
+        RouteGuidance.State pair = route(ManeuverMapper.MT_RIGHT_TURN, 90, ManeuverMapper.MT_LEFT_TURN, -90, 8000, 200);
+        NextTurnPreview.Tracker t = new NextTurnPreview.Tracker();
+        NextTurnPreview p = t.update(pair, NextTurnPreview.MODE_CLOSE, 500, 400, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT);
+        check(p.join != null, "200 m gap joins");
+        eq("joined pair is close", NextTurnPreview.STATE_CLOSE, p.state);
+        eq("joined icon", RendererMapper.ICON_TURN, p.join.icon);
+        eq("joined angle (half-degrees)", -180, p.join.exitAngle);
+        check(p.same(t.update(pair, NextTurnPreview.MODE_CLOSE, 500, 400, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT)), "same joined pair, no resend");
+
+        // 201 m at 4 m/s is 50 s: not joined; 300 m at 25 m/s is 12 s: joined.
+        pair.mDistance[1] = 201;
+        check(new NextTurnPreview.Tracker().update(pair, NextTurnPreview.MODE_ALWAYS, 400, 400, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).join == null, "201 m slow: card only");
+        pair.mDistance[1] = 300;
+        check(new NextTurnPreview.Tracker().update(pair, NextTurnPreview.MODE_ALWAYS, 2500, 2500, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).join != null, "300 m at 25 m/s (12 s) joins");
+        pair.mDistance[1] = 375;
+        check(new NextTurnPreview.Tracker().update(pair, NextTurnPreview.MODE_ALWAYS, 2500, 2500, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).join != null, "375 m at 25 m/s (15 s) joins");
+        pair.mDistance[1] = 376;
+        check(new NextTurnPreview.Tracker().update(pair, NextTurnPreview.MODE_ALWAYS, 2500, 2500, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).join == null, "376 m at 25 m/s: card only");
+
+        // Latched: slowing down after joining keeps the pair joined; a new pair re-arms.
+        NextTurnPreview.Tracker l = new NextTurnPreview.Tracker();
+        pair.mDistance[1] = 300;
+        check(l.update(pair, NextTurnPreview.MODE_CLOSE, 2500, 2500, 0L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).join != null, "latch: joined at speed");
+        check(l.update(pair, NextTurnPreview.MODE_CLOSE, 400, 400, 1000L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).join != null, "latch: still joined when slow");
+        pair.mVer[1] = 12;
+        check(l.update(pair, NextTurnPreview.MODE_CLOSE, 400, 400, 2000L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).join == null, "new pair re-arms");
+        pair.mDistance[1] = 150;
+        check(!l.update(pair, NextTurnPreview.MODE_OFF, -1, -1, 3000L, true,
+            ManeuverMapper.DRIVING_SIDE_RIGHT).visible(), "Off: nothing joins");
+
+        // Wire: payload[22..45] = pkt[24..47].
+        RendererMapper.Mapping m = new RendererMapper.Mapping();
+        m.icon = RendererMapper.ICON_ROUNDABOUT; m.direction = -1; m.exitAngle = -270;
+        m.drivingSide = ManeuverMapper.DRIVING_SIDE_LEFT; m.snapToRoad = false;
+        m.junctionAngles = new int[] { -180, 0, 180, 90, 1, 2, 3, 4, 5, 6 };
+        NextTurnPreview j = new NextTurnPreview(NextTurnPreview.STATE_CLOSE, NextTurnPreview.KIND_ROUNDABOUT,
+            -3, NextTurnPreview.CORNER_LEFT, "200 m", 1, m);
+        byte[] b = RendererServer.thenPacket(j);
+        eq("joined flags", 3, b[24]);
+        eq("exit angle in degrees", -135, (short) (((b[25] & 0xff) << 8) | (b[26] & 0xff)));
+        eq("junction count capped", 8, b[27]);
+        eq("junction 0", -90, (short) (((b[28] & 0xff) << 8) | (b[29] & 0xff)));
+        eq("junction 3", 45, (short) (((b[34] & 0xff) << 8) | (b[35] & 0xff)));
+        eq("icon", RendererMapper.ICON_ROUNDABOUT, b[44]);
+        eq("direction (signed)", -1, b[45]);
+        eq("driving side present, left", 0x81, b[46] & 0xff);
+        eq("BAP geometry (no snap)", 1, b[47]);
+        m.snapToRoad = true; m.drivingSide = ManeuverMapper.DRIVING_SIDE_RIGHT; m.junctionAngles = null;
+        b = RendererServer.thenPacket(j);
+        eq("snap to road", 0, b[47]);
+        eq("driving side present, right", 0x80, b[46] & 0xff);
+        eq("no junctions", 0, b[27]);
+        check(!j.same(new NextTurnPreview(2, 1, -3, 0, "200 m", 1)), "joined differs from the card");
+        RendererMapper.Mapping m2 = new RendererMapper.Mapping();
+        m2.icon = m.icon; m2.direction = m.direction; m2.exitAngle = m.exitAngle;
+        m2.drivingSide = m.drivingSide; m2.snapToRoad = m.snapToRoad;
+        check(j.same(new NextTurnPreview(2, 1, -3, 0, "200 m", 1, m2)), "same joined mapping");
+        m2.junctionAngles = new int[] { 0 };
+        check(!j.same(new NextTurnPreview(2, 1, -3, 0, "200 m", 1, m2)), "junctions differ");
+    }
+
     public static void main(String[] args) {
         formatting();
         helpers();
@@ -478,10 +550,11 @@ public final class NextTurnPreviewTest {
         latch();
         packet();
         tight();
+        joined();
         stopped();
         traffic();
         parsing();
         fallbacks();
-        System.out.println("NextTurnPreviewTest: PASS (" + checks + " checks; selection, timing, latch, glyph, corner, units, CMD_THEN packet, 200 m pairs, stop hysteresis, traffic speed, display strings, arrival gap)");
+        System.out.println("NextTurnPreviewTest: PASS (" + checks + " checks; selection, timing, latch, glyph, corner, units, CMD_THEN packet, 200 m pairs, joined arrow, stop hysteresis, traffic speed, display strings, arrival gap)");
     }
 }

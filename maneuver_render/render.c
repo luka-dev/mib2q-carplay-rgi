@@ -244,6 +244,7 @@ static cr_rect_animation_t g_visible_area = {
     {CR_POPUP_X, CR_POPUP_Y, CR_POPUP_W, CR_POPUP_H},
     {CR_POPUP_X, CR_POPUP_Y, CR_POPUP_W, CR_POPUP_H}, 0, 0};
 static cr_rect_animation_t g_content_offset;
+static float g_joined_frame[3];   /* joined arrow: shift x/y (source px), dolly */
 
 const cr_route_progress_map_t *render_prepare_route_progress(const cr_route_progress_point_t *points, int count) {
     static cr_route_progress_map_t projected;
@@ -1422,18 +1423,22 @@ static void sync_camera_uniforms(void) {
     float eye_x=g_cam_pan_x+cam_cos*CAM_EYE_X-cam_sin*CAM_EYE_Z;
     float eye_z=g_cam_pan_z+cam_sin*CAM_EYE_X+cam_cos*CAM_EYE_Z;
     float eye_y=CAM_EYE_Y;
-    if(g_content_offset.current.w!=0) {
-        float distance=1+g_content_offset.current.w;
+    /* Joined arrow: extra dolly/shift on top of the lane framing. */
+    float frame_dolly=g_content_offset.current.w+g_joined_frame[2];
+    float frame_x=g_content_offset.current.x+g_joined_frame[0];
+    float frame_y=g_content_offset.current.y+g_joined_frame[1];
+    if(frame_dolly!=0) {
+        float distance=1+frame_dolly;
         float ctr_x=g_cam_pan_x+cam_cos*CAM_CTR_X-cam_sin*CAM_CTR_Z;
         float ctr_z=g_cam_pan_z+cam_sin*CAM_CTR_X+cam_cos*CAM_CTR_Z;
         eye_x=ctr_x+(eye_x-ctr_x)*distance;eye_z=ctr_z+(eye_z-ctr_z)*distance;
         eye_y=CAM_CTR_Y+(CAM_EYE_Y-CAM_CTR_Y)*distance;
     }
     build_camera_mvp(g_mvp_current,(float)g_fb_w/g_fb_h,
-                     g_cam_pan_x,g_cam_pan_z,g_cam_rot,ts,g_content_offset.current.w);
+                     g_cam_pan_x,g_cam_pan_z,g_cam_rot,ts,frame_dolly);
     for(int c=0;c<4;++c) {
-        g_mvp_current[c*4]+=g_mvp_current[c*4+3]*2*g_content_offset.current.x/CR_DEFAULT_WIDTH;
-        g_mvp_current[c*4+1]-=g_mvp_current[c*4+3]*2*g_content_offset.current.y/CR_DEFAULT_HEIGHT;
+        g_mvp_current[c*4]+=g_mvp_current[c*4+3]*2*frame_x/CR_DEFAULT_WIDTH;
+        g_mvp_current[c*4+1]-=g_mvp_current[c*4+3]*2*frame_y/CR_DEFAULT_HEIGHT;
     }
 
     /* Pure 2D orthographic MVP for mask rendering.
@@ -1600,6 +1605,13 @@ void render_set_content_framing(float x,float y,float dolly) {
     cr_rect_t offset={isfinite(x)?x:0,isfinite(y)?y:0,isfinite(dolly)?fminf(.18f,fmaxf(0,dolly)):0,
                       isfinite(dolly) && dolly>0?CR_LANE_PANEL_HEIGHT:0};
     cr_rect_retarget(&g_content_offset,offset,viewport_now());
+}
+void render_set_joined_framing(float x,float y,float dolly) {
+    g_joined_frame[0]=isfinite(x)?x:0;g_joined_frame[1]=isfinite(y)?y:0;
+    g_joined_frame[2]=isfinite(dolly)?fmaxf(0,dolly):0;
+}
+void render_build_camera_matrix(float out[16],float aspect,float pan_x,float pan_y,float rot,float dolly) {
+    if(out)build_camera_mvp(out,aspect,pan_x,pan_y,rot,g_perspective?1.0f:0.0f,dolly);
 }
 void render_reset_content_offset(void) {memset(&g_content_offset,0,sizeof(g_content_offset));}
 void render_get_content_framing(float *x,float *y,float *dolly) {
