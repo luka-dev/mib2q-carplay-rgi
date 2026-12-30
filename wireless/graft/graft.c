@@ -1422,6 +1422,7 @@ __attribute__((naked, visibility("default"))) void graft_eir_hook(void) {
         "graft_eir_resume_lit: .word 0\n"
 #else
         "ldr pc, =0x12a714\n"
+        ".ltorg\n"
 #endif
     );
 }
@@ -1438,6 +1439,7 @@ __attribute__((naked, visibility("default"))) void graft_hook(void) {
         "graft_hook_resume_lit: .word 0\n"
 #else
         "ldr pc, =0x11ecd4\n"
+        ".ltorg\n"
 #endif
     );
 }

@@ -27,6 +27,9 @@ static int g_rf_open_calls = 0;
 static int g_rf_open_busy_remaining = 0;
 static u8 g_rf_open_channel = 0;
 static int g_rf_disconnect_calls = 0;
+static int g_rf_accept_calls = 0;
+static int g_rf_accept_last = -1;
+static int g_rf_credit_calls = 0;
 static int g_rf_owned = 1;
 
 static const u8 PEER_IPHONE[6] = {0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8};
@@ -102,6 +105,20 @@ static int mock_rf_disconnect(void *client) {
     return 0;
 }
 
+static int mock_rf_accept(void *channel, int accept) {
+    (void)channel;
+    g_rf_accept_calls++;
+    g_rf_accept_last = accept;
+    return 0;
+}
+
+static int mock_rf_credit(void *channel, int credit) {
+    (void)channel;
+    (void)credit;
+    g_rf_credit_calls++;
+    return 0;
+}
+
 static void mock_sdk_lock(void) {}
 
 static int mock_slogf(int code, int severity, const char *format, ...) {
@@ -124,6 +141,9 @@ static void setup_fixture(void) {
     g_rf_open_busy_remaining = 0;
     g_rf_open_channel = 0;
     g_rf_disconnect_calls = 0;
+    g_rf_accept_calls = 0;
+    g_rf_accept_last = -1;
+    g_rf_credit_calls = 0;
     g_rf_owned = 1;
 
     graft_table.state_va = (u32)(uintptr_t)&g_state;
@@ -137,6 +157,8 @@ static void setup_fixture(void) {
     graft_table.sdp_query = (u32)(uintptr_t)mock_sdp_query;
     graft_table.rf_open = (u32)(uintptr_t)mock_rf_open;
     graft_table.rf_owned = (u32)(uintptr_t)mock_rf_owned;
+    graft_table.rf_accept = (u32)(uintptr_t)mock_rf_accept;
+    graft_table.rf_credit = (u32)(uintptr_t)mock_rf_credit;
     graft_table.rf_disconnect = (u32)(uintptr_t)mock_rf_disconnect;
 
     g_state.dial_registered = 1;
@@ -487,6 +509,88 @@ static void test_rfcomm_tx_stall_with_callback(u8 trace[8]) {
     frame_header(trace, &g_state.queue[0]);
 }
 
+static void test_inbound_retirement_and_close_guards(void) {
+    setup_fixture();
+    set_rfcomm_open(&g_state.channel, 11);
+    struct DiagBudget budget = {0};
+
+    /* FRAME_TX_STALLED must be ignored when tx_busy is 0. */
+    g_state.tx_busy = 0;
+    disconnect_generation(&g_state, 11, FRAME_TX_STALLED, &budget);
+    assert(g_rf_disconnect_calls == 0 && g_state.disconnect_kind == 0);
+
+    /* Event 6 must discriminate tx_packet (inbound) vs client_tx_packet (outbound). */
+    g_state.tx_busy = 1;
+    struct RfEvent wrong_pkt = { .code = 6, .data = &g_state.client_tx_packet };
+    graft_rf_callback(&g_state.channel, &wrong_pkt);
+    assert(g_state.tx_busy == 1);
+    struct RfEvent right_pkt = { .code = 6, .data = &g_state.tx_packet };
+    graft_rf_callback(&g_state.channel, &right_pkt);
+    assert(g_state.tx_busy == 0);
+
+    /* Active channel accepts credits before disconnect starts. */
+    replenish_credit(&g_state, FRAME_DATA, 11);
+    assert(g_rf_credit_calls == 1);
+
+    /* Duplicate disconnect_generation while closing must be a no-op. */
+    disconnect_generation(&g_state, 11, FRAME_DISCONNECTED, &budget);
+    assert(g_rf_disconnect_calls == 1 && g_state.disconnect_kind == FRAME_DISCONNECTED);
+    g_state.tx_busy = 1;
+    disconnect_generation(&g_state, 11, FRAME_TX_STALLED, &budget);
+    assert(g_rf_disconnect_calls == 1 && g_state.disconnect_kind == FRAME_DISCONNECTED);
+
+    /* While closing: event 5 data is dropped and credits are not replenished. */
+    u8 payload[4] = {1, 2, 3, 4};
+    struct RfEvent data_ev = { .code = 5, .data = payload, .length = 4 };
+    graft_rf_callback(&g_state.channel, &data_ev);
+    assert(g_state.queue_count == 0);
+    replenish_credit(&g_state, FRAME_DATA, 11);
+    replenish_credit(&g_state, FRAME_CONNECTED, 11);
+    assert(g_rf_credit_calls == 1);
+
+    /* Timeout retires the inbound channel and resets disconnect_kind + tx_busy. */
+    g_now_sec += DISCONNECT_TIMEOUT_SECONDS;
+    expire_disconnect(&g_state, &budget);
+    assert(!g_state.active && !g_state.disconnect_kind && !g_state.tx_busy);
+    assert(g_state.retired_channels == RETIRED_INBOUND);
+    assert(g_state.queue_count == 1 && g_state.queue[0].type == FRAME_DISCONNECTED);
+
+    /* While RETIRED_INBOUND: event 1 rejects (accept=0) and event 2 disconnects without attaching. */
+    struct RfEvent ev1 = { .code = 1, .data = g_remote };
+    graft_rf_callback(&g_state.channel, &ev1);
+    assert(g_rf_accept_calls == 1 && g_rf_accept_last == 0);
+    struct RfEvent ev2 = { .code = 2, .data = g_remote };
+    graft_rf_callback(&g_state.channel, &ev2);
+    assert(!g_state.active && g_rf_disconnect_calls == 2);
+
+    /* Reaping respects RF_OWNED: stays retired while owned, clears once released. */
+    g_rf_owned = 1;
+    reap_retired_channels(&g_state);
+    assert(g_state.retired_channels == RETIRED_INBOUND);
+    g_rf_owned = 0;
+    reap_retired_channels(&g_state);
+    assert(g_state.retired_channels == 0);
+
+    /* After reaping, a fresh inbound open is accepted and event 5 data flows again. */
+    graft_rf_callback(&g_state.channel, &ev1);
+    assert(g_rf_accept_calls == 2 && g_rf_accept_last == 1);
+    graft_rf_callback(&g_state.channel, &ev2);
+    assert(g_state.active == &g_state.channel && g_state.disconnect_kind == 0);
+    u32 before_data = g_state.queue_count;
+    graft_rf_callback(&g_state.channel, &data_ev);
+    assert(g_state.queue_count == before_data + 1);
+
+    /* Symmetric check for outbound client_tx_packet vs tx_packet on event 6. */
+    setup_fixture();
+    set_rfcomm_open(&g_state.client, 13);
+    struct RfEvent wrong_out = { .code = 6, .data = &g_state.tx_packet };
+    graft_rf_callback(&g_state.client, &wrong_out);
+    assert(g_state.tx_busy == 1);
+    struct RfEvent right_out = { .code = 6, .data = &g_state.client_tx_packet };
+    graft_rf_callback(&g_state.client, &right_out);
+    assert(g_state.tx_busy == 0);
+}
+
 int main(int argc, char **argv) {
     test_sdp_busy_retries_then_opens();
     test_sdp_transient_error_retries_and_succeeds();
@@ -500,8 +604,9 @@ int main(int argc, char **argv) {
     test_rfcomm_delayed_disconnect(trace);
     test_rfcomm_lost_disconnect(trace + 8);
     test_rfcomm_tx_stall_with_callback(trace + 16);
+    test_inbound_retirement_and_close_guards();
     if (argc == 2 && strcmp(argv[1], "--bridge-trace") == 0)
         return fwrite(trace, 1, sizeof(trace), stdout) == sizeof(trace) ? 0 : 1;
-    puts("graft test_dial_retry: PASS (11 scenarios, including event 4 loss/delay and event 6 timeout)");
+    puts("graft test_dial_retry: PASS (12 scenarios, including event 4 loss/delay, event 6 timeout, and close/retirement guards)");
     return 0;
 }

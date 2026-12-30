@@ -769,7 +769,7 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                 continue;
             }
         };
-        if !recovery.is_starting(generation) {
+        if !link.is_normal() || !recovery.is_starting(generation) {
             receiver.reset()?;
             cached_rfcomm_id.mark_uninstalled();
             continue;
@@ -2960,6 +2960,9 @@ fn serve_stream_inner_with_runtime<
                 .is_some_and(|m| m.phase() == control::Phase::Authenticated)
             {
                 rfcomm_handshake.mark_authenticated(rfcomm_gen);
+                if let Some(peer) = current_peer.as_ref() {
+                    bt_reconnect.peer_streaming(&peer.key);
+                }
             }
         }
         let handshake_timed_out = link
@@ -6733,5 +6736,296 @@ mod tests {
         assert_eq!(closes, [(18_000, 1), (53_002, 5)]);
         assert_eq!(bridge.fallback_at_eof.as_deref(), Some("50:3B:70:B5:8B:23\n"));
         assert_eq!(ops.0.discoveries.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn complete_receiver_starts_skips_dead_rfcomm_link_without_dropping_bridge() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        struct CountingReceiver {
+            stops: Arc<AtomicUsize>,
+        }
+        impl receiver_control::ReceiverControl for CountingReceiver {
+            fn start(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                self.stops.fetch_add(1, Ordering::AcqRel);
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("01:02:03:04:05:06".into())
+            }
+        }
+
+        let mut link = BridgeLink::default();
+        link.handle(
+            BridgeFrame {
+                kind: TYPE_CONNECTED,
+                generation: 9,
+                data: vec![0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8],
+            },
+            0,
+        );
+        for step in 1..=30 {
+            link.advance(step * 1_000);
+        }
+        assert!(link.dead(), "link must transition to dead after detect timeout");
+        assert!(!link.is_normal());
+        assert_eq!(link.generation(), Some(9), "dead link retains generation while awaiting graft close");
+        link.outbound.clear();
+
+        let stops = Arc::new(AtomicUsize::new(0));
+        let receiver = receiver_control::ReceiverWorker::new(CountingReceiver {
+            stops: Arc::clone(&stops),
+        });
+        let mut recovery = recovery::Recovery::default();
+        recovery.reset(Some(9));
+        let template = vec![0x40, 0x40, 0, 6, 0x43, 0x01];
+        assert!(recovery.offer(9, template.clone()));
+        let mut pending = VecDeque::new();
+        schedule_receiver_starts(&link, None, &receiver, &mut pending, vec![template]).unwrap();
+
+        let mut lost_link = recovery::LostLinkRecovery::default();
+        let mut tunnel = iap_tunnel::TunnelServer::<control::UnavailableAuth>::default();
+        let mut cached_rfcomm_id = CachedRfcommId::default();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let action = complete_receiver_starts(
+                &mut link,
+                &mut tunnel,
+                None,
+                &receiver,
+                &mut pending,
+                31_000,
+                &mut recovery,
+                &mut lost_link,
+                &mut cached_rfcomm_id,
+            )
+            .expect("completing START on a dead RFCOMM link must not error and drop the bridge");
+            assert!(!action.rfcomm_started);
+            if pending.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "START result did not arrive in time");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(link.outbound.is_empty(), "dead link must not receive 0x4301 or subscriptions");
+        let stop_deadline = Instant::now() + Duration::from_secs(1);
+        while stops.load(Ordering::Acquire) == 0 && Instant::now() < stop_deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(stops.load(Ordering::Acquire) >= 1, "orphaned receiver START must be reset");
+    }
+
+    #[test]
+    fn authenticated_rfcomm_link_survives_handshake_watchdog() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        };
+
+        struct TestAuth;
+        impl control::AuthProvider for TestAuth {
+            fn certificate(&mut self) -> Result<Vec<u8>, String> {
+                Ok(vec![0xAA, 0xBB])
+            }
+            fn sign(&mut self, _challenge: &[u8]) -> Result<Vec<u8>, String> {
+                Ok(vec![0xCC, 0xDD])
+            }
+        }
+
+        struct TestBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            outbound: Arc<Mutex<Vec<BridgeFrame>>>,
+            dec: FrameDecoder,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for TestBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if q.is_empty() {
+                    if self.stop.load(Ordering::Acquire) {
+                        return Ok(0);
+                    }
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"));
+                }
+                let n = q.len().min(buf.len());
+                for b in buf.iter_mut().take(n) {
+                    *b = q.pop_front().unwrap();
+                }
+                Ok(n)
+            }
+        }
+        impl Write for TestBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let frames = self.dec.feed(buf)?;
+                self.outbound.lock().unwrap().extend(frames);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let now_ms = Arc::new(AtomicU64::new(0));
+        let inbound = Arc::new(Mutex::new(VecDeque::<u8>::new()));
+        let outbound = Arc::new(Mutex::new(Vec::<BridgeFrame>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let peer_sdk = [0x23, 0x8b, 0xb5, 0x70, 0x3b, 0x50];
+        let policy_path = std::env::temp_dir().join(format!(
+            "carplay_auth_survives_watchdog_{}.conf",
+            std::process::id()
+        ));
+        let _ = std::fs::write(
+            &policy_path,
+            "wireless=1\nauto=1\nlast_used=bt:23:8b:b5:70:3b:50\nknown=bt:23:8b:b5:70:3b:50\n",
+        );
+
+        let receiver = receiver_control::ReceiverWorker::new(RejectReceiver);
+        {
+            let mut inb = inbound.lock().unwrap();
+            inb.extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECT_READY,
+                    generation: 0,
+                    data: Vec::new(),
+                }
+                .encode()
+                .unwrap(),
+            );
+            inb.extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECTED,
+                    generation: 1,
+                    data: peer_sdk.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            );
+        }
+
+        let now_bg = Arc::clone(&now_ms);
+        let inb_bg = Arc::clone(&inbound);
+        let out_bg = Arc::clone(&outbound);
+        let stop_bg = Arc::clone(&stop);
+
+        let driver = std::thread::spawn(move || {
+            let mut phone_link = LinkEngine::new(LinkConfig::default());
+            phone_link.start(false, 0);
+            let mut reader = control::CsmReader::default();
+            let mut sent_start_id = false;
+            let mut authenticated = false;
+            let mut auth_settled_ticks = 0u32;
+            let mut saw_disconnect = false;
+            let mut read_idx = 0usize;
+            let wall_start = Instant::now();
+            while wall_start.elapsed() < Duration::from_secs(5) {
+                let t = now_bg.load(Ordering::Acquire);
+                let mut new_data = Vec::new();
+                {
+                    let frames = out_bg.lock().unwrap();
+                    while read_idx < frames.len() {
+                        let f = &frames[read_idx];
+                        read_idx += 1;
+                        if f.kind == TYPE_DATA && f.generation == 1 {
+                            new_data.extend_from_slice(&f.data);
+                        } else if f.kind == TYPE_DISCONNECTED && f.generation == 1 {
+                            saw_disconnect = true;
+                        }
+                    }
+                }
+                if saw_disconnect {
+                    break;
+                }
+                if !new_data.is_empty() {
+                    phone_link.feed(&new_data, t);
+                }
+                phone_link.advance_time(t);
+                while let Some(event) = phone_link.poll_event() {
+                    let Event::Control(bytes) = event else { continue };
+                    for frame in reader.push(&bytes).unwrap() {
+                        let reply: &[u16] = match control::message_id(&frame).unwrap() {
+                            0x1D01 => &[0x1D02, 0xAA00],
+                            0xAA01 => {
+                                authenticated = true;
+                                &[0xAA05]
+                            }
+                            _ => &[],
+                        };
+                        for id in reply {
+                            let [hi, lo] = id.to_be_bytes();
+                            phone_link.send(CONTROL_SESSION_ID, vec![0x40, 0x40, 0, 6, hi, lo], t);
+                        }
+                    }
+                }
+                if phone_link.state() == LinkState::Normal && !sent_start_id {
+                    sent_start_id = true;
+                    phone_link.send(CONTROL_SESSION_ID, vec![0x40, 0x40, 0, 6, 0x1D, 0x00], t);
+                }
+                let out = phone_link.take_output();
+                if !out.is_empty() {
+                    inb_bg.lock().unwrap().extend(
+                        BridgeFrame {
+                            kind: TYPE_DATA,
+                            generation: 1,
+                            data: out,
+                        }
+                        .encode()
+                        .unwrap(),
+                    );
+                }
+                if authenticated {
+                    // Let 0xAA05 reach the daemon and get ACKed before jumping past the 18s watchdog.
+                    auth_settled_ticks += 1;
+                    if auth_settled_ticks > 10 {
+                        let next_t = now_bg.fetch_add(1_000, Ordering::AcqRel) + 1_000;
+                        if next_t >= RFCOMM_HANDSHAKE_TIMEOUT_MS + 10_000 && auth_settled_ticks > 45 {
+                            break;
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop_bg.store(true, Ordering::Release);
+            (authenticated, saw_disconnect, now_bg.load(Ordering::Acquire))
+        });
+
+        let mut bridge = TestBridge {
+            inbound,
+            outbound: Arc::clone(&outbound),
+            dec: FrameDecoder::default(),
+            stop,
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<TestAuth>::default();
+        let now_fn = || now_ms.load(Ordering::Acquire);
+        let result = serve_stream_inner(
+            &mut bridge,
+            now_fn,
+            &carplay_control::testing::config(),
+            || TestAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        );
+        let (authenticated, saw_disconnect, final_ms) = driver.join().unwrap();
+        let _ = std::fs::remove_file(&policy_path);
+
+        assert!(result.is_ok(), "authenticated link loop must exit cleanly: {result:?}");
+        assert!(authenticated, "test phone must complete iAP2 auth before advancing past watchdog");
+        assert!(
+            final_ms >= RFCOMM_HANDSHAKE_TIMEOUT_MS + 10_000,
+            "virtual clock must advance past RFCOMM_HANDSHAKE_TIMEOUT_MS (got {final_ms}ms)"
+        );
+        assert!(
+            !saw_disconnect,
+            "authenticated RFCOMM link must NOT be disconnected by the 18s handshake watchdog"
+        );
     }
 }
