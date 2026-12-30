@@ -301,7 +301,8 @@ pub struct ControlMachine<A: AuthProvider> {
     pending_peer_name: Option<String>,
     wireless_available: bool,
     wireless_refused: bool,
-    /// True once this link has offered wireless CarPlay (0x4300 available=true).
+    /// True once this link has offered wireless CarPlay (0x4300 available=true). A later
+    /// available=false keeps it: the phone may send that first when its Wi-Fi goes off.
     wireless_offered: bool,
     /// True while 0x4E0D last reported wireless CarPlay unavailable.
     wireless_unavailable_seen: bool,
@@ -698,10 +699,10 @@ impl<A: AuthProvider> ControlMachine<A> {
                 );
                 if !self.wireless_available {
                     self.wireless_refused = true;
-                    self.wireless_offered = false;
                     /* Arm a one-shot restore only if the phone already reported Wi-Fi
-                     * unavailable via 0x4E0D (BT redial while Wi-Fi was off). An explicit
-                     * refusal while Wi-Fi is up/unknown must stay refused across flaps. */
+                     * unavailable via 0x4E0D (BT redial while Wi-Fi was off). A link that
+                     * never offered and refused while Wi-Fi was up/unknown stays refused
+                     * across flaps. */
                     self.wireless_lost = self.wireless_unavailable_seen;
                     return Ok(None);
                 }
@@ -731,7 +732,7 @@ impl<A: AuthProvider> ControlMachine<A> {
                 /* Wi-Fi is back on a link that never dropped. The phone may not send
                  * another 0x4300, and it cannot join the AP without a new 0x4301, so
                  * offer the session again. Links that never offered 0x4300 (e.g. stale
-                 * bonds) or explicitly declined while Wi-Fi was available stay idle. */
+                 * bonds, or a refusal as the first answer) stay idle. */
                 if std::mem::take(&mut self.wireless_lost) {
                     self.wireless_restored = true;
                     return Ok(Some(self.start_session()));
