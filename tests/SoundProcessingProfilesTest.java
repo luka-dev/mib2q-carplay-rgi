@@ -222,7 +222,8 @@ public final class SoundProcessingProfilesTest {
 
         SoundControlUi.updateAmplifier(4);
         drain();
-        /* Simulate amp reporting 0..9 range, Surround=5, 3D=Med(2) while on Radio (General). */
+        /* Simulate amp reporting SurroundOnOff=1, 0..9 range, Surround=5, 3D=Med(2) while on Radio (General). */
+        surroundModel.setValue(1);
         surroundLevelModel.setLimits(0, 9, 1, 4);
         surroundLevelModel.setValue(5);
         threeDModel.setValue(2);
@@ -1295,6 +1296,51 @@ public final class SoundProcessingProfilesTest {
             } finally {
                 field(SoundControlUi.class, "threeDModel").set(null, savedTd);
             }
+        }
+
+        /* Unknown ampSurroundOn (#312): synthetic model init (1) must NOT mark ampSurroundOnKnown,
+         * enabling General 3D sends SurroundOnOff=1 once even with no echo, does not spam on
+         * subsequent switches, and a later amp report of 0 reconciles back to 1. */
+        {
+            SoundProcessingProfiles.resetForTest();
+            store.clear();
+            SoundProcessingProfiles.setFramework(framework);
+            Object freshBank = SoundControlUi.newBank();
+            field(SoundControlUi.class, "surroundModel").set(null, null);
+            call(freshBank, "createModel", new Class[]{ int.class }, SoundControlUi.MODEL_SURROUND % 100000);
+            ChoiceModel freshSm = (ChoiceModel) field(SoundControlUi.class, "surroundModel").get(null);
+            freshSm.setChoiceListener(proxy(ChoiceListener.class, (o, m, a) -> {
+                if (m.getName().equals("itemSelected")) sentSurroundOnOff.add((Integer) a[1]);
+                return null;
+            }));
+            surroundModel = freshSm;
+            boolean knownAfterInit = ((Boolean) field(SoundProcessingProfiles.class, "ampSurroundOnKnown").get(null)).booleanValue();
+            check(!knownAfterInit, "synthetic surroundModel.setValue(1) must not mark ampSurroundOnKnown");
+
+            SoundControlUi.updateAmplifier(4);
+            drain();
+            clearSent();
+            SoundProcessingProfiles.setGeneralThreeD(SoundProcessingProfiles.HEIGHT_HIGH);
+            drain();
+            check(sentSurroundOnOff.size() == 1 && sentSurroundOnOff.get(0).intValue() == 1,
+                "unknown ampSurroundOn must send SurroundOnOff=1 once for General 3D=High, got " + sentSurroundOnOff);
+
+            /* Second apply with no echo must NOT spam SurroundOnOff=1 again. */
+            clearSent();
+            SoundProcessingProfiles.onCarPlayConnected(true);
+            SoundProcessingProfiles.onAudioFocusSourceChanged(true);
+            SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_2_0);
+            drain();
+            check(sentSurroundOnOff.isEmpty(),
+                "unknown ampSurroundOn must not re-spam SurroundOnOff=1 after probe send, got " + sentSurroundOnOff);
+
+            /* If the amp then reports 0 (stuck in Row 0), reconcile must send 1. */
+            clearSent();
+            field(SoundProcessingProfiles.class, "surroundOnCmdSentAtMs").setLong(null, 0L);
+            freshSm.setValue(0);
+            drain();
+            check(sentSurroundOnOff.size() == 1 && sentSurroundOnOff.get(0).intValue() == 1,
+                "amp reporting SurroundOnOff=0 while desired=on must reconcile to 1, got " + sentSurroundOnOff);
         }
 
         CarPlaySettingsUi.resetAmp512ForTest();

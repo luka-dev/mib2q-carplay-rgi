@@ -164,6 +164,7 @@ public final class SoundControlUi {
      * it is sent again, at most SURROUND_RESENDS times. */
     private static final int SURROUND_RESENDS = 2;
     private static volatile boolean surroundRestoreStarted;
+    private static volatile boolean surroundInitializing;
     private static volatile boolean surroundSelecting;
     private static volatile int surroundResendsLeft;
     private static volatile int threeDResendsLeft;
@@ -610,12 +611,12 @@ public final class SoundControlUi {
                 ChoiceModel m = new ChoiceModel(MODEL_SURROUND) {
                     public void setValue(int value) {
                         super.setValue(value);
-                        if (!surroundSelecting) {
+                        if (!surroundSelecting && !surroundInitializing) {
                             SoundProcessingProfiles.onAmpSurroundOnReported(value);
                         }
                         requestSurroundState();
                         /* a report from the amplifier, not the owner's click */
-                        if (!surroundSelecting && !SoundProcessingProfiles.isApplyingToAmp()
+                        if (!surroundSelecting && !surroundInitializing && !SoundProcessingProfiles.isApplyingToAmp()
                                 && SoundProcessingProfiles.getActiveProfile() == SoundProcessingProfiles.PROFILE_GENERAL
                                 && value != 0 && surroundRestoreStarted && surroundResendsLeft > 0
                                 && CarPlaySettingsUi.storedSoundProcessing() == 0) {
@@ -658,7 +659,8 @@ public final class SoundControlUi {
                         }
                     }
                 };
-                m.setValue(1);
+                surroundInitializing = true;
+                try { m.setValue(1); } finally { surroundInitializing = false; }
                 this.models[i] = m;
                 surroundModel = m;
                 restoreSurround();

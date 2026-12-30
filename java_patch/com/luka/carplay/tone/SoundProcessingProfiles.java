@@ -120,6 +120,7 @@ public final class SoundProcessingProfiles {
 
     /* Last values observed from the amplifier (HMI models). */
     private static int ampSurroundOn = 1;
+    private static boolean ampSurroundOnKnown;
     private static int ampSurroundLevel = 0;
     private static boolean ampSurroundLevelKnown;
     private static int ampThreeD = 0;
@@ -162,6 +163,7 @@ public final class SoundProcessingProfiles {
     private static int desiredThreeD = 0;
     /* In-flight commands sent to MOST (separate from MOST-confirmed amp* telemetry). */
     private static boolean sentSurroundOn = true;
+    private static boolean sentSurroundOnWhenUnknown;
     private static long surroundOnCmdSentAtMs;
     private static int pendingSurroundTarget = UNSET;
     private static long surroundCmdSentAtMs;
@@ -190,6 +192,7 @@ public final class SoundProcessingProfiles {
             surroundMax = 9;
             surroundLimitsKnown = false;
             ampSurroundOn = 1;
+            ampSurroundOnKnown = false;
             ampSurroundLevel = 0;
             ampSurroundLevelKnown = false;
             ampThreeD = 0;
@@ -222,6 +225,7 @@ public final class SoundProcessingProfiles {
             desiredSurroundLevel = 0;
             desiredThreeD = 0;
             sentSurroundOn = true;
+            sentSurroundOnWhenUnknown = false;
             surroundOnCmdSentAtMs = 0L;
             pendingSurroundTarget = UNSET;
             surroundCmdSentAtMs = 0L;
@@ -886,15 +890,26 @@ public final class SoundProcessingProfiles {
 
     static void onAmpSurroundOnReported(int value) {
         boolean needReconcile = false;
+        boolean shouldLog;
+        int logProfile;
+        boolean logHaveDesired;
+        boolean logWantOn;
+        int v = (value != 0) ? 1 : 0;
         long now = System.currentTimeMillis();
         synchronized (LOCK) {
-            ampSurroundOn = (value != 0) ? 1 : 0;
-            if ((value != 0) == sentSurroundOn) {
+            shouldLog = !ampSurroundOnKnown || ampSurroundOn != v;
+            ampSurroundOn = v;
+            ampSurroundOnKnown = true;
+            sentSurroundOnWhenUnknown = false;
+            logProfile = activeProfile;
+            logHaveDesired = haveDesired;
+            logWantOn = desiredSurroundOn;
+            if ((v != 0) == sentSurroundOn) {
                 surroundOnCmdSentAtMs = 0L;
             }
             if (!applyingToAmp && haveDesired && reconcileResendsLeft > 0
                     && now < reconcileUntilMs
-                    && ((value != 0) != desiredSurroundOn)) {
+                    && ((v != 0) != desiredSurroundOn)) {
                 if ((now - surroundOnCmdSentAtMs) >= SURROUND_INFLIGHT_WINDOW_MS) {
                     reconcileResendsLeft--;
                     needReconcile = true;
@@ -902,6 +917,11 @@ public final class SoundProcessingProfiles {
                     scheduleFollowUpReconcileLocked();
                 }
             }
+        }
+        if (shouldLog) {
+            Log.i(TAG, "amp DSP reported=" + (v != 0 ? "on" : "off")
+                + " (profile=" + profileName(logProfile)
+                + " desired=" + (logHaveDesired ? (logWantOn ? "on" : "off") : "unset") + ")");
         }
         if (needReconcile) {
             postApplyToAmp(true);
@@ -1251,7 +1271,8 @@ public final class SoundProcessingProfiles {
         int wantSurround;
         int wantThreeD;
         int curOn;
-        boolean effOn;
+        boolean curOnKnown;
+        boolean needSendOn;
         int curSurround;
         boolean curSurroundKnown;
         int surrBase;
@@ -1266,9 +1287,16 @@ public final class SoundProcessingProfiles {
             wantSurround = desiredSurroundLevel;
             wantThreeD = desiredThreeD;
             curOn = ampSurroundOn;
+            curOnKnown = ampSurroundOnKnown;
             boolean onInFlight = !isReconcile && surroundOnCmdSentAtMs > 0L
                 && (now - surroundOnCmdSentAtMs) < SURROUND_INFLIGHT_WINDOW_MS;
-            effOn = onInFlight ? sentSurroundOn : (curOn != 0);
+            if (onInFlight) {
+                needSendOn = (sentSurroundOn != wantOn);
+            } else if (curOnKnown) {
+                needSendOn = ((curOn != 0) != wantOn);
+            } else {
+                needSendOn = wantOn ? !sentSurroundOnWhenUnknown : true;
+            }
             curSurround = ampSurroundLevel;
             curSurroundKnown = ampSurroundLevelKnown;
             boolean surrInFlight = !isReconcile && pendingSurroundTarget != UNSET
@@ -1286,13 +1314,19 @@ public final class SoundProcessingProfiles {
         applyingToAmp = true;
         try {
             boolean turnedOn = false;
-            /* 1. SurroundOnOff: ONLY send when state actually differs (avoids ~1 s Alpine B&O mute). */
-            if (effOn != wantOn) {
+            /* 1. SurroundOnOff: ONLY send when state differs or is still unknown (avoids ~1 s Alpine B&O mute). */
+            if (needSendOn) {
                 if (SoundControlUi.applySurroundOnOffFromProfile(wantOn)) {
                     synchronized (LOCK) {
                         sentSurroundOn = wantOn;
+                        if (!curOnKnown) {
+                            sentSurroundOnWhenUnknown = wantOn;
+                        }
                         surroundOnCmdSentAtMs = System.currentTimeMillis();
                     }
+                    Log.i(TAG, "amp DSP -> " + (wantOn ? "on" : "off")
+                        + " (cur=" + (curOnKnown ? (curOn != 0 ? "on" : "off") : "unknown")
+                        + (isReconcile ? " reconcile" : "") + ")");
                     turnedOn = wantOn;
                 } else {
                     Log.w(TAG, "amp DSP skipped: surroundModel not ready (want=" + (wantOn ? "on" : "off") + ")");
