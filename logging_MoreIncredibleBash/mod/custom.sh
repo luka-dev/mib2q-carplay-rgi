@@ -556,7 +556,7 @@ redact() {
         if (index(s, "-") && s ~ /[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/)
             s = swap(s, UDID, "udid")
         if (s ~ /[A-Z0-9][0-9][0-9][0-9][0-9][0-9]/) s = swap(s, VIN, "vin")
-        if (s ~ /VIN=|IMSI=|IMEI=|imsi=|imei=/) {
+        if (s ~ /[.]VIN|IMSI|IMEI|imsi|imei/) {
             s = drop(s, "(-D[A-Za-z0-9_.-]*[.](VIN|IMSI|IMEI)|(^|[^A-Za-z])(IMSI|IMEI|imsi|imei))\"?[ \t]*[:=][ \t]*[\"\047]?", "", 0)
         }
         if (index(s, "@")) s = swap(s, "[A-Za-z0-9._%-]+@[A-Za-z0-9-]+[.][A-Za-z][A-Za-z.]+", "mail")

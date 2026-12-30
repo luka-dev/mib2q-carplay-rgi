@@ -229,6 +229,7 @@ SSID="L'Atelier Dupont" deviceName="Phone d'Isabelle" peer_name='Tel d'Arnaud', 
 session started: From=Alice's iPhone D=0x1234 A=10.1.1.2:5000 T=WiFi
 session started: From=Bob's iPhone D=0xDEADBEEF1234 A=10.1.1.3:5000 T=WiFi
 java -DmyAudi.VIN=1234SHORTVIN -DmyAudi.IMSI=262010123456789 -Dfoo=bar
+SIM ready, IMSI: 262010987654321 state=3 {"imei":"356938035643809","rssi":-71}
 DHCPACK(uap0) 10.1.1.2 a4:c3:f0:11:22:33 Marie-Pixel
 nmea $GPGGA,120000,4851.50,N,00217.66,E,1
 client-hostname "Marie-Pixel";
@@ -246,7 +247,7 @@ P=/ramdisk/logcard/carplay_logs/001
 [ -d "$P" ] && [ ! -e "$P-pending" ] || fail logging "atomic publish failed"
 [ -f "$P-private/core/j9.core.gz" ] && [ -f "$P-private/tmp/spatial_info_1.bplist" ] && [ -f "$P-private/tmp/spatial_apap_1.bin" ] && [ -f "$P-private/tmp/carplay_icon_1.png" ] || fail logging "private files missing"
 [ ! -e "$P/tmp/spatial_apap_1.bin" ] && [ ! -e "$P/tmp/carplay_icon_1.png" ] || fail logging "binary leaked to public"
-if grep -E "[aA]4.?[cC]3.?[fF]0|aa:bb:cc|a6c3:f0ff|fe80::1:2:3|2a01:e0a|Jean's|jean\.d|Marie|Alice's|Bob's|DEADBEEF1234|1234SHORTVIN|262010123456789|BobPhone|Alex \(Work\)|\(Sam\)|\"Sam\"|9137|MyHotspot|My Home Wifi|SavedCafe|Connor|Olivier|Atelier|Isabelle|Arnaud|\"ABC\"|JsonNet|DEVSER99|secret|Secret|The Boss|Joe's Home|48\.85|2\.294|3361234|JA012345|F2LXK|0123abcd99|CUSTOM-SER-99|001A2B|4851\.50|\\\\001\\\\244|\"3\";" "$P"/tmp/*.log "$P"/*.txt >/ramdisk/leak 2>/dev/null; then
+if grep -E "[aA]4.?[cC]3.?[fF]0|aa:bb:cc|a6c3:f0ff|fe80::1:2:3|2a01:e0a|Jean's|jean\.d|Marie|Alice's|Bob's|DEADBEEF1234|1234SHORTVIN|262010123456789|262010987654321|356938035643809|BobPhone|Alex \(Work\)|\(Sam\)|\"Sam\"|9137|MyHotspot|My Home Wifi|SavedCafe|Connor|Olivier|Atelier|Isabelle|Arnaud|\"ABC\"|JsonNet|DEVSER99|secret|Secret|The Boss|Joe's Home|48\.85|2\.294|3361234|JA012345|F2LXK|0123abcd99|CUSTOM-SER-99|001A2B|4851\.50|\\\\001\\\\244|\"3\";" "$P"/tmp/*.log "$P"/*.txt >/ramdisk/leak 2>/dev/null; then
     fail logging "personal data leaked under real QNX gawk 3.1.5: $(cat /ramdisk/leak)"
 fi
 grep -q 'road="Oak Ave" dest="<removed>" lane_event=0' "$P/tmp/carplay_java.log" || fail logging "road/dest damaged"
