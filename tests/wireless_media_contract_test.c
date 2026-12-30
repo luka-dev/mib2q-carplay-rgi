@@ -98,7 +98,19 @@ static void release(const void *p) { (void)p; }
 static uint32_t type(const void *p) { return ((const struct object *)p)->kind; }
 static uint32_t dict_type(void) { return 1; }
 static uint32_t array_type(void) { return 2; }
+static uint32_t str_type(void) { return 3; }
+struct cf_str_obj { uint32_t kind; const char *text; };
+static struct cf_str_obj audio_type_obj;
+static void *audio_type_value;
+static unsigned copy_text_calls;
+static uint8_t copy_text(const void *v,char *out,int size,unsigned enc) {
+    const struct cf_str_obj *s=v;
+    (void)enc;++copy_text_calls;
+    assert(s->kind==3);
+    return snprintf(out,(size_t)size,"%s",s->text)<size;
+}
 static void *get_value(const void *d,const void *k) {
+    if(d==&descriptions[0] && !strcmp(k,"audioType"))return audio_type_value;
     return d==&request && streams_present && !strcmp(k,"streams") ? &array : NULL;
 }
 static int count(const void *a) { (void)a;return stream_count; }
@@ -453,6 +465,30 @@ int run_media_contract_tests(void) {
         assert(cp_media_prepare((void *)1,(void *)2,&request,(void *)3)==expected);
         assert((sessions[0].owner!=NULL)==(expected==0));
     }
+    /* Only a main stream with CFString audioType=speechRecognition counts as Siri. */
+    cf.str_type=str_type;cf.str_cstr=copy_text;
+    static const struct { int type; const char *text; int speech; } kinds[]={
+        {100,"speechRecognition",1},{100,"telephony",0},{100,NULL,0},{101,"speechRecognition",0}};
+    for(unsigned k=0;k<sizeof(kinds)/sizeof(kinds[0]);++k) {
+        struct cp_media_audio_info info;
+        reset();descriptions[0].type=kinds[k].type;
+        if(kinds[k].text) { audio_type_obj=(struct cf_str_obj){3,kinds[k].text}; audio_type_value=&audio_type_obj; }
+        else audio_type_value=NULL;
+        assert(!cp_media_prepare((void *)1,(void *)2,&request,(void *)3));
+        assert(cp_media_audio_lookup((uint8_t *)2+(kinds[k].type==101?S_ALT:S_MAIN)+32,&info));
+        assert(info.is_speech==kinds[k].speech);
+    }
+    /* Non-CFString audioType must never reach CFStringGetCString. */
+    {
+        struct cp_media_audio_info info;
+        struct object non_str={1,0,0,0};
+        unsigned calls_before=copy_text_calls;
+        reset();descriptions[0].type=100;audio_type_value=&non_str;
+        assert(!cp_media_prepare((void *)1,(void *)2,&request,(void *)3));
+        assert(cp_media_audio_lookup((uint8_t *)2+S_MAIN+32,&info));
+        assert(!info.is_speech && copy_text_calls==calls_before);
+    }
+    audio_type_value=NULL;
     reset();encrypted=0;
     assert(cp_media_prepare((void *)1,(void *)2,&request,(void *)3)==kStateErr);
     reset();derive_error=-6754;

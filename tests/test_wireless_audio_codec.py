@@ -57,11 +57,13 @@ class WirelessAudioCodec(unittest.TestCase):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static char last_log[512];
+static char last_log[512], payload_log[512];
+static int speech_stream;
 void log_write(log_level_t level, const char *mod, const char *fmt, ...) {
     (void)level; (void)mod;
     va_list ap; va_start(ap, fmt);
-    vsnprintf(last_log, sizeof(last_log), fmt, ap);
+    if (!strncmp(fmt, "stream payload", 14)) vsnprintf(payload_log, sizeof(payload_log), fmt, ap);
+    else vsnprintf(last_log, sizeof(last_log), fmt, ap);
     va_end(ap);
 }
 static int fake_init(void *j,int r,int b,int l){(void)j;(void)r;(void)b;(void)l;return 0;}
@@ -85,7 +87,8 @@ static void *wb_dlsym(void *h, const char *s) {
 int cp_media_enabled(void){return 1;}
 int cp_media_audio_lookup(void *j, struct cp_media_audio_info *out){
     (void)j; memset(out,0,sizeof(*out));
-    out->format = UINT64_C(1)<<30; out->latency_ms = 1000; out->is_main_high = 1;
+    out->format = UINT64_C(1)<<30; out->latency_ms = 1000; out->is_main_high = !speech_stream;
+    if (speech_stream) { out->format = UINT64_C(1)<<29; out->latency_ms = 80; out->is_speech = speech_stream == 2; }
     return 1;
 }
 #include "hook/wireless/audio_queue.c"
@@ -143,6 +146,19 @@ int main(void) {
     ws->queue->had_nonzero = 1; ws->queue->tail_silence_frames = 4800; ws->queue->count = 1;
     RTPJitterBufferFree(&dummy);
     assert(strstr(last_log, "queued_ms=20 tail_silence_ms=100") != NULL);
+    assert(strstr(payload_log, "format=0x40000000 packets=0 bitrate=0 toc=0x0") != NULL);
+    /* 3) Stream payload logs Opus packet count, bitrate and TOC without writing files. */
+    {
+        const uint8_t au[4] = {0x68, 1, 2, 3};
+        speech_stream = 2;
+        assert(!RTPJitterBufferInit(&dummy, 24000, 2, 80));
+        ws = find(&dummy);
+        assert(ws && ws->eff_latency == 160u);
+        assert(!cp_wireless_audio_receive(&dummy, 480, au, sizeof(au)));
+        assert(!cp_wireless_audio_receive(&dummy, 960, au, sizeof(au)));
+        RTPJitterBufferFree(&dummy);
+        assert(strstr(payload_log, "format=0x20000000 packets=2 bitrate=1600 toc=0x68") != NULL);
+    }
     puts("wireless audio whitebox + logging + weak-NULL PASS");
     return 0;
 }

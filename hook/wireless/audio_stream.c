@@ -23,6 +23,11 @@ struct stream {
     unsigned input_frames;
     uint32_t input_timestamp;
     int16_t input_pcm[960];
+#if ENABLE_LOGGING
+    uint32_t aus;               /* what the phone sent: gives the real bitrate */
+    uint64_t au_bytes;
+    uint8_t toc;                /* first Opus TOC byte: codec mode, bandwidth, frame size */
+#endif
 };
 static struct stream streams[AUDIO_STREAMS];
 static struct {
@@ -112,7 +117,7 @@ static int stream_mutation_matches(void *jitter,struct stream_ticket t)
  * streams into zero-cushion stuttering. AUDIO_RT_BUFFER_MS=160..1200 can still
  * clamp it explicitly for tuning (applied after MainHigh platform-latency
  * subtraction, and values below 250 ms explicitly override the 250 ms floor);
- * 0 or unset leaves it uncapped, while speech/telephony (80 ms) stays untouched. */
+ * 0 or unset leaves it uncapped, while telephony (80 ms) stays untouched. */
 static unsigned wireless_rt_buffer_cap_ms(void)
 {
     const char *v=getenv("AUDIO_RT_BUFFER_MS");
@@ -144,8 +149,10 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     if(media_latency>eff_latency)eff_latency=media_latency;
     /* 2.4 GHz Wi-Fi RTT jitter can reach 80-120 ms; raise non-zero wireless
      * AltAudio (slot 101, e.g. 80 ms) floor to 160 ms so brief spikes never
-     * drop AUs, without adding 80 ms latency to bidirectional telephony (100). */
-    if(eff_latency>0u && eff_latency<160u && is_alt)eff_latency=160u;
+     * drop AUs, without adding 80 ms latency to bidirectional telephony (100).
+     * Siri shares slot 100 with calls but takes turns, so it gets the same
+     * floor: at 80 ms every such spike punched a hole into its voice. */
+    if(eff_latency>0u && eff_latency<160u && (is_alt || info.is_speech))eff_latency=160u;
     /* Arrival-relative pre-roll reduction for MainHigh (type 102), analogous to
      * SDK 280 minLatency - platformAudioLatency (without NTP/PTP clock sync):
      * subtract configured downstream QSA/CSD (+ SCENE) latency so the jitter
@@ -256,8 +263,8 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
     cp_audio_queue *old_queue=NULL;
     cp_audio_codec *old_encoder=NULL;
 #if ENABLE_LOGGING
-    uint64_t old_format=0;
-    unsigned old_rate=0;
+    uint64_t old_format=0, old_bytes=0;
+    unsigned old_rate=0, old_frames=0, old_aus=0, old_toc=0;
 #endif
     int had_stream=0;
     stream_mutation_lock();
@@ -272,7 +279,8 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
         old_encoder=s->encoder;
 #if ENABLE_LOGGING
         old_format=s->format;
-        old_rate=s->geometry.rate;
+        old_rate=s->geometry.rate; old_frames=s->geometry.frames;
+        old_aus=s->aus; old_bytes=s->au_bytes; old_toc=s->toc;
 #endif
         memset(s,0,sizeof(*s));
     }
@@ -290,6 +298,10 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
                  (unsigned long long)old_format,st.resets,st.late_drops,st.reanchors,
                  st.gap_events,gap_ms,st.empty_events,st.max_lead_ms,
                  st.queued_ms,st.had_audio?(long long)st.tail_silence_ms:-1LL);
+        LOG_INFO(LOG_MODULE,"stream payload format=%#llx packets=%u bitrate=%u toc=0x%x",
+                 (unsigned long long)old_format,old_aus,
+                 (old_aus && old_frames)?(unsigned)((old_bytes*8u*old_rate)/((uint64_t)old_aus*old_frames)):0u,
+                 old_toc);
 #endif
         cp_audio_queue_destroy(old_queue);
         cp_audio_codec_destroy(old_encoder);
@@ -321,7 +333,16 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
 {
     int err=kStateErr;
     struct stream *s=stream_begin(stream_capture(jitter),&rx_lock);
-    if(s) err=cp_audio_queue_put(s->queue,timestamp,au,length,now_ns());
+    if(s) {
+        err=cp_audio_queue_put(s->queue,timestamp,au,length,now_ns());
+#if ENABLE_LOGGING
+        if(!err) {
+            if(!s->aus && au && length && s->geometry.opus)s->toc=*(const uint8_t *)au;
+            ++s->aus;
+            s->au_bytes+=(uint64_t)length;
+        }
+#endif
+    }
     if(s)pthread_mutex_unlock(&rx_lock);
     return err;
 }
