@@ -164,10 +164,12 @@ redact() {
         return ids[kind SUBSEP v]
     }
     # The text after "key" up to the closing quote, or to the next blank if there is none.
+    # Inside single quotes, an apostrophe with a letter after it belongs to the name.
     function quoted(rest,   q) {
         sub(/^[ \t]*[:=]?[ \t]*/, "", rest)
         q = substr(rest, 1, 1)
-        if (q == "\"" || q == sq) { rest = substr(rest, 2); return substr(rest, 1, index(rest q, q) - 1) }
+        if (q == sq && match(rest, /^\047([^\047]|\047[^]\047 \t,;:.)}>"])*/)) return substr(rest, 2, RLENGTH - 1)
+        if (q == "\"") { rest = substr(rest, 2); return substr(rest, 1, index(rest q, q) - 1) }
         sub(/[ \t,;].*$/, "", rest)
         return rest
     }
@@ -249,7 +251,7 @@ redact() {
             }
         }
         # ConMan sloginfo: "WLAN with SSID '\''Audi_MMI_NNNN'\'' started"
-        if (index(s, "SSID") && match(s, /SSID[ \t]+[\047"][^\047"]+[\047"]/)) {
+        if (index(s, "SSID") && match(s, /SSID[ \t]+("[^"]+"|\047([^\047]|\047[^]\047 \t,;:.)}>"])+\047)/)) {
             v = substr(s, RSTART, RLENGTH)
             sub(/^SSID[ \t]+[\047"]/, "", v); sub(/[\047"]$/, "", v)
             learn_raw("wifi", v)
@@ -425,7 +427,7 @@ redact() {
             }
         }
         # ConMan sloginfo: SSID '\''Audi_MMI_NNNN'\''
-        if (index(s, "SSID") && match(s, /SSID[ \t]+[\047"][^\047"]+[\047"]/)) {
+        if (index(s, "SSID") && match(s, /SSID[ \t]+("[^"]+"|\047([^\047]|\047[^]\047 \t,;:.)}>"])+\047)/)) {
             pre = substr(s, 1, RSTART - 1)
             mid = substr(s, RSTART, RLENGTH)
             post = substr(s, RSTART + RLENGTH)
@@ -478,7 +480,7 @@ redact() {
         # Generic quoted device/friendly/peer/phone/usb/host names (including short <4 or numeric)
         if (s ~ /[Nn]ame|NAME/) {
             out = ""; rest = s
-            while (match(rest, /([Dd]evice|[Ff]riendly|[Pp]eer|[Pp]hone|[Uu]sb|[Hh]ost)[_ ]?([Nn]ame|NAME)"?[ \t]*[:=][ \t]*["\047][^"\047]+["\047]/)) {
+            while (match(rest, /([Dd]evice|[Ff]riendly|[Pp]eer|[Pp]hone|[Uu]sb|[Hh]ost)[_ ]?([Nn]ame|NAME)"?[ \t]*[:=][ \t]*("[^"]+"|\047([^\047]|\047[^]\047 \t,;:.)}>"])+\047)/)) {
                 pre = substr(rest, 1, RSTART - 1)
                 mid = substr(rest, RSTART, RLENGTH)
                 post = substr(rest, RSTART + RLENGTH)
@@ -495,7 +497,7 @@ redact() {
             s = out rest
         }
         # Generic short quoted SSID="ABC" or JSON "ssid":"Net" (where <4 chars skipped global learn)
-        if (s ~ /(^|[^A-Za-z])(SSID|ssid)"?[ \t]*[:=][ \t]*[\047"]/ && match(s, /(^|[^A-Za-z])(SSID|ssid)"?[ \t]*[:=][ \t]*[\047"][^\047"]+[\047"]/)) {
+        if (s ~ /(^|[^A-Za-z])(SSID|ssid)"?[ \t]*[:=][ \t]*[\047"]/ && match(s, /(^|[^A-Za-z])(SSID|ssid)"?[ \t]*[:=][ \t]*("[^"]+"|\047([^\047]|\047[^]\047 \t,;:.)}>"])+\047)/)) {
             pre = substr(s, 1, RSTART - 1)
             mid = substr(s, RSTART, RLENGTH)
             post = substr(s, RSTART + RLENGTH)
