@@ -12,9 +12,11 @@ Built and BB'06-signed by tools/patch_amp_512_swup.py:
     aligning R276/R277 to within 0.2 ms of FL/FR and preserving stock R220/R221 phase alignment)
   - SHARC graph schedule [deint44, deint45, first_b], Symphoria LCNTR=3 isolation, and
     discrete height copy/zero hook @ SW 0x133410 (free Block 0 SRAM gap)
-  - Per-device scriptPost (+ FinalScript) installs /HBpersistence/SWDL/amp_512 on RCC
-    (read from MMX at /net/rcc/mnt/efs-persist/SWDL/amp_512 by the CarPlay installer, which
-    sets AUDIO_AMP_MODE=external_512 in /mnt/app/root/hooks/carplay.env).
+  - Per-device scriptPost installs /HBpersistence/SWDL/amp_512 on RCC only when
+    AMP16bAPN or AMP16qAPN is actually flashed (no global FinalScript, so an N/A skip
+    never writes a false marker). The CarPlay installer reads the marker from MMX at
+    /net/rcc/mnt/efs-persist/SWDL/amp_512 and sets AUDIO_AMP_MODE=external_512 in
+    /mnt/app/root/hooks/carplay.env.
 
 Install via Red Engineering Menu (Update -> SD1 -> Standard) and let the MMI decide which
 amplifier modules need updating (so an outdated AMP Bootloader is updated automatically if

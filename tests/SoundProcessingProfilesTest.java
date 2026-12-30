@@ -1219,6 +1219,84 @@ public final class SoundProcessingProfilesTest {
             }
         }
 
+        /* CarPlay-before-General telemetry must NOT poison unset General 3D/Surround on return to Radio/Media. */
+        {
+            SoundProcessingProfiles.resetForTest();
+            store.clear();
+            SoundProcessingProfiles.setFramework(framework);
+            SoundControlUi.updateAmplifier(4);
+            CarPlaySettingsUi.setAmp512ForTest(false);
+            CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_ON);
+            drain();
+            clearSent();
+
+            /* CarPlay connects & takes focus BEFORE any General amp telemetry arrives:
+             * stock 5.1 CarPlay 2.0 forces Surround=min(0) and 3D=Off(0). */
+            SoundProcessingProfiles.onCarPlayConnected(true);
+            SoundProcessingProfiles.onAudioFocusSourceChanged(true);
+            SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_2_0);
+            drain();
+            check(ampThreeD == SoundProcessingProfiles.HEIGHT_OFF,
+                "poison setup: stock 5.1 CarPlay 2.0 set amp 3D=0");
+
+            /* Return to Radio (General): must NOT re-send 3D=0 or capture CarPlay's 0 into generalThreeD. */
+            clearSent();
+            SoundProcessingProfiles.onAudioFocusSourceChanged(false);
+            drain();
+            check(sentThreeD.isEmpty(),
+                "returning to General with unset generalThreeD must not actively force CarPlay's 3D=0, got " + sentThreeD);
+            int rawGen3d = ((Integer) field(SoundProcessingProfiles.class, "generalThreeD").get(null)).intValue();
+            int unset = ((Integer) field(SoundProcessingProfiles.class, "UNSET").get(null)).intValue();
+            check(rawGen3d == unset,
+                "CarPlay's 3D=0 must not be captured into generalThreeD, got " + rawGen3d);
+            /* Delayed echo of 0 arriving on General must also not capture generalThreeD. */
+            threeDModel.setValue(0);
+            drain();
+            rawGen3d = ((Integer) field(SoundProcessingProfiles.class, "generalThreeD").get(null)).intValue();
+            check(rawGen3d == unset,
+                "delayed 3D=0 echo after CarPlay must not poison generalThreeD, got " + rawGen3d);
+        }
+
+        /* Late threeDModel creation: if 5.1.2 profile activates before ThreeDMode creates MODEL_THREE_D,
+         * creating the model + attaching its ChoiceListener must still deliver 3D=HEIGHT_LOW asynchronously. */
+        {
+            SoundProcessingProfiles.resetForTest();
+            store.clear();
+            SoundProcessingProfiles.setFramework(framework);
+            SoundControlUi.updateAmplifier(4);
+            CarPlaySettingsUi.setAmp512ForTest(true);
+            CarPlaySettingsUi.selectSpatial(CarPlaySettingsUi.SPATIAL_ON);
+            ChoiceModel savedTd = threeDModel;
+            field(SoundControlUi.class, "threeDModel").set(null, null);
+            try {
+                clearSent();
+                SoundProcessingProfiles.onCarPlayConnected(true);
+                SoundProcessingProfiles.onAudioFocusSourceChanged(true);
+                SoundProcessingProfiles.onHookAudioFormat(SoundProcessingProfiles.FMT_5_1_2);
+                drain();
+                check(sentThreeD.isEmpty(), "late threeDModel setup: skipped while threeDModel is null");
+
+                /* Stock ThreeDMode constructor creates MODEL_THREE_D, then calls setChoiceListener before drain(). */
+                Object lateBank = SoundControlUi.newBank();
+                call(lateBank, "createModel", new Class[]{ int.class }, SoundControlUi.MODEL_THREE_D % 100000);
+                ChoiceModel lateTd = (ChoiceModel) field(SoundControlUi.class, "threeDModel").get(null);
+                lateTd.setChoiceListener(proxy(ChoiceListener.class, (o, m, a) -> {
+                    if (m.getName().equals("itemSelected")) {
+                        int v = ((Integer) a[1]).intValue();
+                        sentThreeD.add(Integer.valueOf(v));
+                        ampThreeD = v;
+                        lateTd.setValue(v);
+                    }
+                    return null;
+                }));
+                drain();
+                check(sentThreeD.size() == 1 && sentThreeD.get(0).intValue() == SoundProcessingProfiles.HEIGHT_LOW,
+                    "late threeDModel creation must deliver 5.1.2 HEIGHT_LOW(1) asynchronously, got " + sentThreeD);
+            } finally {
+                field(SoundControlUi.class, "threeDModel").set(null, savedTd);
+            }
+        }
+
         CarPlaySettingsUi.resetAmp512ForTest();
         SoundProcessingProfiles.resetForTest();
     }

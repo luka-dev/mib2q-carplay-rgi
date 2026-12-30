@@ -42,7 +42,8 @@ Reads the verified stock PA00003_1420_Apl.bin from amp_rollback_SWUP/, applies:
   7. Recalculate V850 CRC-16/CCITT-FALSE at +0xBFFFC.
   8. Emit amp_upgrade_SWUP/{AMP16bAPN,AMP16qAPN} (Apl.bin + stock Pbl.bin) and BB'06-signed
      metainfo2.txt for BOTH amp_upgrade_SWUP and amp_rollback_SWUP (Version = 420,
-     EnableUserDefinedSWDLMode = true, per-device scriptPost + FinalScript, verified MetafileChecksum).
+     EnableUserDefinedSWDLMode = true, per-device scriptPost only — no [common] FinalScript
+     so the amp_512 marker is never written when AMP Application is skipped as N/A).
 """
 
 from __future__ import annotations
@@ -1047,11 +1048,12 @@ def _verify_metainfo2(final_bytes: bytes, expected_meta_cs: str, pkg_dir: Path) 
     assert cb[:3] == b"\x00\x01\xff", "BB'06 prefix mismatch"
     assert (b"\x00" + _digest_info_sha1(pre_sig)) in cb, "BB'06 DigestInfo missing from s^3 mod n"
 
-    # 4. Verify referenced script checksum matches file on disk
+    # 4. Verify per-device scriptPost checksum matches file on disk for both AMP devices,
+    #    and ensure [common] FinalScript is omitted (it would run even when AMP is N/A).
     script_path = pkg_dir / "common/tools/0/default/finalScript.sh"
     script_sha1 = hashlib.sha1(script_path.read_bytes()).hexdigest()
-    assert f'FinalScriptChecksum = "{script_sha1}"'.encode("ascii") in pre_sig
-    assert f'scriptPostChecksum = "{script_sha1}"'.encode("ascii") in pre_sig
+    assert b"FinalScript" not in pre_sig, "FinalScript must not be present in metainfo2.txt"
+    assert pre_sig.count(f'scriptPostChecksum = "{script_sha1}"'.encode("ascii")) == 2
 
 
 def _device_section(
@@ -1142,10 +1144,6 @@ def build_metainfo(
         'region6 = "Taiwan"\r\n'
         'ExclusiveUpdate = "AMP16bAPN,AMP16qAPN"\r\n'
         'MaxParallelDevices = "1"\r\n'
-        'FinalScript = "./common/tools/0/default/finalScript.sh"\r\n'
-        f'FinalScriptChecksum = "{final_cs}"\r\n'
-        'FinalScriptMaxTime = "20"\r\n'
-        'FinalScriptName = "Final Script"\r\n'
         'EnableUserDefinedSWDLMode = "true"\r\n'
         'skipCheckVariant = "true"\r\n'
         'skipCheckRegion = "true"\r\n'
