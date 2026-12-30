@@ -34,11 +34,11 @@ fn retry_delay(attempt: usize, phones: usize) -> Option<u64> {
     }
 }
 
-fn eligible_addresses(policy: &Path) -> Vec<[u8; 6]> {
+fn eligible_addresses(policy: &Path, stalled: &std::collections::BTreeSet<[u8; 6]>) -> Vec<[u8; 6]> {
     let mut out = Vec::new();
     for peer in crate::recovery::read_eligible_peers(policy) {
         if let Some(addr) = sdk_address(&peer.key)
-            && !out.contains(&addr)
+            && !out.contains(&addr) && !stalled.contains(&addr)
         {
             out.push(addr);
         }
@@ -109,6 +109,7 @@ pub(crate) struct BtReconnect {
     /// Prevents repeated periodic HFP/A2DP hints (e.g. every 15s) from restarting spent budgets
     /// while still allowing a different peer that never woke yet to dial from Idle.
     rotation_woken_peers: Vec<[u8; 6]>,
+    handshake_stalled: std::collections::BTreeSet<[u8; 6]>,
 }
 
 fn cancel_frame() -> BridgeFrame {
@@ -134,6 +135,20 @@ fn record_rotation_wake(woken: &mut Vec<[u8; 6]>, peer: [u8; 6]) {
 }
 
 impl BtReconnect {
+    pub fn suppress_stalled_peer(&mut self, peer: [u8; 6]) {
+        self.handshake_stalled.insert(peer);
+    }
+
+    pub fn clear_stalled_peers(&mut self) {
+        self.handshake_stalled.clear();
+    }
+
+    pub fn peer_streaming(&mut self, key: &str) {
+        if let Some(peer) = sdk_address(key) {
+            self.handshake_stalled.remove(&peer);
+        }
+    }
+
     pub fn is_supported(&self) -> bool {
         self.supported
     }
@@ -492,14 +507,28 @@ impl BtReconnect {
         preferred: Option<[u8; 6]>,
         policy: &Path,
     ) -> Option<BridgeFrame> {
-        if !self.supported {
+        self.trigger_after(now, 0, preferred, policy)
+    }
+
+    /// Schedule a known-peer reconnect after `delay_ms` (e.g. after daemon-initiated
+    /// RFCOMM teardown so `graft.c` has time to observe RFCOMM event 4 and clear
+    /// `s->active` before the next `TYPE_CONNECT_REQUEST` arrives).
+    pub fn trigger_after(
+        &mut self,
+        now: u64,
+        delay_ms: u64,
+        preferred: Option<[u8; 6]>,
+        policy: &Path,
+    ) -> Option<BridgeFrame> {
+        if !self.supported || preferred.is_some_and(|peer| self.handshake_stalled.contains(&peer)) {
             return None;
         }
         self.expire_if_finished(now);
-        let addresses = eligible_addresses(policy);
+        let due = now.saturating_add(delay_ms);
+        let addresses = eligible_addresses(policy, &self.handshake_stalled);
         let multi_peer = addresses.len() > 1 || self.rotation_active || self.rotation_exhausted;
         let preferred = preferred.filter(|address| addresses.contains(address));
-        self.trigger_internal(now, preferred, false, multi_peer)
+        self.trigger_internal(due, preferred, false, multi_peer)
     }
 
     /// Immediate outbound iAP2 RFCOMM reconnect requested by a manual HMI tap in
@@ -539,7 +568,8 @@ impl BtReconnect {
         address: [u8; 6],
         policy: &Path,
     ) -> Option<BridgeFrame> {
-        if !self.supported || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
+        if !self.supported || self.handshake_stalled.contains(&address)
+            || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
             return None;
         }
         self.expire_if_finished(now);
@@ -613,6 +643,7 @@ impl BtReconnect {
     /// return a cancel frame if btstack is currently probing or reconnecting that peer.
     pub fn forget_peer(&mut self, key: &str, now: u64) -> Option<BridgeFrame> {
         let addr = sdk_address(key)?;
+        self.handshake_stalled.remove(&addr);
         self.rotation_woken_peers.retain(|p| *p != addr);
         match self.phase {
             Phase::QueuedProbe {
@@ -735,7 +766,7 @@ impl BtReconnect {
                 })
             }
         } else {
-            let addresses = eligible_addresses(policy);
+            let addresses = eligible_addresses(policy, &self.handshake_stalled);
             phones = addresses.len();
             if phones > 1 {
                 self.rotation_active = true;
@@ -794,7 +825,8 @@ impl BtReconnect {
                 if now < due {
                     return None;
                 }
-                if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
+                if self.handshake_stalled.contains(&address)
+                    || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
                     return match deferred_known {
                         Some(def) => self.dispatch_known(
                             now,
@@ -835,7 +867,8 @@ impl BtReconnect {
                 if !due && now < policy_due {
                     return None;
                 }
-                if !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
+                if self.handshake_stalled.contains(&address)
+                    || !crate::recovery::is_wireless_enabled_and_not_denied(policy, address) {
                     self.phase = match deferred_known {
                         Some(def) => Phase::QueuedKnown {
                             due: now,
@@ -902,7 +935,7 @@ impl BtReconnect {
                 let still_eligible = if manual {
                     crate::recovery::is_wireless_enabled(policy)
                 } else {
-                    let addresses = eligible_addresses(policy);
+                    let addresses = eligible_addresses(policy, &self.handshake_stalled);
                     rotating = addresses.len() > 1;
                     remaining_eligible = !addresses.is_empty();
                     addresses.contains(&peer)
@@ -1049,6 +1082,27 @@ mod tests {
         );
         assert_eq!(retry.tick(2, false, &p).unwrap().data, [6, 5, 4, 3, 2, 1]);
         std::fs::remove_file(p).unwrap();
+    }
+
+    #[test]
+    fn exhausted_handshake_survives_passive_wakes_and_leaves_other_peers_eligible() {
+        let policy = std::env::temp_dir().join(format!("mhi2q-bt-stalled-{}", std::process::id()));
+        std::fs::write(&policy, "last_used=bt:01:02:03:04:05:06\nknown=bt:06:05:04:03:02:01\n").unwrap();
+        let stalled = [1, 2, 3, 4, 5, 6];
+        let other = [6, 5, 4, 3, 2, 1];
+        let mut retry = BtReconnect::default();
+        retry.ready(0);
+        retry.suppress_stalled_peer(stalled);
+        retry.trigger(0, Some(stalled), &policy);
+        assert_eq!(retry.tick(0, false, &policy).unwrap().data, other);
+        retry.connected();
+        retry.trigger(1, Some(stalled), &policy);
+        retry.trigger_new_peer_probe(1, stalled, &policy);
+        assert_eq!(retry.tick(2_000, false, &policy), None);
+        retry.peer_streaming("bt:01:02:03:04:05:06");
+        retry.trigger(2_001, Some(stalled), &policy);
+        assert_eq!(retry.tick(2_001, false, &policy).unwrap().data, stalled);
+        std::fs::remove_file(policy).unwrap();
     }
 
     #[test]

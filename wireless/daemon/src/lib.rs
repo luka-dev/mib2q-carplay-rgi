@@ -40,6 +40,7 @@ pub const TYPE_DISCONNECTED: u8 = 3;
 const TYPE_CONNECT_REQUEST: u8 = 4;
 const TYPE_CONNECT_CANCEL: u8 = 5;
 const TYPE_CONNECT_READY: u8 = 6;
+const TYPE_TX_STALLED: u8 = 7;
 
 // The graft splits each bridge frame at the connected peer's RFCOMM payload
 // limit and waits for SDK transmit completion between pieces.
@@ -75,6 +76,7 @@ fn valid_bridge_frame(kind: u8, length: usize, generation: u32) -> bool {
         TYPE_CONNECTED => matches!(length, 0 | 6),
         TYPE_DATA => (1..=MAX_DATA).contains(&length),
         TYPE_DISCONNECTED => length == 0,
+        TYPE_TX_STALLED => generation != 0 && length == 0,
         TYPE_CONNECT_REQUEST => generation == 0 && length == 6,
         TYPE_CONNECT_CANCEL | TYPE_CONNECT_READY => generation == 0 && length == 0,
         _ => false,
@@ -192,7 +194,7 @@ impl BridgeLink {
                 engine.start(false, now_ms);
                 self.engine = Some(engine);
             }
-            TYPE_DISCONNECTED if self.generation == Some(frame.generation) => {
+            TYPE_DISCONNECTED | TYPE_TX_STALLED if self.generation == Some(frame.generation) => {
                 self.engine = None;
                 self.generation = None;
                 self.dead = false;
@@ -1650,12 +1652,78 @@ pub fn serve_stream_with_tunnel_server<S: Read + Write, A: control::AuthProvider
     )
 }
 
+/// Guards an open RFCOMM generation that has not yet completed iAP2 link
+/// negotiation, identification, and MFi authentication. Without a bound here, a
+/// cold-boot RFCOMM link that stays silent before `Phase::Authenticated` holds
+/// `link.generation().is_some()` indefinitely, locking out both `bt_reconnect`
+/// redials and `lost_link` DNS-SD probes until the user toggles Bluetooth.
+const RFCOMM_HANDSHAKE_TIMEOUT_MS: u64 = 18_000;
+const RFCOMM_HANDSHAKE_RETRY_DELAY_MS: u64 = 1_500;
+// Allow the graft's 5s event-4 deadline to run before retiring the daemon's
+// generation locally (also bounds the wait with older grafts).
+const RFCOMM_DISCONNECT_ACK_TIMEOUT_MS: u64 = 7_000;
+const MAX_CONSECUTIVE_HANDSHAKE_STALLS: u8 = 3;
+
+#[derive(Default)]
+struct RfcommHandshakeWatchdog {
+    pending: Option<(u32, u64)>,
+    disconnect_requested: Option<(u32, u64)>,
+    stalled_peer: Option<String>,
+    consecutive_stalls: u8,
+}
+
+impl RfcommHandshakeWatchdog {
+    fn on_generation(&mut self, generation: Option<u32>, now_ms: u64) {
+        self.pending = generation.map(|g| (g, now_ms));
+        self.disconnect_requested = None;
+    }
+
+    fn mark_authenticated(&mut self, generation: u32) {
+        if self.pending.is_some_and(|(g, _)| g == generation) {
+            self.pending = None;
+            self.reset_stalls();
+        }
+    }
+
+    fn reset_stalls(&mut self) {
+        self.stalled_peer = None;
+        self.consecutive_stalls = 0;
+    }
+
+    fn is_timed_out(&self, generation: u32, now_ms: u64) -> bool {
+        self.pending.is_some_and(|(g, started)| {
+            g == generation && now_ms.saturating_sub(started) >= RFCOMM_HANDSHAKE_TIMEOUT_MS
+        })
+    }
+
+    fn record_stall(&mut self, peer_key: Option<&str>) -> u8 {
+        self.pending = None;
+        match peer_key {
+            Some(key) if self.stalled_peer.as_deref() == Some(key) => {
+                self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
+            }
+            Some(key) => {
+                self.stalled_peer = Some(key.to_string());
+                self.consecutive_stalls = 1;
+            }
+            None => {
+                self.stalled_peer = None;
+                self.consecutive_stalls = self.consecutive_stalls.saturating_add(1);
+            }
+        }
+        self.consecutive_stalls
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_rfcomm_generation_change<S: Read + Write, A: control::AuthProvider>(
     stream: &mut S,
     now_ms: u64,
     old_generation: Option<u32>,
     peer: Option<receiver_control::PeerIdentity>,
+    failed: bool,
+    waiting_for_startup: bool,
+    rfcomm_handshake: &mut RfcommHandshakeWatchdog,
     link: &mut BridgeLink,
     config: &control::Config,
     auth_factory: &mut impl FnMut() -> A,
@@ -1676,33 +1744,61 @@ fn handle_rfcomm_generation_change<S: Read + Write, A: control::AuthProvider>(
     #[cfg(any(test, target_os = "nto"))] connector: &mut carplay_control::ConnectorSlot<
         impl carplay_control::ConnectorOps,
     >,
-) -> io::Result<(bool, bool)> {
+) -> io::Result<()> {
     let old_rfcomm_owned = old_generation.is_some()
         && (recovery.is_session_active() || !pending_starts.is_empty());
     let preserve_synthetic_receiver = lost_link.owns_receiver() && !old_rfcomm_owned;
     let preserve_synthetic_probe =
         (lost_link.is_busy() || lost_link.has_manual_priority()) && !old_rfcomm_owned;
+    let authenticated = machine.as_ref().is_some_and(|m| m.phase() == control::Phase::Authenticated);
+    let stalled = failed && !authenticated;
+    let awaiting_media = failed && recovery.is_session_active()
+        && !tunnel.is_authenticated() && !receiver.is_streaming();
+    if authenticated && let Some(generation) = old_generation {
+        rfcomm_handshake.mark_authenticated(generation);
+    }
+    rfcomm_handshake.on_generation(link.generation(), now_ms);
     cached_rfcomm_id.clear();
     pending_connects.clear_rfcomm();
     *rfcomm_disconnect_sent = None;
     recovery.reset(link.generation());
-    let mut triggered_bt_reconnect = false;
     if link.generation().is_some() {
         if !preserve_synthetic_receiver && !preserve_synthetic_probe {
             lost_link.cancel_probe();
         }
         bt_reconnect.connected();
     } else {
+        let stalls = if stalled {
+            rfcomm_handshake.record_stall(current_peer.as_ref().map(|p| p.key.as_str()))
+        } else {
+            0
+        };
+        let retry_exhausted = stalls > MAX_CONSECUTIVE_HANDSHAKE_STALLS;
+        if !preserve_synthetic_receiver && (retry_exhausted || awaiting_media)
+            && let Some(peer) = current_peer.as_ref()
+            && bt_runtime.add_fallback(&peer.key)
+        {
+            crate::wlog!("[wireless-bt] RFCOMM failure released BT fallback for {} (pre-auth stalls={stalls})", peer.key);
+        }
         let lost_peer = current_peer
             .as_ref()
             .and_then(|p: &receiver_control::PeerIdentity| bt_reconnect::sdk_address(&p.key));
+        if retry_exhausted && let Some(peer) = lost_peer {
+            bt_reconnect.suppress_stalled_peer(peer);
+        }
         if !preserve_synthetic_receiver
             && !tunnel.is_authenticated()
             && !receiver.is_media_active()
-            && let Some(cancel) = bt_reconnect.trigger(now_ms, lost_peer, policy_path)
+            && !retry_exhausted
         {
-            stream.write_all(&cancel.encode()?)?;
-            triggered_bt_reconnect = true;
+            let cancel = if failed {
+                bt_reconnect.trigger_after(now_ms, RFCOMM_HANDSHAKE_RETRY_DELAY_MS, lost_peer, policy_path)
+            } else {
+                bt_reconnect.trigger(now_ms, lost_peer, policy_path)
+            };
+            if let Some(cancel) = cancel {
+                stream.write_all(&cancel.encode()?)?;
+            }
         }
     }
     *current_peer = peer;
@@ -1727,7 +1823,14 @@ fn handle_rfcomm_generation_change<S: Read + Write, A: control::AuthProvider>(
         .generation()
         .map(|_| control::ControlMachine::new(config.clone(), auth_factory()));
     *csm_reader = control::CsmReader::default();
-    Ok((preserve_synthetic_receiver, triggered_bt_reconnect))
+    if stalled && !waiting_for_startup
+        && !receiver.is_wired_active() && !receiver.is_media_active()
+        && tunnel.generation().is_none()
+        && !lost_link.owns_receiver() && !lost_link.is_busy() && !lost_link.has_manual_priority()
+    {
+        lost_link.arm_cold_start_peers(recovery::read_eligible_peers(policy_path), now_ms);
+    }
+    Ok(())
 }
 
 /// Drive the `btstack` graft bridge loop, handling Wi-Fi CarPlay tunnel state,
@@ -1786,12 +1889,38 @@ fn serve_stream_inner<
     stream: &mut S,
     time_ms: impl Fn() -> u64,
     config: &control::Config,
+    auth_factory: impl FnMut() -> A,
+    receiver: &receiver_control::ReceiverWorker,
+    tunnel_listener: Option<&std::net::TcpListener>,
+    tunnel: &mut iap_tunnel::TunnelServer<A>,
+    bss_ready: Option<&std::sync::atomic::AtomicBool>,
+    policy_path: std::path::PathBuf,
+    #[cfg(any(test, target_os = "nto"))] connector: carplay_control::ConnectorSlot<O>,
+) -> io::Result<()> {
+    serve_stream_inner_with_runtime(
+        stream, time_ms, config, auth_factory, receiver, tunnel_listener, tunnel,
+        bss_ready, policy_path, recovery::BtRuntimeState::from_env(),
+        #[cfg(any(test, target_os = "nto"))]
+        connector,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_stream_inner_with_runtime<
+    S: Read + Write,
+    A: control::AuthProvider,
+    #[cfg(any(test, target_os = "nto"))] O: carplay_control::ConnectorOps,
+>(
+    stream: &mut S,
+    time_ms: impl Fn() -> u64,
+    config: &control::Config,
     mut auth_factory: impl FnMut() -> A,
     receiver: &receiver_control::ReceiverWorker,
     tunnel_listener: Option<&std::net::TcpListener>,
     tunnel: &mut iap_tunnel::TunnelServer<A>,
     bss_ready: Option<&std::sync::atomic::AtomicBool>,
     policy_path: std::path::PathBuf,
+    mut bt_runtime: recovery::BtRuntimeState,
     #[cfg(any(test, target_os = "nto"))] mut connector: carplay_control::ConnectorSlot<O>,
 ) -> io::Result<()> {
     let mut decoder = FrameDecoder::default();
@@ -1803,7 +1932,6 @@ fn serve_stream_inner<
     let mut pending_starts = VecDeque::new();
     let mut recovery = recovery::Recovery::default();
     let mut lost_link = recovery::LostLinkRecovery::default();
-    let mut bt_runtime = recovery::BtRuntimeState::from_env();
     let mut uap_watcher = uap_watch::UapWatcher::from_env();
     let mut bt_wake = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_wake".into());
     let mut bt_probe = uap_watch::BtWakeWatcher::new("/tmp/carplay_bt_probe".into());
@@ -1828,6 +1956,7 @@ fn serve_stream_inner<
     let mut cached_rfcomm_id = CachedRfcommId::default();
     let mut pending_connects = PendingConnectSlots::default();
     let mut rfcomm_disconnect_sent: Option<(u32, u64)> = None;
+    let mut rfcomm_handshake = RfcommHandshakeWatchdog::default();
     let cold_peers = recovery::read_eligible_peers(&policy_path);
     if !cold_peers.is_empty() {
         lost_link.arm_cold_start_peers(cold_peers, time_ms());
@@ -1841,125 +1970,135 @@ fn serve_stream_inner<
     receiver.begin_stream_session()?;
     let mut buf = [0u8; 4096];
     loop {
-        match stream.read(&mut buf) {
+        let mut frames = match stream.read(&mut buf) {
             Ok(0) => {
                 bt_runtime.set_rfcomm_active(None);
                 return Ok(());
             }
-            Ok(n) => {
-                for frame in decoder.feed(&buf[..n])? {
-                    match frame.kind {
-                        TYPE_CONNECT_READY => {
-                            bt_reconnect.ready(time_ms());
-                            continue;
-                        }
-                        TYPE_CONNECT_REQUEST | TYPE_CONNECT_CANCEL => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "wrong bridge frame direction",
-                            ));
-                        }
-                        _ => {}
-                    }
-                    let old_generation = link.generation();
-                    let peer = if frame.kind == TYPE_CONNECTED && frame.data.len() == 6 {
-                        let mut p = receiver_control::PeerIdentity::from_sdk_address(
-                            frame.data.as_slice().try_into().unwrap(),
-                        );
-                        if let Some(saved) = recovery::lookup_peer_name(&policy_path, &p.key) {
-                            p.name = saved;
-                        }
-                        Some(p)
-                    } else {
-                        None
-                    };
-                    #[cfg(target_os = "nto")]
-                    match frame.kind {
-                        TYPE_CONNECTED => crate::wlog!(
-                            "[bridge] RFCOMM connected gen={} peer={:?}",
-                            frame.generation,
-                            peer.as_ref().map(|p| p.key.as_str())
-                        ),
-                        TYPE_DISCONNECTED => crate::wlog!(
-                            "[bridge] RFCOMM disconnected gen={}",
-                            frame.generation
-                        ),
-                        TYPE_DATA if frame.data == iap2_link::IAP2_MARKER => {
-                            crate::wlog!("[bridge] iAP2 marker received from RFCOMM");
-                        }
-                        _ => {}
-                    }
-                    link.handle(frame, time_ms());
-                    if link.generation() != old_generation {
-                        handle_rfcomm_generation_change(
-                            stream,
-                            time_ms(),
-                            old_generation,
-                            peer,
-                            &mut link,
-                            config,
-                            &mut auth_factory,
-                            &mut machine,
-                            &mut csm_reader,
-                            &mut current_peer,
-                            &mut pending_starts,
-                            &mut recovery,
-                            &mut lost_link,
-                            &mut bt_runtime,
-                            &mut bt_reconnect,
-                            &policy_path,
-                            receiver,
-                            tunnel,
-                            &mut cached_rfcomm_id,
-                            &mut pending_connects,
-                            &mut rfcomm_disconnect_sent,
-                            #[cfg(any(test, target_os = "nto"))]
-                            &mut connector,
-                        )?;
-                    }
-                    let waiting_for_bss_now = BssGate::is_waiting(bss_ready, receiver.is_standby());
-                    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
-                    let waiting_for_hmi_now = {
-                        let gate_now = time_ms();
-                        hmi_gate.is_waiting(gate_now) || uplink_gate.is_waiting(gate_now)
-                    };
-                    #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
-                    let waiting_for_hmi_now = false;
-                    step_control(
-                        &mut link,
-                        tunnel,
-                        &mut machine,
-                        &mut csm_reader,
-                        &mut current_peer,
-                        receiver,
-                        &mut pending_starts,
-                        time_ms(),
-                        &mut recovery,
-                        &mut lost_link,
-                        &mut bt_runtime,
-                        &mut cached_rfcomm_id,
-                        &mut pending_connects,
-                        waiting_for_bss_now,
-                        waiting_for_hmi_now,
-                        &policy_path,
-                        #[cfg(any(test, target_os = "nto"))]
-                        config,
-                        #[cfg(any(test, target_os = "nto"))]
-                        &mut connector,
-                    )?;
-                }
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
+            Ok(n) => decoder.feed(&buf[..n])?,
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => Vec::new(),
             Err(e) => {
                 bt_runtime.set_rfcomm_active(None);
                 return Err(e);
             }
+        };
+        if let Some((generation, requested)) = rfcomm_handshake.disconnect_requested
+            && time_ms().saturating_sub(requested) >= RFCOMM_DISCONNECT_ACK_TIMEOUT_MS
+        {
+            // A real acknowledgement already in this read takes precedence.
+            frames.push(BridgeFrame { kind: TYPE_DISCONNECTED, generation, data: Vec::new() });
+        }
+        for frame in frames {
+            match frame.kind {
+                TYPE_CONNECT_READY => {
+                    bt_reconnect.ready(time_ms());
+                    continue;
+                }
+                TYPE_CONNECT_REQUEST | TYPE_CONNECT_CANCEL => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "wrong bridge frame direction",
+                    ));
+                }
+                _ => {}
+            }
+            let old_generation = link.generation();
+            let awaiting_close = rfcomm_handshake.disconnect_requested
+                .is_some_and(|(generation, _)| generation == frame.generation);
+            if awaiting_close && frame.kind == TYPE_DATA {
+                continue;
+            }
+            let failed = frame.kind == TYPE_TX_STALLED
+                || (frame.kind == TYPE_DISCONNECTED && awaiting_close);
+            let peer = if frame.kind == TYPE_CONNECTED && frame.data.len() == 6 {
+                let mut p = receiver_control::PeerIdentity::from_sdk_address(
+                    frame.data.as_slice().try_into().unwrap(),
+                );
+                if let Some(saved) = recovery::lookup_peer_name(&policy_path, &p.key) {
+                    p.name = saved;
+                }
+                Some(p)
+            } else {
+                None
+            };
+            #[cfg(target_os = "nto")]
+            match frame.kind {
+                TYPE_CONNECTED => crate::wlog!(
+                    "[bridge] RFCOMM connected gen={} peer={:?}",
+                    frame.generation,
+                    peer.as_ref().map(|p| p.key.as_str())
+                ),
+                TYPE_DISCONNECTED | TYPE_TX_STALLED => crate::wlog!(
+                    "[bridge] RFCOMM disconnected gen={} failed={failed}",
+                    frame.generation
+                ),
+                TYPE_DATA if frame.data == iap2_link::IAP2_MARKER => {
+                    crate::wlog!("[bridge] iAP2 marker received from RFCOMM");
+                }
+                _ => {}
+            }
+            let waiting_for_bss_now = BssGate::is_waiting(bss_ready, receiver.is_standby());
+            #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+            let waiting_for_hmi_now = {
+                let gate_now = time_ms();
+                hmi_gate.is_waiting(gate_now) || uplink_gate.is_waiting(gate_now)
+            };
+            #[cfg(not(all(target_os = "nto", not(feature = "native-api-lab"))))]
+            let waiting_for_hmi_now = false;
+            let gen_now_ms = time_ms();
+            link.handle(frame, gen_now_ms);
+            if link.generation() != old_generation {
+                handle_rfcomm_generation_change(
+                    stream,
+                    gen_now_ms,
+                    old_generation,
+                    peer,
+                    failed,
+                    waiting_for_bss_now || waiting_for_hmi_now,
+                    &mut rfcomm_handshake,
+                    &mut link,
+                    config,
+                    &mut auth_factory,
+                    &mut machine,
+                    &mut csm_reader,
+                    &mut current_peer,
+                    &mut pending_starts,
+                    &mut recovery,
+                    &mut lost_link,
+                    &mut bt_runtime,
+                    &mut bt_reconnect,
+                    &policy_path,
+                    receiver,
+                    tunnel,
+                    &mut cached_rfcomm_id,
+                    &mut pending_connects,
+                    &mut rfcomm_disconnect_sent,
+                    #[cfg(any(test, target_os = "nto"))]
+                    &mut connector,
+                )?;
+            }
+            step_control(
+                &mut link,
+                tunnel,
+                &mut machine,
+                &mut csm_reader,
+                &mut current_peer,
+                receiver,
+                &mut pending_starts,
+                time_ms(),
+                &mut recovery,
+                &mut lost_link,
+                &mut bt_runtime,
+                &mut cached_rfcomm_id,
+                &mut pending_connects,
+                waiting_for_bss_now,
+                waiting_for_hmi_now,
+                &policy_path,
+                #[cfg(any(test, target_os = "nto"))]
+                config,
+                #[cfg(any(test, target_os = "nto"))]
+                &mut connector,
+            )?;
         }
         let now_ms = time_ms();
         let prev_tunnel_gen = tunnel.generation();
@@ -1992,6 +2131,8 @@ fn serve_stream_inner<
             got_wake = true;
         }
         if got_wake {
+            rfcomm_handshake.reset_stalls();
+            bt_reconnect.clear_stalled_peers();
             apply_wake_signal(
                 link.generation(),
                 tunnel.generation().is_some(),
@@ -2058,6 +2199,8 @@ fn serve_stream_inner<
                     "[wireless-bt] {}; proceeding with wireless reconnect",
                     if bss_gate.woke_from_standby() { "MMI left power standby" } else { "uap0 BSS ready" }
                 );
+                rfcomm_handshake.reset_stalls();
+                bt_reconnect.clear_stalled_peers();
                 bt_reconnect.arm(now_ms);
                 let mut handled_bss_edge = false;
                 if let Some(pending_seq) = bss_gate.take_deferred_manual() {
@@ -2205,6 +2348,8 @@ fn serve_stream_inner<
                 };
                 if let Some(peer) = owner_peer {
                     bt_runtime.clear_fallback(&peer.key);
+                    bt_reconnect.peer_streaming(&peer.key);
+                    rfcomm_handshake.reset_stalls();
                 }
             }
             if synthetic {
@@ -2553,6 +2698,8 @@ fn serve_stream_inner<
             )?;
         }
         while let Some(seq) = receiver.try_manual_connect() {
+            rfcomm_handshake.reset_stalls();
+            bt_reconnect.clear_stalled_peers();
             #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
             {
                 hmi_gate.mark_ready("manual HMI tap");
@@ -2807,81 +2954,33 @@ fn serve_stream_inner<
                 stream.write_all(&frame.encode()?)?;
             }
         }
-        if link.dead() {
-            let dead_gen = link.generation();
-            let dead_peer = current_peer.clone();
-            let was_awaiting_media = recovery.is_session_active()
-                && !tunnel.is_authenticated()
-                && !receiver.is_streaming();
-            if let Some(gen_id) = dead_gen {
-                crate::wlog!(
-                    "[bridge] iAP2 link dead on gen={gen_id} peer={}; closing RFCOMM generation without dropping bridge",
-                    dead_peer
-                        .as_ref()
-                        .map(|p| p.key.as_str())
-                        .unwrap_or("unknown")
-                );
-                if !matches!(rfcomm_disconnect_sent, Some((sent_gen, _)) if sent_gen == gen_id) {
-                    let frame = BridgeFrame {
-                        kind: TYPE_DISCONNECTED,
-                        generation: gen_id,
-                        data: Vec::new(),
-                    };
-                    stream.write_all(&frame.encode()?)?;
-                }
-                link.handle(
-                    BridgeFrame {
-                        kind: TYPE_DISCONNECTED,
-                        generation: gen_id,
-                        data: Vec::new(),
-                    },
-                    now_ms,
-                );
+        if let Some(rfcomm_gen) = link.generation() {
+            if machine
+                .as_ref()
+                .is_some_and(|m| m.phase() == control::Phase::Authenticated)
+            {
+                rfcomm_handshake.mark_authenticated(rfcomm_gen);
             }
-            let (preserve_synthetic_receiver, triggered_bt_reconnect) =
-                handle_rfcomm_generation_change(
-                    stream,
-                    now_ms,
-                    dead_gen,
-                    None,
-                    &mut link,
-                    config,
-                    &mut auth_factory,
-                    &mut machine,
-                    &mut csm_reader,
-                    &mut current_peer,
-                    &mut pending_starts,
-                    &mut recovery,
-                    &mut lost_link,
-                    &mut bt_runtime,
-                    &mut bt_reconnect,
-                    &policy_path,
-                    receiver,
-                    tunnel,
-                    &mut cached_rfcomm_id,
-                    &mut pending_connects,
-                    &mut rfcomm_disconnect_sent,
-                    #[cfg(any(test, target_os = "nto"))]
-                    &mut connector,
-                )?;
-            if was_awaiting_media && !preserve_synthetic_receiver {
-                if !triggered_bt_reconnect {
-                    let lost_addr = dead_peer
-                        .as_ref()
-                        .and_then(|p| bt_reconnect::sdk_address(&p.key));
-                    if let Some(cancel) = bt_reconnect.trigger(now_ms, lost_addr, &policy_path) {
-                        stream.write_all(&cancel.encode()?)?;
-                    }
-                }
-                if let Some(peer) = dead_peer.as_ref()
-                    && bt_runtime.add_fallback(&peer.key)
-                {
-                    crate::wlog!(
-                        "[wireless-bt] iAP2 link dead during AwaitingMedia; unblocked BT fallback for {}",
-                        peer.key
-                    );
-                }
-            }
+        }
+        let handshake_timed_out = link
+            .generation()
+            .is_some_and(|gen_id| rfcomm_handshake.is_timed_out(gen_id, now_ms));
+        if !rfcomm_disconnecting && (link.dead() || handshake_timed_out)
+            && let Some(generation) = link.generation()
+        {
+            crate::wlog!(
+                "[bridge] RFCOMM handshake/link failure gen={generation} peer={} timed_out={handshake_timed_out} normal={} phase={:?}; waiting for graft disconnect",
+                current_peer.as_ref().map_or("unknown", |peer| peer.key.as_str()),
+                link.is_normal(),
+                machine.as_ref().map(|m| m.phase()),
+            );
+            stream.write_all(&BridgeFrame {
+                kind: TYPE_DISCONNECTED,
+                generation,
+                data: Vec::new(),
+            }.encode()?)?;
+            rfcomm_disconnect_sent = Some((generation, now_ms));
+            rfcomm_handshake.disconnect_requested = Some((generation, now_ms));
         }
     }
 }
@@ -6079,5 +6178,537 @@ mod tests {
             recovery::ConnectRetryAction::Exhausted
         );
         assert_eq!(r4.resume_deferred(4, true), None);
+    }
+
+    #[test]
+    fn iap2_detect_and_negotiate_timeout_marks_link_dead() {
+        // 1) DetectIap2Support times out after bounded resends (12s).
+        let mut link = BridgeLink::default();
+        link.handle(
+            BridgeFrame {
+                kind: TYPE_CONNECTED,
+                generation: 1,
+                data: vec![1, 2, 3, 4, 5, 6],
+            },
+            0,
+        );
+        for step in 1..=11u64 {
+            link.advance(step * 1_000);
+            assert!(
+                !link.dead(),
+                "detect must not time out prematurely at {}ms",
+                step * 1_000
+            );
+        }
+        link.advance(12_000);
+        assert!(link.dead(), "silent DetectIap2Support must enter LinkState::Dead at 12s");
+
+        // 2) Negotiate times out after bounded SYN resends (12s).
+        let mut link2 = BridgeLink::default();
+        link2.handle(
+            BridgeFrame {
+                kind: TYPE_CONNECTED,
+                generation: 2,
+                data: vec![1, 2, 3, 4, 5, 6],
+            },
+            0,
+        );
+        link2.handle(
+            BridgeFrame {
+                kind: TYPE_DATA,
+                generation: 2,
+                data: IAP2_MARKER.to_vec(),
+            },
+            100,
+        );
+        for step in 1..=23u64 {
+            link2.advance(100 + step * 500);
+            assert!(
+                !link2.dead(),
+                "negotiate must not time out prematurely at {}ms",
+                100 + step * 500
+            );
+        }
+        link2.advance(100 + 24 * 500);
+        assert!(link2.dead(), "silent Negotiate must enter LinkState::Dead at 12s");
+    }
+
+    #[test]
+    fn stalled_rfcomm_before_iap2_marker_disconnects_and_redials_after_delay() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        };
+
+        struct TestAuth;
+        impl control::AuthProvider for TestAuth {
+            fn certificate(&mut self) -> Result<Vec<u8>, String> {
+                Ok(vec![0xAA, 0xBB])
+            }
+            fn sign(&mut self, _challenge: &[u8]) -> Result<Vec<u8>, String> {
+                Ok(vec![0xCC, 0xDD])
+            }
+        }
+
+        struct TestBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            outbound: Arc<Mutex<Vec<BridgeFrame>>>,
+            dec: FrameDecoder,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for TestBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if q.is_empty() {
+                    if self.stop.load(Ordering::Acquire) {
+                        return Ok(0);
+                    }
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"));
+                }
+                let n = q.len().min(buf.len());
+                for b in buf.iter_mut().take(n) {
+                    *b = q.pop_front().unwrap();
+                }
+                Ok(n)
+            }
+        }
+        impl Write for TestBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let frames = self.dec.feed(buf)?;
+                self.outbound.lock().unwrap().extend(frames);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let now_ms = Arc::new(AtomicU64::new(0));
+        let inbound = Arc::new(Mutex::new(VecDeque::<u8>::new()));
+        let outbound = Arc::new(Mutex::new(Vec::<BridgeFrame>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let peer_sdk = [0x23, 0x8b, 0xb5, 0x70, 0x3b, 0x50];
+        let policy_path = std::env::temp_dir().join(format!(
+            "carplay_stalled_detect_test_{}.conf",
+            std::process::id()
+        ));
+        let _ = std::fs::write(
+            &policy_path,
+            "wireless=1\nauto=1\nlast_used=bt:23:8b:b5:70:3b:50\nknown=bt:23:8b:b5:70:3b:50\n",
+        );
+
+        let receiver = receiver_control::ReceiverWorker::new(RejectReceiver);
+
+        {
+            let mut inb = inbound.lock().unwrap();
+            inb.extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECT_READY,
+                    generation: 0,
+                    data: Vec::new(),
+                }
+                .encode()
+                .unwrap(),
+            );
+            inb.extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECTED,
+                    generation: 1,
+                    data: peer_sdk.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            );
+        }
+
+        let now_bg = Arc::clone(&now_ms);
+        let out_bg = Arc::clone(&outbound);
+        let stop_bg = Arc::clone(&stop);
+
+        let driver = std::thread::spawn(move || {
+            let mut saw_disconnect_at: Option<u64> = None;
+            let mut saw_redial_at: Option<u64> = None;
+            let mut read_idx = 0usize;
+            let wall_start = Instant::now();
+            while wall_start.elapsed() < Duration::from_secs(4) {
+                let t = now_bg.load(Ordering::Acquire);
+                {
+                    let frames = out_bg.lock().unwrap();
+                    while read_idx < frames.len() {
+                        let f = &frames[read_idx];
+                        read_idx += 1;
+                        if f.kind == TYPE_DISCONNECTED && f.generation == 1 {
+                            saw_disconnect_at.get_or_insert(t);
+                        } else if f.kind == TYPE_CONNECT_REQUEST
+                            && f.data == peer_sdk
+                            && saw_disconnect_at.is_some()
+                        {
+                            saw_redial_at.get_or_insert(t);
+                        }
+                    }
+                }
+                if saw_redial_at.is_some() {
+                    break;
+                }
+                now_bg.fetch_add(500, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop_bg.store(true, Ordering::Release);
+            (saw_disconnect_at, saw_redial_at)
+        });
+
+        let mut bridge = TestBridge {
+            inbound,
+            outbound: Arc::clone(&outbound),
+            dec: FrameDecoder::default(),
+            stop,
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<TestAuth>::default();
+        let now_fn = || now_ms.load(Ordering::Acquire);
+        let result = serve_stream_inner(
+            &mut bridge,
+            now_fn,
+            &carplay_control::testing::config(),
+            || TestAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        );
+        let (disc_at, redial_at) = driver.join().unwrap();
+        let _ = std::fs::remove_file(&policy_path);
+
+        assert!(result.is_ok(), "stalled detect teardown must keep bridge alive: {result:?}");
+        let disc_at = disc_at.expect("daemon must disconnect silent gen=1");
+        let redial_at = redial_at.expect("daemon must redial peer after disconnecting silent gen=1");
+        assert!(
+            redial_at >= disc_at.saturating_add(RFCOMM_HANDSHAKE_RETRY_DELAY_MS),
+            "redial ({redial_at}ms) must wait for RFCOMM disconnect settle after teardown ({disc_at}ms)"
+        );
+    }
+
+    #[test]
+    fn stalled_rfcomm_after_link_normal_without_auth_disconnects_and_redials() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU64, Ordering},
+        };
+
+        struct TestAuth;
+        impl control::AuthProvider for TestAuth {
+            fn certificate(&mut self) -> Result<Vec<u8>, String> {
+                Ok(vec![0xAA, 0xBB])
+            }
+            fn sign(&mut self, _challenge: &[u8]) -> Result<Vec<u8>, String> {
+                Ok(vec![0xCC, 0xDD])
+            }
+        }
+
+        struct TestBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            outbound: Arc<Mutex<Vec<BridgeFrame>>>,
+            dec: FrameDecoder,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for TestBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if q.is_empty() {
+                    if self.stop.load(Ordering::Acquire) {
+                        return Ok(0);
+                    }
+                    return Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"));
+                }
+                let n = q.len().min(buf.len());
+                for b in buf.iter_mut().take(n) {
+                    *b = q.pop_front().unwrap();
+                }
+                Ok(n)
+            }
+        }
+        impl Write for TestBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let frames = self.dec.feed(buf)?;
+                self.outbound.lock().unwrap().extend(frames);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let now_ms = Arc::new(AtomicU64::new(0));
+        let inbound = Arc::new(Mutex::new(VecDeque::<u8>::new()));
+        let outbound = Arc::new(Mutex::new(Vec::<BridgeFrame>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let peer_sdk = [0x23, 0x8b, 0xb5, 0x70, 0x3b, 0x50];
+        let policy_path = std::env::temp_dir().join(format!(
+            "carplay_stalled_normal_test_{}.conf",
+            std::process::id()
+        ));
+        let _ = std::fs::write(
+            &policy_path,
+            "wireless=1\nauto=1\nlast_used=bt:23:8b:b5:70:3b:50\nknown=bt:23:8b:b5:70:3b:50\n",
+        );
+
+        let receiver = receiver_control::ReceiverWorker::new(RejectReceiver);
+
+        {
+            let mut inb = inbound.lock().unwrap();
+            inb.extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECT_READY,
+                    generation: 0,
+                    data: Vec::new(),
+                }
+                .encode()
+                .unwrap(),
+            );
+            inb.extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECTED,
+                    generation: 1,
+                    data: peer_sdk.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            );
+            inb.extend(
+                BridgeFrame {
+                    kind: TYPE_DATA,
+                    generation: 1,
+                    data: IAP2_MARKER.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            );
+        }
+
+        let now_bg = Arc::clone(&now_ms);
+        let inb_bg = Arc::clone(&inbound);
+        let out_bg = Arc::clone(&outbound);
+        let stop_bg = Arc::clone(&stop);
+
+        let driver = std::thread::spawn(move || {
+            let mut phone_link = LinkEngine::new(LinkConfig::default());
+            phone_link.start(true, 0);
+            let mut reached_normal = false;
+            let mut saw_disconnect = false;
+            let mut saw_redial = false;
+            let mut read_idx = 0usize;
+            let wall_start = Instant::now();
+            while wall_start.elapsed() < Duration::from_secs(4) {
+                let t = now_bg.load(Ordering::Acquire);
+                let mut new_data = Vec::new();
+                {
+                    let frames = out_bg.lock().unwrap();
+                    while read_idx < frames.len() {
+                        let f = &frames[read_idx];
+                        read_idx += 1;
+                        if f.kind == TYPE_DATA && f.generation == 1 {
+                            new_data.extend_from_slice(&f.data);
+                        } else if f.kind == TYPE_DISCONNECTED && f.generation == 1 {
+                            saw_disconnect = true;
+                        } else if f.kind == TYPE_CONNECT_REQUEST
+                            && f.data == peer_sdk
+                            && saw_disconnect
+                        {
+                            saw_redial = true;
+                        }
+                    }
+                }
+                if saw_redial {
+                    break;
+                }
+                if !new_data.is_empty() && !saw_disconnect {
+                    phone_link.feed(&new_data, t);
+                }
+                if !reached_normal {
+                    phone_link.advance_time(t);
+                    let out = phone_link.take_output();
+                    if !out.is_empty() {
+                        inb_bg.lock().unwrap().extend(
+                            BridgeFrame {
+                                kind: TYPE_DATA,
+                                generation: 1,
+                                data: out,
+                            }
+                            .encode()
+                            .unwrap(),
+                        );
+                    }
+                    if phone_link.state() == LinkState::Normal {
+                        // Link is Normal, but phone stays silent and never sends 0xAA00/0x1D00.
+                        reached_normal = true;
+                    }
+                } else {
+                    now_bg.fetch_add(1_000, Ordering::Release);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            stop_bg.store(true, Ordering::Release);
+            (reached_normal, saw_disconnect, saw_redial)
+        });
+
+        let mut bridge = TestBridge {
+            inbound,
+            outbound: Arc::clone(&outbound),
+            dec: FrameDecoder::default(),
+            stop,
+        };
+        let mut tunnel = iap_tunnel::TunnelServer::<TestAuth>::default();
+        let now_fn = || now_ms.load(Ordering::Acquire);
+        let result = serve_stream_inner(
+            &mut bridge,
+            now_fn,
+            &carplay_control::testing::config(),
+            || TestAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(carplay_control::testing::ScriptedOps::default()),
+        );
+        let (reached_normal, saw_disconnect, saw_redial) = driver.join().unwrap();
+        let _ = std::fs::remove_file(&policy_path);
+
+        assert!(result.is_ok(), "watchdog teardown must keep bridge alive: {result:?}");
+        assert!(reached_normal, "test phone must negotiate LinkState::Normal first");
+        assert!(saw_disconnect, "watchdog must disconnect gen=1 stalled in AwaitIdentification");
+        assert!(saw_redial, "daemon must redial peer after pre-auth handshake timeout");
+    }
+
+    #[test]
+    fn rfcomm_handshake_watchdog_tracks_auth_stalls_and_resets_cleanly() {
+        let mut w = RfcommHandshakeWatchdog::default();
+        w.on_generation(Some(1), 1_000);
+        assert!(!w.is_timed_out(1, 1_000 + RFCOMM_HANDSHAKE_TIMEOUT_MS - 1));
+        assert!(w.is_timed_out(1, 1_000 + RFCOMM_HANDSHAKE_TIMEOUT_MS));
+
+        // Authenticated generation never times out and clears stall history.
+        assert_eq!(w.record_stall(Some("bt:23:8b:b5:70:3b:50")), 1);
+        assert_eq!(w.record_stall(Some("bt:23:8b:b5:70:3b:50")), 2);
+        assert_eq!(w.record_stall(Some("bt:23:8b:b5:70:3b:50")), 3);
+        assert_eq!(w.record_stall(Some("bt:23:8b:b5:70:3b:50")), 4);
+        w.on_generation(Some(2), 50_000);
+        w.mark_authenticated(2);
+        assert!(!w.is_timed_out(2, 500_000));
+        assert_eq!(w.record_stall(Some("bt:23:8b:b5:70:3b:50")), 1);
+
+        // Switching peer restarts the per-peer stall count.
+        assert_eq!(w.record_stall(Some("bt:aa:bb:cc:dd:ee:ff")), 1);
+    }
+
+    #[test]
+    fn cold_boot_rfcomm_waits_for_graft_and_falls_back_after_four_stalls() {
+        use std::cell::Cell;
+        use std::sync::atomic::Ordering;
+
+        struct TimedBridge<'a> {
+            clock: &'a Cell<u64>,
+            steps: VecDeque<(u64, Vec<u8>)>,
+            outgoing: Vec<(u64, BridgeFrame)>,
+            decoder: FrameDecoder,
+            fallback_path: std::path::PathBuf,
+            fallback_at_eof: Option<String>,
+            ops: carplay_control::testing::ScriptedOps,
+        }
+        impl Read for TimedBridge<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let Some((at, bytes)) = self.steps.pop_front() else {
+                    let deadline = Instant::now() + Duration::from_secs(1);
+                    while self.ops.0.discoveries.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    self.fallback_at_eof = std::fs::read_to_string(&self.fallback_path).ok();
+                    return Ok(0);
+                };
+                self.clock.set(at);
+                if bytes.is_empty() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            }
+        }
+        impl Write for TimedBridge<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.outgoing.extend(self.decoder.feed(buf)?.into_iter().map(|frame| (self.clock.get(), frame)));
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+
+        // test_all.sh supplies real graft output from both events and the forced
+        // close. A standalone Cargo run uses the same recorded wire format.
+        let trace = std::env::var_os("CP_RFCOMM_BRIDGE_TRACE").filter(|path| !path.is_empty()).map_or_else(
+            || vec![3, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0, 7, 0, 0, 0],
+            |path| std::fs::read(path).unwrap(),
+        );
+        assert_eq!(trace.len(), 3 * HEADER_LEN);
+        let peer = [0x23, 0x8b, 0xb5, 0x70, 0x3b, 0x50];
+        let connected = |generation| BridgeFrame {
+            kind: TYPE_CONNECTED, generation, data: peer.to_vec(),
+        }.encode().unwrap();
+        let ready = BridgeFrame { kind: TYPE_CONNECT_READY, generation: 0, data: vec![] }.encode().unwrap();
+        let duplicate = BridgeFrame { kind: TYPE_DISCONNECTED, generation: 5, data: vec![] }.encode().unwrap();
+        let scratch = std::env::temp_dir().join(format!("rfcomm-bridge-regression-{}", std::process::id()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let policy = scratch.join("policy.conf");
+        let fallback = scratch.join("bt_fallback");
+        std::fs::write(&policy, "wireless=1\nauto=1\nknown=bt:23:8b:b5:70:3b:50\n").unwrap();
+        let clock = Cell::new(0);
+        let ops = carplay_control::testing::ScriptedOps::default();
+        let mut bridge = TimedBridge {
+            clock: &clock,
+            steps: VecDeque::from([
+                (0, [ready, connected(1)].concat()),
+                (18_000, vec![]), // Daemon requests close; the graft still owns the generation.
+                (19_500, vec![]),
+                (22_000, trace[..8].to_vec()), // Delayed event 4.
+                (23_499, vec![]),
+                (23_500, vec![]),
+                (23_501, connected(3)),
+                (33_501, trace[8..16].to_vec()), // Graft send timeout with no event 4.
+                (35_001, vec![]),
+                (35_002, connected(5)),
+                (53_002, vec![]), // Legacy graft: suppress dialing until the ACK deadline.
+                (60_001, vec![]),
+                (60_002, vec![]),
+                (61_502, vec![]),
+                (61_503, connected(7)),
+                (63_000, duplicate), // Late close for the old generation.
+                (66_503, trace[16..].to_vec()), // Fourth stall, now with event 4.
+                (68_503, vec![]),
+                (68_504, vec![]),
+                (78_000, vec![]),
+            ]),
+            outgoing: Vec::new(),
+            decoder: FrameDecoder::default(),
+            fallback_path: fallback.clone(),
+            fallback_at_eof: None,
+            ops: ops.clone(),
+        };
+        let receiver = receiver_control::ReceiverWorker::new(RejectReceiver);
+        let mut tunnel = iap_tunnel::TunnelServer::default();
+        serve_stream_inner_with_runtime(
+            &mut bridge, || clock.get(), &carplay_control::testing::config(),
+            || control::UnavailableAuth, &receiver, None, &mut tunnel, None, policy,
+            recovery::BtRuntimeState::new(fallback, scratch.join("rfcomm_active")),
+            carplay_control::ConnectorSlot::new(ops.clone()),
+        ).unwrap();
+        std::fs::remove_dir_all(scratch).unwrap();
+
+        let dials: Vec<_> = bridge.outgoing.iter().filter(|(_, frame)| frame.kind == TYPE_CONNECT_REQUEST)
+            .map(|(at, frame)| (*at, frame.data.as_slice())).collect();
+        assert_eq!(dials, [(23_500, &peer[..]), (35_001, &peer[..]), (61_502, &peer[..])]);
+        let closes: Vec<_> = bridge.outgoing.iter().filter(|(_, frame)| frame.kind == TYPE_DISCONNECTED)
+            .map(|(at, frame)| (*at, frame.generation)).collect();
+        assert_eq!(closes, [(18_000, 1), (53_002, 5)]);
+        assert_eq!(bridge.fallback_at_eof.as_deref(), Some("50:3B:70:B5:8B:23\n"));
+        assert_eq!(ops.0.discoveries.load(Ordering::Acquire), 1);
     }
 }

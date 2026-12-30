@@ -542,6 +542,39 @@ mod tests {
     }
 
     #[test]
+    fn wifi_iap_tunnel_accepts_another_phone_after_a_silent_negotiation() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = ReceiverWorker::new(MockReceiver::default());
+        let config = crate::carplay_control::testing::config();
+        let mut server = TunnelServer::default();
+        let poll_accept = |server: &mut TunnelServer<MockAuth>, now| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            loop {
+                server.poll(Some(&listener), now, &config, &mut || MockAuth, &worker);
+                if let Some(generation) = server.generation() {
+                    break generation;
+                }
+                assert!(std::time::Instant::now() < deadline, "tunnel did not accept the loopback connection");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let silent_phone = TcpStream::connect(addr).unwrap();
+        let silent_generation = poll_accept(&mut server, 0);
+        for now in (500..12_000).step_by(500) {
+            server.poll(Some(&listener), now, &config, &mut || MockAuth, &worker);
+        }
+        assert_eq!(server.generation(), Some(silent_generation));
+        server.poll(Some(&listener), 12_000, &config, &mut || MockAuth, &worker);
+        assert_eq!(server.generation(), None);
+        drop(silent_phone);
+
+        let _replacement = TcpStream::connect(addr).unwrap();
+        assert_eq!(poll_accept(&mut server, 12_001), silent_generation + 1);
+    }
+
+    #[test]
     fn wifi_iap_tunnel_authenticates_and_exchanges_rgi_without_bt() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();

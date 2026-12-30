@@ -17,6 +17,9 @@ typedef unsigned int u32;
 #define FRAME_CONNECT_REQUEST 4u
 #define FRAME_CONNECT_CANCEL 5u
 #define FRAME_CONNECT_READY 6u
+#define FRAME_TX_STALLED 7u /* graft -> daemon: generation closed after missing event 6 */
+#define TX_TIMEOUT_SECONDS 5u
+#define DISCONNECT_TIMEOUT_SECONDS 5u
 #define POLL_FAILURES 0x1060u /* QNX 6.5 POLLNVAL | POLLHUP | POLLERR */
 /* Lifecycle diagnostics: a callback-side ring drained by the worker, and a
  * line budget per time window. Data and transmit-complete events never log. */
@@ -51,6 +54,8 @@ struct CmgrHandler { u8 bytes[124]; } __attribute__((aligned(4)));
 /* Stock OBEX places a second query at +0xc0 from the first. */
 struct SdpQuery { u8 bytes[0xc0]; } __attribute__((aligned(4)));
 enum DialPhase { DIAL_IDLE, DIAL_ACL, DIAL_SDP, DIAL_OPEN, DIAL_OPEN_RETRY };
+#define RETIRED_INBOUND 1u
+#define RETIRED_OUTBOUND 2u
 struct SdpAttribute { u16 id, length; const u8 *value; u16 cache, reserved; };
 struct SdpRecord { u8 bytes[0x24]; } __attribute__((aligned(4)));
 struct BridgeFrame { u8 type, reserved; u16 length; u32 generation; u8 data[MAX_DATA]; };
@@ -109,6 +114,12 @@ struct GraftState {
      * during fresh MMI Bluetooth pairing (stock btstack PBAP/HFP/A2DP SDP). */
     u32 dial_retry_at;
     u32 dial_channel;
+    /* Close state is serialized by the SDK lock. Retired channels may still
+     * receive callbacks and keep ownership of their own transmit buffer. */
+    volatile u32 disconnect_kind, disconnect_started;
+    volatile u32 retired_channels;
+    struct RfPacket client_tx_packet;
+    u8 client_tx_data[MAX_DATA];
 };
 
 typedef char check_event_size[(sizeof(struct RfEvent) == 16) ? 1 : -1];
@@ -574,8 +585,9 @@ static void dial_start_with_deadline(struct GraftState *s, const u8 *address, u3
         s->dial_held = 0;
         (void)CMGR_REMOVE_LINK(&s->dial_cmgr);
     }
-    if (s->dial_held || s->dial_phase != DIAL_IDLE) {
-        if (s->dial_cancelled || !same_address(address, s->dial_peer)) {
+    if (s->dial_held || s->dial_phase != DIAL_IDLE || (s->retired_channels & RETIRED_OUTBOUND)) {
+        if ((s->retired_channels & RETIRED_OUTBOUND) || s->dial_cancelled ||
+            !same_address(address, s->dial_peer)) {
             bytes_copy(s->dial_pending_peer, address, 6);
             s->dial_pending_deadline = deadline;
             s->dial_pending = 1;
@@ -610,7 +622,8 @@ static void dial_tick(struct GraftState *s) {
         s->dial_pending = 0;
 
     if (!s->dial_held) {
-        if (s->dial_pending && s->dial_phase == DIAL_IDLE) {
+        if (s->dial_pending && s->dial_phase == DIAL_IDLE &&
+            !(s->retired_channels & RETIRED_OUTBOUND)) {
             u8 next[6];
             u32 next_deadline = s->dial_pending_deadline;
             bytes_copy(next, s->dial_pending_peer, 6);
@@ -711,15 +724,30 @@ static void dial_tick(struct GraftState *s) {
     }
 }
 
+/* Caller holds the queue guard and the SDK serializes channel changes. */
+static int finish_generation(struct GraftState *s, u32 generation, u8 kind) {
+    s->active = 0;
+    s->connected = 0;
+    s->peer_valid = 0;
+    s->disconnect_kind = 0;
+    __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
+    ++s->generation;
+    int queued = queue_push(s, kind, generation, 0, 0);
+    if (!queued)
+        __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
+    return queued;
+}
+
 void graft_rf_callback(void *channel, const struct RfEvent *event) {
     struct GraftState *s = ST;
     if (!event || (channel != &s->channel && channel != &s->client)) return;
     int outbound = channel == &s->client;
+    u32 retired = outbound ? RETIRED_OUTBOUND : RETIRED_INBOUND;
     if (event->code == 1u) {
         u32 bridge = __atomic_load_n(&s->bridge_ready, __ATOMIC_ACQUIRE);
         u32 overflow = __atomic_load_n(&s->overflow, __ATOMIC_ACQUIRE);
         if (outbound) return;
-        int ready = bridge && !overflow && !s->active;
+        int ready = bridge && !overflow && !s->active && !(s->retired_channels & retired);
         int result = RF_ACCEPT(channel, ready);
         if (ready && (result == 0 || result == 2) && event->data != 0) {
             u8 peer[6];
@@ -734,7 +762,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         return;
     }
     if (event->code == 2u) {
-        if (event->status || s->active ||
+        if (event->status || s->active || (s->retired_channels & retired) ||
             (outbound && (s->dial_phase != DIAL_OPEN || s->dial_cancelled ||
                           monotonic_seconds() >= s->dial_deadline || !s->bridge_ready))) {
             if (s->active != channel) (void)RF_DISCONNECT(channel);
@@ -778,6 +806,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
     }
     if (event->code == 4u) {
         guard_lock(s);
+        s->retired_channels &= ~retired;
         if (outbound) s->dial_phase = DIAL_IDLE;
         if (s->active != channel) {
             guard_unlock(s);
@@ -787,14 +816,8 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
             return;
         }
         u32 previous = s->generation;
-        s->active = 0;
-        s->connected = 0;
-        s->peer_valid = 0;
-        __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
-        ++s->generation;
-        int queued = queue_push(s, FRAME_DISCONNECTED, previous, 0, 0);
-        if (!queued)
-            __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
+        u8 kind = s->disconnect_kind == FRAME_TX_STALLED ? FRAME_TX_STALLED : FRAME_DISCONNECTED;
+        int queued = finish_generation(s, previous, kind);
         guard_unlock(s);
         if (!outbound) graft_release_acl(s);
         (void)__atomic_add_fetch(&s->disconnects, 1u, __ATOMIC_RELAXED);
@@ -806,7 +829,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         u16 length = event_u16(event);
         if (event->status == 17u || !event->data || !length || length > MAX_DATA) return;
         guard_lock(s);
-        if (s->active != channel) {
+        if (s->active != channel || s->disconnect_kind) {
             guard_unlock(s);
             return;
         }
@@ -817,7 +840,8 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         guard_unlock(s);
         return;
     }
-    if (event->code == 6u && channel == s->active && event->data == &s->tx_packet) {
+    if (event->code == 6u && channel == s->active &&
+        event->data == (outbound ? &s->client_tx_packet : &s->tx_packet)) {
         __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
     }
 }
@@ -832,25 +856,20 @@ static u32 header_generation(const u8 *p) {
     return (u32)p[4] | ((u32)p[5] << 8) | ((u32)p[6] << 16) | ((u32)p[7] << 24);
 }
 
-static void disconnect_active(struct GraftState *s) {
-#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
-    SDK_LOCK();
-#endif
-    if (s->active) (void)RF_DISCONNECT(s->active);
-#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
-    SDK_UNLOCK();
-#endif
-}
-
-static void disconnect_generation(struct GraftState *s, u32 generation,
+static void disconnect_generation(struct GraftState *s, u32 generation, u8 kind,
                                   struct DiagBudget *budget) {
     int rf_rc = -1;
     int cmgr_rc = -1;
     int outbound = 0;
+    int started = 0;
 #ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
     SDK_LOCK();
 #endif
-    if (s->active && s->connected && s->generation == generation) {
+    if (s->active && s->connected && s->generation == generation && !s->disconnect_kind &&
+        (kind != FRAME_TX_STALLED || __atomic_load_n(&s->tx_busy, __ATOMIC_ACQUIRE))) {
+        s->disconnect_started = monotonic_seconds();
+        s->disconnect_kind = kind;
+        started = 1;
         outbound = s->active == &s->client;
         if (s->active->bytes[0x5c] != 4) {
             rf_rc = RF_DISCONNECT(s->active);
@@ -875,18 +894,60 @@ static void disconnect_generation(struct GraftState *s, u32 generation,
 #ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
     SDK_UNLOCK();
 #endif
-    if ((rf_rc != -1 || cmgr_rc != -1) && diag_allow(budget)) {
+    if (started && diag_allow(budget)) {
         (void)SLOGF(SLOG_CODE, SLOG_INFO,
-                    "[cp-graft] disconnect gen=%u outbound=%d rf_rc=%d cmgr_rc=%d",
-                    generation, outbound, rf_rc, cmgr_rc);
+                    "[cp-graft] disconnect gen=%u tx_timeout=%d outbound=%d rf_rc=%d cmgr_rc=%d",
+                    generation, kind == FRAME_TX_STALLED, outbound, rf_rc, cmgr_rc);
     }
 }
+
+static void expire_disconnect(struct GraftState *s, struct DiagBudget *budget) {
+    if (!s->disconnect_kind || monotonic_seconds() - s->disconnect_started < DISCONNECT_TIMEOUT_SECONDS)
+        return;
+    u32 generation = 0;
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+    SDK_LOCK();
+#endif
+    guard_lock(s);
+    if (s->active && s->disconnect_kind) {
+        generation = s->generation;
+        /* Detach the bridge generation while the SDK finishes its close.
+         * A late callback can only release the retired channel's storage. */
+        s->retired_channels |= s->active == &s->client ? RETIRED_OUTBOUND : RETIRED_INBOUND;
+        finish_generation(s, generation, (u8)s->disconnect_kind);
+    }
+    guard_unlock(s);
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+    SDK_UNLOCK();
+#endif
+    if (generation && diag_allow(budget))
+        (void)SLOGF(SLOG_CODE, SLOG_WARNING,
+                    "[cp-graft] event 4 timeout gen=%u; detached rfcomm generation", generation);
+}
+
+static void expire_transmit(struct GraftState *s, u32 generation, u32 submitted,
+                            struct DiagBudget *budget) {
+    if (!s->disconnect_kind && __atomic_load_n(&s->tx_busy, __ATOMIC_ACQUIRE) &&
+        monotonic_seconds() - submitted >= TX_TIMEOUT_SECONDS)
+        disconnect_generation(s, generation, FRAME_TX_STALLED, budget);
+}
+
+#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
+/* SDK lock held. An already-open DLC can disappear from the SDK's list
+ * without an event 4. The channel and TX storage can be used again then. */
+static void reap_retired_channels(struct GraftState *s) {
+    if ((s->retired_channels & RETIRED_INBOUND) && !RF_OWNED(&s->channel))
+        s->retired_channels &= ~RETIRED_INBOUND;
+    if ((s->retired_channels & RETIRED_OUTBOUND) && !RF_OWNED(&s->client))
+        s->retired_channels &= ~RETIRED_OUTBOUND;
+}
+#endif
 
 static void replenish_credit(struct GraftState *s, u8 kind, u32 generation) {
 #ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
     SDK_LOCK();
 #endif
-    if (s->active && s->generation == generation) {
+    if (s->active && s->generation == generation && !s->disconnect_kind) {
         if (kind == FRAME_DATA) {
             (void)RF_CREDIT(s->active, 1);
         } else if (s->credit_generation != generation) {
@@ -913,12 +974,12 @@ static void *graft_worker(void *ignored) {
     u32 out_offset = 0, out_length = 0;
     u32 in_used = 0, in_need = 8;
     u32 tx_length = 0, tx_offset = 0, tx_generation = 0;
+    u32 tx_busy_since = 0;
     u32 snapshot_generation = 0;
     u8 snapshot_peer[6];
     u8 snapshot_peer_valid = 0;
     int snapshot_pending = 0;
     int ready_pending = 0;
-    int disconnect_requested = 0;
     struct DiagBudget budget = {0, 0, 0};
     /* Why the bridge socket was dropped: 1 queue overflow, 2 poll/socket
      * error, 3 daemon closed (send), 4 daemon closed (recv), 5 malformed
@@ -930,9 +991,11 @@ static void *graft_worker(void *ignored) {
 #endif
     for (;;) {
         diag_flush(s, &budget);
+        expire_disconnect(s, &budget);
 #ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
-        if (s->dial_held || s->dial_pending) {
+        if (s->dial_held || s->dial_pending || s->retired_channels) {
             SDK_LOCK();
+            reap_retired_channels(s);
             dial_tick(s);
             SDK_UNLOCK();
         }
@@ -950,48 +1013,13 @@ static void *graft_worker(void *ignored) {
             /* After a daemon loss, never attach its old phone generation to
              * a fresh daemon socket. Event 4 must end the RFCOMM session. */
             guard_lock(s);
-            int old_phone_link = s->connected != 0;
+            u32 old_generation = s->connected ? s->generation : 0;
             guard_unlock(s);
-            if (old_phone_link) {
-                if (!disconnect_requested) {
-                    disconnect_active(s);
-                    disconnect_requested = 1;
-                } else if (++disconnect_requested >= 25) {
-                    /* 5 s with no RF_DISCONNECT event 4: force-clear stranded link so
-                     * the bridge reconnects instead of spinning forever. */
-#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
-                    SDK_LOCK();
-#endif
-                    guard_lock(s);
-                    int was_outbound = s->active == &s->client;
-                    if (was_outbound)
-                        s->dial_phase = DIAL_OPEN; /* Keep SDK-owned storage reserved. */
-                    s->active = 0;
-                    s->connected = 0;
-                    s->peer_valid = 0;
-                    ++s->generation;
-                    __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
-                    guard_unlock(s);
-#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
-                    if (was_outbound && s->dial_held) {
-                        s->dial_held = 0;
-                        (void)CMGR_REMOVE_LINK(&s->dial_cmgr);
-                    }
-#endif
-                    graft_release_acl(s);
-#ifndef MHI2Q_GRAFT_QEMU_SYNTHETIC
-                    SDK_UNLOCK();
-#endif
-                    disconnect_requested = 0;
-                    if (diag_allow(&budget))
-                        (void)SLOGF(SLOG_CODE, SLOG_WARNING,
-                                    "[cp-graft] disconnect timeout (5s); forcing link idle");
-                    continue;
-                }
+            if (old_generation) {
+                disconnect_generation(s, old_generation, FRAME_DISCONNECTED, &budget);
                 (void)USLEEP(200000);
                 continue;
             }
-            disconnect_requested = 0;
             fd = SOCKET(2, 1, 0);
             if (fd < 0 || CONNECT(fd, &endpoint, 16) != 0) {
                 if (fd >= 0) (void)CLOSE(fd);
@@ -1028,11 +1056,13 @@ static void *graft_worker(void *ignored) {
 #endif
         }
 
+        expire_transmit(s, tx_generation, tx_busy_since, &budget);
+
         /* A daemon frame is a byte stream, not one RFCOMM packet. The peer's
          * payload limit can be smaller than our requested 5035-byte MTU.
          * Keep the frame intact and reuse the SDK packet only after event 6. */
         if (tx_length && !__atomic_load_n(&s->tx_busy, __ATOMIC_ACQUIRE)) {
-            if (!s->connected || s->generation != tx_generation) {
+            if (!s->connected || s->generation != tx_generation || s->disconnect_kind) {
                 tx_length = tx_offset = 0;
                 in_used = 0; in_need = 8;
             } else {
@@ -1060,11 +1090,15 @@ static void *graft_worker(void *ignored) {
                 }
                 u32 part = tx_length - tx_offset;
                 if (part > (u32)limit) part = (u32)limit;
-                bytes_copy(s->tx_data, s->from_daemon + 8u + tx_offset, part);
-                bytes_zero(s->tx_packet.bytes, 0x64);
-                *(u8 **)(s->tx_packet.bytes + 8) = s->tx_data;
-                *(u16 *)(s->tx_packet.bytes + 12) = (u16)part;
+                int outbound = s->active == &s->client;
+                struct RfPacket *packet = outbound ? &s->client_tx_packet : &s->tx_packet;
+                u8 *tx_data = outbound ? s->client_tx_data : s->tx_data;
+                bytes_copy(tx_data, s->from_daemon + 8u + tx_offset, part);
+                bytes_zero(packet->bytes, sizeof(packet->bytes));
+                *(u8 **)(packet->bytes + 8) = tx_data;
+                *(u16 *)(packet->bytes + 12) = (u16)part;
                 __atomic_store_n(&s->tx_busy, 1u, __ATOMIC_RELEASE);
+                tx_busy_since = monotonic_seconds();
 #ifdef MHI2Q_GRAFT_QEMU_IAP2_MARKER
                 if (part < tx_length) {
                     __atomic_fetch_or(QEMU_REPLY_FLAGS, 4u, __ATOMIC_RELEASE);
@@ -1075,16 +1109,16 @@ static void *graft_worker(void *ignored) {
                     s->from_daemon[12] == 0xee && s->from_daemon[13] == 0x10)
                     __atomic_fetch_or(QEMU_REPLY_FLAGS, 1u, __ATOMIC_RELEASE);
                 for (u32 i = 0; i < part; ++i) {
-                    if (qemu_previous_reply_byte == 0xff && s->tx_data[i] == 0x5a)
+                    if (qemu_previous_reply_byte == 0xff && tx_data[i] == 0x5a)
                         __atomic_fetch_or(QEMU_REPLY_FLAGS, 2u, __ATOMIC_RELEASE);
-                    qemu_previous_reply_byte = s->tx_data[i];
+                    qemu_previous_reply_byte = tx_data[i];
                 }
                 struct RfEvent completed = {0};
                 completed.code = 6;
-                completed.data = &s->tx_packet;
+                completed.data = packet;
                 graft_rf_callback(&s->channel, &completed);
 #else
-                int sent = RF_SEND(s->active, &s->tx_packet);
+                int sent = RF_SEND(s->active, packet);
                 SDK_UNLOCK();
                 if (sent != 2) {
                     __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
@@ -1189,7 +1223,7 @@ static void *graft_worker(void *ignored) {
                         goto bridge_broken;
                     }
                     if (kind == FRAME_DISCONNECTED) {
-                        disconnect_generation(s, generation, &budget);
+                        disconnect_generation(s, generation, FRAME_DISCONNECTED, &budget);
                         in_used = 0;
                         continue;
                     }
@@ -1250,18 +1284,16 @@ bridge_broken:
         guard_lock(s);
         s->queue_read = s->queue_write = s->queue_count = 0;
         __atomic_store_n(&s->overflow, 0u, __ATOMIC_RELEASE);
-        int was_connected = s->connected != 0;
+        u32 broken_generation = s->connected ? s->generation : 0;
         guard_unlock(s);
         if (diag_allow(&budget))
             (void)SLOGF(SLOG_CODE, SLOG_WARNING,
                         "[cp-graft] bridge down cause=%u linked=%d; rfcomm %s",
-                        cause, was_connected,
-                        was_connected ? "disconnect requested" : "idle");
+                            cause, broken_generation != 0,
+                            broken_generation ? "disconnect requested" : "idle");
         cause = 0;
-        if (was_connected && !disconnect_requested) {
-            disconnect_active(s);
-            disconnect_requested = 1;
-        }
+        if (broken_generation)
+            disconnect_generation(s, broken_generation, FRAME_DISCONNECTED, &budget);
         (void)USLEEP(200000);
     }
 }
