@@ -101,13 +101,14 @@ run_graft_dial_retry() {
     if command -v clang >/dev/null 2>&1; then
         clang -m32 -O1 -g -Wall -Wextra -fsanitize=address,undefined \
             -DMHI2Q_GRAFT_DYNAMIC -DMHI2Q_GRAFT_HOST_TEST \
-            wireless/graft/test_dial_retry.c wireless/graft/eir.c -o "$out_asan"
-        "$out_asan"
+            wireless/graft/test_dial_retry.c wireless/graft/eir.c -o "$out_asan" || return
+        "$out_asan" || return
     fi
     gcc -m32 -O2 -Wall -Wextra -Werror -Wno-return-type \
         -DMHI2Q_GRAFT_DYNAMIC -DMHI2Q_GRAFT_HOST_TEST \
-        wireless/graft/test_dial_retry.c wireless/graft/eir.c -o "$out_gcc"
-    "$out_gcc"
+        wireless/graft/test_dial_retry.c wireless/graft/eir.c -o "$out_gcc" || return
+    "$out_gcc" || return
+    "$out_gcc" --bridge-trace > "$LOG_DIR/rfcomm-bridge.trace"
 }
 
 for group in "${SELECTED_GROUPS[@]}"; do
@@ -165,10 +166,14 @@ for group in "${SELECTED_GROUPS[@]}"; do
             run_step "test_touch_cursor" bash scripts/test_touch_cursor.sh
             ;;
         wireless)
-            run_step "daemon cargo check + test" bash -c \
+            run_step "graft test_dial_retry (ASan+GCC)" run_graft_dial_retry
+            bridge_trace=""
+            if [ -s "$LOG_DIR/rfcomm-bridge.trace" ]; then
+                bridge_trace="$LOG_DIR/rfcomm-bridge.trace"
+            fi
+            run_step "daemon cargo check + test" env "CP_RFCOMM_BRIDGE_TRACE=$bridge_trace" bash -c \
                 'cargo check --manifest-path wireless/daemon/Cargo.toml --all-targets --features software-mfi-test && cargo test --manifest-path wireless/daemon/Cargo.toml --features software-mfi-test'
             run_step "test_software_mfi" python3 scripts/test_software_mfi.py --out "$LOG_DIR/software-mfi-validation"
-            run_step "graft test_dial_retry (ASan+GCC)" run_graft_dial_retry
             run_step "graft test_eir" python3 wireless/graft/test_eir.py
             run_step "test_wireless_hook_contract" python3 tests/test_wireless_hook_contract.py
             run_step "test_wireless_audio_codec" python3 tests/test_wireless_audio_codec.py

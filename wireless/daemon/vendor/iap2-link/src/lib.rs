@@ -16,6 +16,8 @@ const CONTROL_RST: u8 = 0x10;
 
 const DETECT_RESEND_MS: u64 = 1000;
 const NEGOTIATE_RESEND_MS: u64 = 500;
+const MAX_DETECT_ATTEMPTS: u8 = 12;
+const MAX_NEGOTIATE_ATTEMPTS: u8 = 24;
 const MAX_RX_BUF: usize = 128 * 1024;
 const MAX_QUEUED_PACKETS: usize = 256;
 const MAX_OUT_OF_SEQ: usize = 64;
@@ -208,6 +210,8 @@ pub struct LinkEngine {
 
     detect_deadline: Option<u64>,
     negotiate_deadline: Option<u64>,
+    detect_attempts: u8,
+    negotiate_attempts: u8,
     send_ack_deadline: Option<u64>,
     recv_ack_deadline: Option<u64>,
 
@@ -248,6 +252,8 @@ impl LinkEngine {
             eof: false,
             detect_deadline: None,
             negotiate_deadline: None,
+            detect_attempts: 0,
+            negotiate_attempts: 0,
             send_ack_deadline: None,
             recv_ack_deadline: None,
             output: Vec::new(),
@@ -300,6 +306,7 @@ impl LinkEngine {
             return;
         }
         self.state = LinkState::DetectIap2Support;
+        self.detect_attempts = 1;
         self.output.extend_from_slice(&IAP2_MARKER);
         self.detect_deadline = Some(now + DETECT_RESEND_MS);
         if initiate_negotiate {
@@ -400,12 +407,22 @@ impl LinkEngine {
             if self.detect_deadline.is_some_and(|d| d <= now) {
                 self.detect_deadline = None;
                 if self.state == LinkState::DetectIap2Support {
+                    if self.detect_attempts >= MAX_DETECT_ATTEMPTS {
+                        self.bailout(Some("iAP2 detection timed out".into()));
+                        return;
+                    }
+                    self.detect_attempts += 1;
                     self.output.extend_from_slice(&IAP2_MARKER);
                     self.detect_deadline = Some(now + DETECT_RESEND_MS);
                 }
             } else if self.negotiate_deadline.is_some_and(|d| d <= now) {
                 self.negotiate_deadline = None;
                 if self.state == LinkState::Negotiate {
+                    if self.negotiate_attempts >= MAX_NEGOTIATE_ATTEMPTS {
+                        self.bailout(Some("iAP2 negotiation timed out".into()));
+                        return;
+                    }
+                    self.negotiate_attempts += 1;
                     self.send_negotiate();
                     self.negotiate_deadline = Some(now + NEGOTIATE_RESEND_MS);
                 }
@@ -438,6 +455,7 @@ impl LinkEngine {
     fn enter_negotiate(&mut self, now: u64) {
         self.state = LinkState::Negotiate;
         self.detect_deadline = None;
+        self.negotiate_attempts = 1;
         self.send_negotiate();
         self.negotiate_deadline = Some(now + NEGOTIATE_RESEND_MS);
     }
