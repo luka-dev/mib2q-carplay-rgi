@@ -27,6 +27,10 @@ static int g_rf_open_calls = 0;
 static int g_rf_open_busy_remaining = 0;
 static u8 g_rf_open_channel = 0;
 static int g_rf_disconnect_calls = 0;
+static int g_rf_accept_calls = 0;
+static int g_rf_accept_last = -1;
+static int g_rf_credit_calls = 0;
+static int g_rf_owned = 1;
 
 static const u8 PEER_IPHONE[6] = {0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8};
 static const u8 LOCAL_MMI[6]   = {0x3e, 0x64, 0x56, 0xad, 0xdc, 0x2c};
@@ -92,12 +96,35 @@ static u8 mock_rf_open(void *remote, u8 channel, void *client, u8 sec) {
 
 static int mock_rf_owned(void *client) {
     (void)client;
-    return 1;
+    return g_rf_owned;
 }
 
 static int mock_rf_disconnect(void *client) {
     (void)client;
     g_rf_disconnect_calls++;
+    return 0;
+}
+
+static int mock_rf_accept(void *channel, int accept) {
+    (void)channel;
+    g_rf_accept_calls++;
+    g_rf_accept_last = accept;
+    return 0;
+}
+
+static int mock_rf_credit(void *channel, int credit) {
+    (void)channel;
+    (void)credit;
+    g_rf_credit_calls++;
+    return 0;
+}
+
+static void mock_sdk_lock(void) {}
+
+static int mock_slogf(int code, int severity, const char *format, ...) {
+    (void)code;
+    (void)severity;
+    (void)format;
     return 0;
 }
 
@@ -114,15 +141,24 @@ static void setup_fixture(void) {
     g_rf_open_busy_remaining = 0;
     g_rf_open_channel = 0;
     g_rf_disconnect_calls = 0;
+    g_rf_accept_calls = 0;
+    g_rf_accept_last = -1;
+    g_rf_credit_calls = 0;
+    g_rf_owned = 1;
 
     graft_table.state_va = (u32)(uintptr_t)&g_state;
     graft_table.fn_clock_gettime = (u32)(uintptr_t)mock_clock_gettime;
+    graft_table.fn_slogf = (u32)(uintptr_t)mock_slogf;
+    graft_table.sdk_lock = (u32)(uintptr_t)mock_sdk_lock;
+    graft_table.sdk_unlock = (u32)(uintptr_t)mock_sdk_lock;
     graft_table.cmgr_create_link = (u32)(uintptr_t)mock_cmgr_create_link;
     graft_table.cmgr_remove_link = (u32)(uintptr_t)mock_cmgr_remove_link;
     graft_table.cmgr_remote = (u32)(uintptr_t)mock_cmgr_remote;
     graft_table.sdp_query = (u32)(uintptr_t)mock_sdp_query;
     graft_table.rf_open = (u32)(uintptr_t)mock_rf_open;
     graft_table.rf_owned = (u32)(uintptr_t)mock_rf_owned;
+    graft_table.rf_accept = (u32)(uintptr_t)mock_rf_accept;
+    graft_table.rf_credit = (u32)(uintptr_t)mock_rf_credit;
     graft_table.rf_disconnect = (u32)(uintptr_t)mock_rf_disconnect;
 
     g_state.dial_registered = 1;
@@ -396,10 +432,6 @@ static int mock_open64(const char *path, int flags, ...) {
     return g_open_rc;
 }
 static int mock_close(int fd) { (void)fd; g_close_calls++; return 0; }
-static int mock_slogf(int code, int severity, const char *format, ...) {
-    (void)code; (void)severity; (void)format;
-    return 0;
-}
 static int mock_rf_register(void *channel, u8 *granted, u16 unused) {
     (void)channel; (void)unused;
     g_register_calls++;
@@ -413,7 +445,6 @@ static int mock_rf_deregister(void *channel, u8 *granted) {
 }
 static int mock_sdp_add(void *record) { (void)record; return g_sdp_add_rc; }
 static int mock_sdp_remove(void *record) { (void)record; g_sdp_remove_calls++; return 0; }
-static int mock_rf_accept(void *channel, int ready) { (void)channel; return ready ? 0 : 1; }
 
 static void setup_aa_fixture(void) {
     setup_fixture();
@@ -423,12 +454,10 @@ static void setup_aa_fixture(void) {
     g_register_rc = g_sdp_add_rc = 0;
     graft_table.fn_open64 = (u32)(uintptr_t)mock_open64;
     graft_table.fn_close = (u32)(uintptr_t)mock_close;
-    graft_table.fn_slogf = (u32)(uintptr_t)mock_slogf;
     graft_table.rf_register = (u32)(uintptr_t)mock_rf_register;
     graft_table.rf_deregister = (u32)(uintptr_t)mock_rf_deregister;
     graft_table.sdp_add = (u32)(uintptr_t)mock_sdp_add;
     graft_table.sdp_remove = (u32)(uintptr_t)mock_sdp_remove;
-    graft_table.rf_accept = (u32)(uintptr_t)mock_rf_accept;
 }
 
 /* Wireless Android Auto is registered only when its file exists, and any
@@ -540,7 +569,255 @@ static void test_outbound_frames_name_the_service(void) {
     assert(g_state.queue[0].service == BRIDGE_SERVICE_AA);
 }
 
-int main(void) {
+static void set_rfcomm_open(struct RfChannel *channel, u32 generation) {
+    g_state.active = channel;
+    g_state.connected = 1;
+    g_state.generation = generation;
+    g_state.tx_busy = 1;
+}
+
+static void test_rfcomm_delayed_disconnect(u8 trace[8]) {
+    setup_fixture();
+    set_rfcomm_open(&g_state.client, 1);
+    struct DiagBudget budget = {0};
+    disconnect_generation(&g_state, 1, FRAME_DISCONNECTED, &budget);
+    assert(g_rf_disconnect_calls == 1 && g_state.queue_count == 0);
+
+    g_now_sec += 4; /* Event 4 exceeds the old daemon's 1.5s redial delay. */
+    expire_disconnect(&g_state, &budget);
+    assert(g_state.active == &g_state.client && g_state.queue_count == 0);
+    struct RfEvent event = { .code = 4 };
+    graft_rf_callback(&g_state.client, &event);
+    assert(!g_state.active && !g_state.tx_busy && !g_state.retired_channels);
+    assert(g_state.queue_count == 1 && g_state.queue[0].type == FRAME_DISCONNECTED);
+    frame_header(trace, &g_state.queue[0]);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
+    assert(g_cmgr_create_calls == 1);
+}
+
+static void test_rfcomm_lost_disconnect(u8 trace[8]) {
+    setup_fixture();
+    set_rfcomm_open(&g_state.client, 3);
+    struct DiagBudget budget = {0};
+    g_now_sec = 104;
+    expire_transmit(&g_state, 3, 100, &budget);
+    assert(g_rf_disconnect_calls == 0);
+    g_now_sec = 105;
+    expire_transmit(&g_state, 3, 100, &budget);
+    assert(g_rf_disconnect_calls == 1 && g_state.disconnect_kind == FRAME_TX_STALLED);
+    assert(g_state.queue_count == 0);
+
+    g_now_sec = 110;
+    expire_disconnect(&g_state, &budget);
+    expire_disconnect(&g_state, &budget);
+    assert(g_rf_disconnect_calls == 1 && g_state.queue_count == 1);
+    assert(g_state.queue[0].type == FRAME_TX_STALLED);
+    assert(!g_state.active && !g_state.tx_busy && g_state.retired_channels == RETIRED_OUTBOUND);
+    frame_header(trace, &g_state.queue[0]);
+
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
+    assert(g_state.dial_pending && g_cmgr_create_calls == 0);
+    reap_retired_channels(&g_state);
+    dial_tick(&g_state);
+    assert(g_state.dial_pending && g_cmgr_create_calls == 0);
+    set_rfcomm_open(&g_state.channel, 5);
+    struct RfEvent completion = { .code = 6, .data = &g_state.client_tx_packet };
+    graft_rf_callback(&g_state.client, &completion);
+    assert(g_state.tx_busy); /* Old TX completion cannot retire the new packet. */
+    struct RfEvent closed = { .code = 4 };
+    graft_rf_callback(&g_state.client, &closed);
+    assert(g_state.active == &g_state.channel && g_state.generation == 5 && g_state.queue_count == 1);
+    assert(!g_state.retired_channels);
+
+    /* Same timeout without even a late event 4. Once the SDK lets go, the
+     * queued redial can use the client storage again. */
+    setup_fixture();
+    set_rfcomm_open(&g_state.client, 3);
+    disconnect_generation(&g_state, 3, FRAME_TX_STALLED, &budget);
+    g_now_sec += DISCONNECT_TIMEOUT_SECONDS;
+    expire_disconnect(&g_state, &budget);
+    dial_begin(&g_state, PEER_IPHONE, BRIDGE_SERVICE_CARPLAY);
+    g_rf_owned = 0;
+    reap_retired_channels(&g_state);
+    dial_tick(&g_state);
+    assert(!g_state.retired_channels && !g_state.dial_pending && g_cmgr_create_calls == 1);
+}
+
+static void test_rfcomm_tx_stall_with_callback(u8 trace[8]) {
+    setup_fixture();
+    set_rfcomm_open(&g_state.channel, 7);
+    struct DiagBudget budget = {0};
+    struct RfEvent sent = { .code = 6, .data = &g_state.tx_packet };
+    g_now_sec = 105;
+    graft_rf_callback(&g_state.channel, &sent);
+    expire_transmit(&g_state, 7, 100, &budget);
+    assert(!g_rf_disconnect_calls);
+    g_state.tx_busy = 1;
+    expire_transmit(&g_state, 7, 100, &budget);
+    struct RfEvent closed = { .code = 4 };
+    graft_rf_callback(&g_state.channel, &closed);
+    assert(g_rf_disconnect_calls == 1 && g_state.queue_count == 1);
+    assert(g_state.queue[0].type == FRAME_TX_STALLED && !g_state.retired_channels);
+    frame_header(trace, &g_state.queue[0]);
+}
+
+static void test_inbound_retirement_and_close_guards(void) {
+    setup_fixture();
+    set_rfcomm_open(&g_state.channel, 11);
+    struct DiagBudget budget = {0};
+
+    /* FRAME_TX_STALLED must be ignored when tx_busy is 0. */
+    g_state.tx_busy = 0;
+    disconnect_generation(&g_state, 11, FRAME_TX_STALLED, &budget);
+    assert(g_rf_disconnect_calls == 0 && g_state.disconnect_kind == 0);
+
+    /* Event 6 must discriminate tx_packet (inbound) vs client_tx_packet (outbound). */
+    g_state.tx_busy = 1;
+    struct RfEvent wrong_pkt = { .code = 6, .data = &g_state.client_tx_packet };
+    graft_rf_callback(&g_state.channel, &wrong_pkt);
+    assert(g_state.tx_busy == 1);
+    struct RfEvent right_pkt = { .code = 6, .data = &g_state.tx_packet };
+    graft_rf_callback(&g_state.channel, &right_pkt);
+    assert(g_state.tx_busy == 0);
+
+    /* Active channel accepts credits before disconnect starts. */
+    replenish_credit(&g_state, FRAME_DATA, 11);
+    assert(g_rf_credit_calls == 1);
+
+    /* Duplicate disconnect_generation while closing must be a no-op. */
+    disconnect_generation(&g_state, 11, FRAME_DISCONNECTED, &budget);
+    assert(g_rf_disconnect_calls == 1 && g_state.disconnect_kind == FRAME_DISCONNECTED);
+    g_state.tx_busy = 1;
+    disconnect_generation(&g_state, 11, FRAME_TX_STALLED, &budget);
+    assert(g_rf_disconnect_calls == 1 && g_state.disconnect_kind == FRAME_DISCONNECTED);
+
+    /* While closing: event 5 data is dropped and credits are not replenished. */
+    u8 payload[4] = {1, 2, 3, 4};
+    struct RfEvent data_ev = { .code = 5, .data = payload, .length = 4 };
+    graft_rf_callback(&g_state.channel, &data_ev);
+    assert(g_state.queue_count == 0);
+    replenish_credit(&g_state, FRAME_DATA, 11);
+    replenish_credit(&g_state, FRAME_CONNECTED, 11);
+    assert(g_rf_credit_calls == 1);
+
+    /* Timeout retires the inbound channel and resets disconnect_kind + tx_busy. */
+    g_now_sec += DISCONNECT_TIMEOUT_SECONDS;
+    expire_disconnect(&g_state, &budget);
+    assert(!g_state.active && !g_state.disconnect_kind && !g_state.tx_busy);
+    assert(g_state.retired_channels == RETIRED_INBOUND);
+    assert(g_state.queue_count == 1 && g_state.queue[0].type == FRAME_DISCONNECTED);
+
+    /* While RETIRED_INBOUND: event 1 rejects (accept=0) and event 2 disconnects without attaching. */
+    struct RfEvent ev1 = { .code = 1, .data = g_remote };
+    graft_rf_callback(&g_state.channel, &ev1);
+    assert(g_rf_accept_calls == 1 && g_rf_accept_last == 0);
+    struct RfEvent ev2 = { .code = 2, .data = g_remote };
+    graft_rf_callback(&g_state.channel, &ev2);
+    assert(!g_state.active && g_rf_disconnect_calls == 2);
+
+    /* Reaping respects RF_OWNED: stays retired while owned, clears once released. */
+    g_rf_owned = 1;
+    reap_retired_channels(&g_state);
+    assert(g_state.retired_channels == RETIRED_INBOUND);
+    g_rf_owned = 0;
+    reap_retired_channels(&g_state);
+    assert(g_state.retired_channels == 0);
+
+    /* After reaping, a fresh inbound open is accepted and event 5 data flows again. */
+    graft_rf_callback(&g_state.channel, &ev1);
+    assert(g_rf_accept_calls == 2 && g_rf_accept_last == 1);
+    graft_rf_callback(&g_state.channel, &ev2);
+    assert(g_state.active == &g_state.channel && g_state.disconnect_kind == 0);
+    u32 before_data = g_state.queue_count;
+    graft_rf_callback(&g_state.channel, &data_ev);
+    assert(g_state.queue_count == before_data + 1);
+
+    /* Symmetric check for outbound client_tx_packet vs tx_packet on event 6. */
+    setup_fixture();
+    set_rfcomm_open(&g_state.client, 13);
+    struct RfEvent wrong_out = { .code = 6, .data = &g_state.tx_packet };
+    graft_rf_callback(&g_state.client, &wrong_out);
+    assert(g_state.tx_busy == 1);
+    struct RfEvent right_out = { .code = 6, .data = &g_state.client_tx_packet };
+    graft_rf_callback(&g_state.client, &right_out);
+    assert(g_state.tx_busy == 0);
+}
+
+/* Stall one inbound link until it is retired, then use the other one. */
+static void check_retired_neighbour(struct RfChannel *stalled, u8 stalled_service, u32 bit,
+                                    struct RfPacket *stalled_packet,
+                                    struct RfChannel *other, u8 other_service,
+                                    struct RfPacket *other_packet) {
+    struct DiagBudget budget = {0};
+    struct RfEvent open = { .code = 1, .data = g_remote };
+    struct RfEvent connected = { .code = 2, .data = g_remote };
+    struct RfEvent closed = { .code = 4 };
+    u8 header[8];
+    setup_aa_fixture();
+    g_state.cmgr_registered = 1;
+    assert(channel_tx_packet(&g_state, stalled) == stalled_packet);
+    assert(channel_tx_packet(&g_state, other) == other_packet);
+    assert(channel_tx_data(&g_state, stalled) != channel_tx_data(&g_state, other));
+
+    graft_rf_callback(stalled, &open);
+    graft_rf_callback(stalled, &connected);
+    u32 generation = g_state.generation;
+    g_state.tx_busy = 1;
+    g_now_sec += TX_TIMEOUT_SECONDS;
+    expire_transmit(&g_state, generation, g_now_sec - TX_TIMEOUT_SECONDS, &budget);
+    g_now_sec += DISCONNECT_TIMEOUT_SECONDS;
+    expire_disconnect(&g_state, &budget);
+    assert(!g_state.active && g_state.retired_channels == bit);
+    assert(g_cmgr_remove_calls == g_cmgr_create_calls);
+    assert(g_state.queue_count == 2);
+    frame_header(header, &g_state.queue[1]);
+    assert(header[0] == FRAME_TX_STALLED && header[1] == stalled_service);
+
+    /* The stalled channel stays closed, the other one opens as usual. */
+    graft_rf_callback(stalled, &open);
+    assert(g_rf_accept_last == 0);
+    graft_rf_callback(other, &open);
+    assert(g_rf_accept_last == 1);
+    graft_rf_callback(other, &connected);
+    assert(g_state.active == other && g_state.active_service == other_service);
+    int holds = g_cmgr_create_calls - g_cmgr_remove_calls;
+    assert(holds == (other_service == BRIDGE_SERVICE_CARPLAY));
+
+    /* Late events of the stalled link change nothing for the new one. */
+    g_state.tx_busy = 1;
+    struct RfEvent sent = { .code = 6, .data = stalled_packet };
+    graft_rf_callback(stalled, &sent);
+    graft_rf_callback(other, &sent);
+    assert(g_state.tx_busy == 1);
+    reap_retired_channels(&g_state);
+    assert(g_state.retired_channels == bit);
+    graft_rf_callback(stalled, &closed);
+    assert(!g_state.retired_channels && g_state.active == other && g_state.tx_busy == 1);
+    assert(g_cmgr_create_calls - g_cmgr_remove_calls == holds);
+    sent.data = other_packet;
+    graft_rf_callback(other, &sent);
+    assert(g_state.tx_busy == 0);
+
+    /* Without a late event 4, the channel comes back once the SDK lets go. */
+    g_state.retired_channels = bit;
+    g_rf_owned = 0;
+    reap_retired_channels(&g_state);
+    assert(!g_state.retired_channels);
+}
+
+static void test_stalled_aa_link_leaves_carplay_alone(void) {
+    check_retired_neighbour(&g_state.aa_channel, BRIDGE_SERVICE_AA, RETIRED_AA,
+                            &g_state.aa_tx_packet,
+                            &g_state.channel, BRIDGE_SERVICE_CARPLAY, &g_state.tx_packet);
+}
+
+static void test_stalled_carplay_link_leaves_aa_alone(void) {
+    check_retired_neighbour(&g_state.channel, BRIDGE_SERVICE_CARPLAY, RETIRED_INBOUND,
+                            &g_state.tx_packet,
+                            &g_state.aa_channel, BRIDGE_SERVICE_AA, &g_state.aa_tx_packet);
+}
+
+int main(int argc, char **argv) {
     test_sdp_busy_retries_then_opens();
     test_sdp_transient_error_retries_and_succeeds();
     test_android_clean_empty_sdp_stops_immediately();
@@ -553,6 +830,15 @@ int main(void) {
     test_dial_query_follows_service();
     test_inbound_frames_name_the_service();
     test_outbound_frames_name_the_service();
-    puts("graft test_dial_retry: PASS (12/12 scenarios: SDP busy retry, transient SDP error retry, Android empty SDP fast-stop, RF_OPEN busy retry, cancel, deadline expiry, inbound race, async cmgr/deadline diag, Android Auto opt-in, query, inbound, outbound)");
+    u8 trace[24];
+    test_rfcomm_delayed_disconnect(trace);
+    test_rfcomm_lost_disconnect(trace + 8);
+    test_rfcomm_tx_stall_with_callback(trace + 16);
+    test_inbound_retirement_and_close_guards();
+    test_stalled_aa_link_leaves_carplay_alone();
+    test_stalled_carplay_link_leaves_aa_alone();
+    if (argc == 2 && strcmp(argv[1], "--bridge-trace") == 0)
+        return fwrite(trace, 1, sizeof(trace), stdout) == sizeof(trace) ? 0 : 1;
+    puts("graft test_dial_retry: PASS (18 scenarios, including event 4 loss/delay, event 6 timeout, close/retirement guards, and Android Auto next to CarPlay)");
     return 0;
 }

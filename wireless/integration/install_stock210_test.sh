@@ -147,7 +147,7 @@ finish() {
     if [ "$INSTALLING" = 1 ]; then
         restore_all || echo 'stock210 test: rollback incomplete; retain bundle and backups' >&2
     fi
-    [ "$LOCK_HELD" = 0 ] || rmdir "$(dest /mnt/persist/.mhi2q_stock210_install.lock)"
+    [ "$LOCK_HELD" = 0 ] || rm -rf "$(dest /mnt/persist/.mhi2q_stock210_install.lock)"
     exit "$code"
 }
 trap 'finish $?' 0

@@ -3,7 +3,7 @@ J525 factory stock 0420 rollback SWUP package for:
   - AMP16qAPN (80A 035 223 A / AD602, Q5/SQ5, HW H02..H06)
 
 Generated and BB'06-signed by tools/patch_amp_512_swup.py from the factory 0420 images.
-Per-device scriptPost (+ FinalScript) removes /HBpersistence/SWDL/amp_512 on RCC.
+Per-device scriptPost removes /HBpersistence/SWDL/amp_512 on RCC when AMP16bAPN or AMP16qAPN is flashed.
 
 Install via Red Engineering Menu (Update -> SD1 -> Standard, letting the MMI decide which
 modules need updating — or User-Defined SWDL -> AMP Application if Standard skips matching

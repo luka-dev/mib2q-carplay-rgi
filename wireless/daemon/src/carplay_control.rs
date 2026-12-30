@@ -86,6 +86,11 @@ pub enum ProbeOutcome {
 #[cfg(any(test, target_os = "nto"))]
 pub const PROBE_DEADLINE_MS: u64 = 25_000;
 
+/// Allow one TCP timeout for SI to admit a lost-link recovery. A slower
+/// START still gets the normal discovery path.
+#[cfg(any(test, target_os = "nto"))]
+const PROBE_REUSE_MS: u64 = 2_000;
+
 /// Network side of one connector attempt; a seam for deterministic tests.
 #[cfg(any(test, target_os = "nto"))]
 pub trait ConnectorOps: Send + Sync + 'static {
@@ -106,6 +111,11 @@ pub trait ConnectorOps: Send + Sync + 'static {
             .map(|controller| (first.clone(), controller))
     }
     fn reach(&self, controller: &Controller) -> io::Result<()>;
+    /// Keep the checked connection across synthetic START. Scripted transports
+    /// can model reach/connect without a real socket.
+    fn open_probe(&self, controller: &Controller) -> io::Result<Option<TcpStream>> {
+        self.reach(controller).map(|()| None)
+    }
     fn connect(
         &self,
         controller: &Controller,
@@ -157,7 +167,10 @@ impl ConnectorOps for QnxOps {
         qnx_dns_sd::discover_for_any(interface, peers, timeout, permission)
     }
     fn reach(&self, controller: &Controller) -> io::Result<()> {
-        TcpStream::connect_timeout(&controller.address, Duration::from_secs(2)).map(|_| ())
+        self.open_probe(controller).map(drop)
+    }
+    fn open_probe(&self, controller: &Controller) -> io::Result<Option<TcpStream>> {
+        TcpStream::connect_timeout(&controller.address, Duration::from_secs(2)).map(Some)
     }
     fn connect(
         &self,
@@ -166,7 +179,8 @@ impl ConnectorOps for QnxOps {
         source_version: &str,
         permission: &std::sync::atomic::AtomicBool,
     ) -> io::Result<u16> {
-        connect_cancellable(controller, receiver_id, source_version, permission)
+        let stream = TcpStream::connect_timeout(&controller.address, Duration::from_secs(2))?;
+        connect_on_stream(stream, controller, receiver_id, source_version, permission)
     }
 }
 
@@ -175,6 +189,7 @@ impl ConnectorOps for QnxOps {
 enum TaskMode {
     Connect,
     Probe,
+    LostLinkProbe,
 }
 #[cfg(any(test, target_os = "nto"))]
 #[derive(Clone)]
@@ -188,11 +203,53 @@ struct TaskSpec {
 struct Task {
     spec: TaskSpec,
     active: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    success: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    matched_peer: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    result: Option<std::sync::mpsc::Receiver<ProbeMatch>>,
     handle: std::thread::JoinHandle<()>,
     deadline_ms: u64,
     reported: bool,
+}
+#[cfg(any(test, target_os = "nto"))]
+impl Task {
+    fn cancel(&mut self) {
+        self.active.store(false, std::sync::atomic::Ordering::Release);
+        // Wired ownership can suspend tick indefinitely. Drop a queued socket
+        // now and reject late results, but keep the handle to serialize workers.
+        self.result = None;
+    }
+}
+#[cfg(any(test, target_os = "nto"))]
+struct ProbeMatch {
+    peer: String,
+    controller: Controller,
+    stream: Option<TcpStream>,
+    checked_at: std::time::Instant,
+}
+#[cfg(any(test, target_os = "nto"))]
+impl ProbeMatch {
+    fn fresh(&self) -> bool {
+        self.checked_at.elapsed() < Duration::from_millis(PROBE_REUSE_MS)
+    }
+
+    fn ready(&self) -> bool {
+        // A pending FIN, error, or unsolicited bytes make this an unsafe HTTP
+        // stream. Fail closed if the platform cannot check it without blocking.
+        if let Some(stream) = &self.stream {
+            if stream.set_nonblocking(true).is_err()
+                || !matches!(stream.peek(&mut [0]), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+                || stream.set_nonblocking(false).is_err()
+            {
+                return false;
+            }
+        }
+        self.fresh()
+    }
+}
+#[cfg(any(test, target_os = "nto"))]
+struct ProbeHandoff {
+    generation: u32,
+    config: crate::control::Config,
+    expires_ms: u64,
+    found: ProbeMatch,
 }
 #[cfg(any(test, target_os = "nto"))]
 pub struct ConnectorSlot<O: ConnectorOps> {
@@ -202,6 +259,7 @@ pub struct ConnectorSlot<O: ConnectorOps> {
     /// it was given when `tick` first saw it blocked.
     pending: Option<(TaskSpec, Option<u64>)>,
     last_matched_peer: Option<String>,
+    handoff: Option<ProbeHandoff>,
 }
 #[cfg(target_os = "nto")]
 impl Default for ConnectorSlot<QnxOps> {
@@ -217,19 +275,25 @@ fn run_task<O: ConnectorOps>(
     ops: &O,
     spec: &TaskSpec,
     permission: &std::sync::atomic::AtomicBool,
-    matched_peer: &std::sync::Mutex<Option<String>>,
-) -> bool {
+    mut handoff: Option<ProbeMatch>,
+) -> Option<ProbeMatch> {
     use std::sync::atomic::Ordering;
     let device_id = match crate::wifi_ie::parse_mac(&spec.config.device_id) {
         Ok(mac) => receiver_device_id(mac),
         Err(_) => {
             crate::wlog!("[carplay-control] invalid receiver device id");
-            return false;
+            return None;
         }
     };
-    let probe = spec.mode == TaskMode::Probe;
+    let probe = spec.mode != TaskMode::Connect;
     while permission.load(Ordering::Acquire) {
-        let discovered = if spec.peers.len() == 1 {
+        let mut stream = None;
+        let checked = handoff.take().filter(ProbeMatch::ready);
+        let reused_address = checked.as_ref().is_some_and(|found| found.stream.is_none());
+        let discovered = if let Some(found) = checked {
+            stream = found.stream;
+            Ok((found.peer, found.controller))
+        } else if spec.peers.len() == 1 {
             ops.discover(&spec.peers[0], Duration::from_secs(15), permission)
                 .map(|c| (spec.peers[0].clone(), c))
         } else {
@@ -237,8 +301,38 @@ fn run_task<O: ConnectorOps>(
         };
         match discovered {
             Ok((peer_key, controller)) if permission.load(Ordering::Acquire) => {
-                let result = if probe {
-                    ops.reach(&controller).map(|()| 200)
+                if probe {
+                    let result = if spec.mode == TaskMode::LostLinkProbe {
+                        ops.open_probe(&controller)
+                    } else {
+                        ops.reach(&controller).map(|()| None)
+                    };
+                    return match result {
+                        Ok(stream) if permission.load(Ordering::Acquire) => {
+                            let checked_at = std::time::Instant::now();
+                            crate::wlog!("[carplay-control] peer {peer_key} reachability accepted");
+                            Some(ProbeMatch {
+                                peer: peer_key,
+                                controller,
+                                stream,
+                                checked_at,
+                            })
+                        }
+                        Err(error) => {
+                            crate::wlog!("[carplay-control] attempt: {error}");
+                            None
+                        }
+                        _ => None,
+                    };
+                }
+                let result = if let Some(stream) = stream {
+                    connect_on_stream(
+                        stream,
+                        &controller,
+                        device_id,
+                        &spec.config.source_version,
+                        permission,
+                    )
                 } else {
                     ops.connect(
                         &controller,
@@ -249,40 +343,35 @@ fn run_task<O: ConnectorOps>(
                 };
                 match result {
                     Ok(status) if permission.load(Ordering::Acquire) => {
-                        if let Ok(mut slot) = matched_peer.lock() {
-                            *slot = Some(peer_key.clone());
-                        }
-                        if probe {
-                            crate::wlog!("[carplay-control] peer {peer_key} reachability accepted");
-                        } else {
-                            crate::wlog!(
-                                "[carplay-control] connect accepted: HTTP {status} (peer {peer_key})"
-                            );
-                        }
-                        return true;
+                        crate::wlog!(
+                            "[carplay-control] connect accepted: HTTP {status} (peer {peer_key})"
+                        );
+                        return None;
                     }
                     Err(error) => {
                         crate::wlog!("[carplay-control] attempt: {error}");
-                        if probe {
-                            return false;
+                        // Refusal precedes any HTTP exchange. Once a request
+                        // might have been sent, retain the normal retry pause.
+                        if reused_address && error.kind() == io::ErrorKind::ConnectionRefused {
+                            continue;
                         }
                     }
-                    _ => return false,
+                    _ => return None,
                 }
             }
             Err(error) if permission.load(Ordering::Acquire) => {
                 crate::wlog!("[carplay-control] discovery: {error}");
                 if probe {
-                    return false;
+                    return None;
                 }
             }
-            _ => return false,
+            _ => return None,
         }
         if !ops.pause(permission) {
-            return false;
+            return None;
         }
     }
-    false
+    None
 }
 
 #[cfg(any(test, target_os = "nto"))]
@@ -293,6 +382,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
             task: None,
             pending: None,
             last_matched_peer: None,
+            handoff: None,
         }
     }
     fn request(
@@ -305,12 +395,20 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
         if self.task.as_ref().is_some_and(|t| {
             t.spec.generation == generation
                 && t.spec.peers == peers
+                && t.spec.config == config
                 && t.spec.mode == mode
                 && t.active.load(std::sync::atomic::Ordering::Acquire)
         }) {
             return;
         }
+        let handoff = self.handoff.take().filter(|h| {
+            mode == TaskMode::Connect
+                && h.generation == generation
+                && h.config == config
+                && peers.first() == Some(&h.found.peer)
+        });
         self.reset();
+        self.handoff = handoff;
         self.pending = Some((
             TaskSpec {
                 config,
@@ -327,8 +425,10 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
     pub fn probe(&mut self, config: crate::control::Config, peer: String, generation: u32) {
         self.request(config, vec![peer], generation, TaskMode::Probe);
     }
+    /// Lost-link recovery can hand the probe socket to its synthetic START,
+    /// including when policy supplies just one eligible peer.
     pub fn probe_any(&mut self, config: crate::control::Config, peers: Vec<String>, generation: u32) {
-        self.request(config, peers, generation, TaskMode::Probe);
+        self.request(config, peers, generation, TaskMode::LostLinkProbe);
     }
     pub fn take_matched_peer(&mut self) -> Option<String> {
         self.last_matched_peer.take()
@@ -348,9 +448,11 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
     pub fn is_active(&self) -> bool {
         self.active_generation().is_some()
     }
-    /// Cancel only if the current active/pending task belongs to `generation`.
+    /// Cancel only the task or pending probe result owned by `generation`.
     pub fn reset_if_generation(&mut self, generation: u32) -> bool {
-        if self.active_generation() == Some(generation) {
+        if self.active_generation() == Some(generation)
+            || self.handoff.as_ref().is_some_and(|h| h.generation == generation)
+        {
             self.reset();
             true
         } else {
@@ -360,9 +462,9 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
     pub fn reset(&mut self) {
         self.pending = None;
         self.last_matched_peer = None;
-        if let Some(task) = &self.task {
-            task.active
-                .store(false, std::sync::atomic::Ordering::Release);
+        self.handoff = None;
+        if let Some(task) = &mut self.task {
+            task.cancel();
         }
     }
     /// Retire cancelled work before launching its successor. Never join an
@@ -370,19 +472,33 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
     /// was not cancelled yields exactly one `ProbeOutcome`.
     pub fn tick(&mut self, now_ms: u64) -> Option<ProbeOutcome> {
         use std::sync::{
-            Arc, Mutex,
+            Arc,
             atomic::{AtomicBool, Ordering},
         };
         let mut outcome = None;
+        if self.handoff.as_ref().is_some_and(|h| now_ms >= h.expires_ms || !h.found.fresh()) {
+            self.handoff = None;
+        }
         if self.task.as_ref().is_some_and(|t| t.handle.is_finished()) {
             let task = self.task.take().unwrap();
             let joined = task.handle.join().is_ok();
-            if task.spec.mode == TaskMode::Probe
+            if task.spec.mode != TaskMode::Connect
                 && !task.reported
                 && task.active.load(Ordering::Acquire)
             {
-                outcome = Some(if joined && task.success.load(Ordering::Acquire) {
-                    self.last_matched_peer = task.matched_peer.lock().ok().and_then(|mut m| m.take());
+                let found = task.result
+                    .filter(|_| joined && now_ms < task.deadline_ms)
+                    .and_then(|rx| rx.try_recv().ok());
+                outcome = Some(if let Some(found) = found {
+                    self.last_matched_peer = Some(found.peer.clone());
+                    if task.spec.mode == TaskMode::LostLinkProbe && found.fresh() {
+                        self.handoff = Some(ProbeHandoff {
+                            generation: task.spec.generation,
+                            config: task.spec.config,
+                            expires_ms: task.deadline_ms.min(now_ms.saturating_add(PROBE_REUSE_MS)),
+                            found,
+                        });
+                    }
                     ProbeOutcome::Reachable(task.spec.generation)
                 } else {
                     self.last_matched_peer = None;
@@ -390,14 +506,14 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
                 });
             }
         } else if let Some(task) = self.task.as_mut() {
-            if task.spec.mode == TaskMode::Probe
+            if task.spec.mode != TaskMode::Connect
                 && !task.reported
                 && task.active.load(Ordering::Acquire)
                 && now_ms >= task.deadline_ms
             {
                 // Overran: withdraw permission so a late success cannot be
                 // reported, and fail the attempt once.
-                task.active.store(false, Ordering::Release);
+                task.cancel();
                 task.reported = true;
                 self.last_matched_peer = None;
                 crate::wlog!(
@@ -411,7 +527,7 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
             // A probe queued behind a worker that will not exit still ends.
             if outcome.is_none() {
                 if let Some((spec, deadline)) = self.pending.as_mut() {
-                    if spec.mode == TaskMode::Probe {
+                    if spec.mode != TaskMode::Connect {
                         let limit = *deadline.get_or_insert(now_ms.saturating_add(PROBE_DEADLINE_MS));
                         if now_ms >= limit {
                             outcome = Some(ProbeOutcome::Failed(spec.generation));
@@ -425,22 +541,19 @@ impl<O: ConnectorOps> ConnectorSlot<O> {
         if let Some((spec, _)) = self.pending.take() {
             let active = Arc::new(AtomicBool::new(true));
             let permission = active.clone();
-            let success = Arc::new(AtomicBool::new(false));
-            let complete = success.clone();
-            let matched_peer = Arc::new(Mutex::new(None));
-            let matched_out = matched_peer.clone();
+            let handoff = self.handoff.take().map(|h| h.found);
             let worker = spec.clone();
             let ops = self.ops.clone();
+            let (tx, rx) = std::sync::mpsc::channel();
             let handle = std::thread::spawn(move || {
-                if run_task(&*ops, &worker, &permission, &matched_out) {
-                    complete.store(true, Ordering::Release);
+                if let Some(found) = run_task(&*ops, &worker, &permission, handoff) {
+                    let _ = tx.send(found);
                 }
             });
             self.task = Some(Task {
                 spec,
                 active,
-                success,
-                matched_peer,
+                result: Some(rx),
                 handle,
                 deadline_ms: now_ms.saturating_add(PROBE_DEADLINE_MS),
                 reported: false,
@@ -456,15 +569,15 @@ impl<O: ConnectorOps> Drop for ConnectorSlot<O> {
     }
 }
 
-#[cfg(target_os = "nto")]
-fn connect_cancellable(
+#[cfg(any(test, target_os = "nto"))]
+fn connect_on_stream(
+    mut stream: TcpStream,
     controller: &Controller,
     id: u64,
     version: &str,
     permission: &std::sync::atomic::AtomicBool,
 ) -> io::Result<u16> {
     use std::sync::atomic::Ordering;
-    let mut stream = TcpStream::connect_timeout(&controller.address, Duration::from_secs(2))?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     if !permission.load(Ordering::Acquire) {
@@ -578,7 +691,7 @@ pub(crate) mod testing {
     }
     /// Tick with a frozen injected clock until the worker reports. The wall
     /// clock only bounds a broken test; it never decides an outcome.
-    pub fn settle(slot: &mut ConnectorSlot<ScriptedOps>, now_ms: u64) -> ProbeOutcome {
+    pub fn settle<O: ConnectorOps>(slot: &mut ConnectorSlot<O>, now_ms: u64) -> ProbeOutcome {
         let limit = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(outcome) = slot.tick(now_ms) {
@@ -789,6 +902,128 @@ mod tests {
         assert_eq!(settle(&mut slot, 0), ProbeOutcome::Failed(15));
     }
 
+    // Each new browse returns a different endpoint, even for the same peer.
+    // This lets the test distinguish reuse, fresh discovery and stale retries.
+    #[derive(Default)]
+    struct RecoveryOps {
+        discoveries: std::sync::Mutex<Vec<String>>,
+        connects: std::sync::Mutex<Vec<u16>>,
+        refuse_first: bool,
+    }
+
+    impl ConnectorOps for RecoveryOps {
+        fn discover(
+            &self,
+            peer: &str,
+            _: Duration,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<Controller, String> {
+            let mut searches = self.discoveries.lock().unwrap();
+            searches.push(peer.into());
+            Ok(Controller {
+                address: ([127, 0, 0, 1], 7000 + searches.len() as u16).into(),
+                host_name: "test.local.".into(),
+            })
+        }
+
+        fn discover_any(
+            &self,
+            peers: &[String],
+            timeout: Duration,
+            permission: &std::sync::atomic::AtomicBool,
+        ) -> Result<(String, Controller), String> {
+            let peer = peers.last().unwrap();
+            self.discover(peer, timeout, permission).map(|c| (peer.clone(), c))
+        }
+
+        fn reach(&self, _: &Controller) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn connect(
+            &self,
+            controller: &Controller,
+            _: u64,
+            _: &str,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> io::Result<u16> {
+            let port = controller.address.port();
+            self.connects.lock().unwrap().push(port);
+            if self.refuse_first && port == 7001 {
+                return Err(io::ErrorKind::ConnectionRefused.into());
+            }
+            Ok(200)
+        }
+
+        fn pause(&self, _: &std::sync::atomic::AtomicBool) -> bool {
+            false // stale endpoint must fall back before the normal retry pause
+        }
+    }
+
+    const PHONE_A: &str = "bt:06:05:04:03:02:01";
+    const PHONE_B: &str = "bt:16:15:14:13:12:11";
+    const SYNTHETIC: u32 = 0x8000_0001;
+
+    fn probe_second_phone(refuse_first: bool) -> ConnectorSlot<RecoveryOps> {
+        let mut slot = ConnectorSlot::new(RecoveryOps { refuse_first, ..Default::default() });
+        slot.probe_any(testing::config(), vec![PHONE_A.into(), PHONE_B.into()], SYNTHETIC);
+        assert_eq!(testing::settle(&mut slot, 100), ProbeOutcome::Reachable(SYNTHETIC));
+        assert_eq!(slot.take_matched_peer().as_deref(), Some(PHONE_B));
+        slot
+    }
+
+    fn finish_connect(slot: &mut ConnectorSlot<RecoveryOps>, now_ms: u64) {
+        let limit = std::time::Instant::now() + Duration::from_secs(5);
+        while slot.is_active() {
+            assert_eq!(slot.tick(now_ms), None);
+            assert!(std::time::Instant::now() < limit, "connect worker never completed");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn synthetic_reconnect_reuses_only_the_matched_phone_once() {
+        let mut slot = probe_second_phone(false);
+        for now in [101, 102] {
+            slot.start(testing::config(), PHONE_B.into(), SYNTHETIC);
+            finish_connect(&mut slot, now);
+        }
+        assert_eq!(*slot.ops.discoveries.lock().unwrap(), [PHONE_B, PHONE_B]);
+        assert_eq!(*slot.ops.connects.lock().unwrap(), [7001, 7002]);
+    }
+
+    #[test]
+    fn synthetic_reconnect_rejects_stale_or_cancelled_discovery() {
+        for reason in ["phone", "generation", "reset", "ssid", "expired"] {
+            let mut slot = probe_second_phone(false);
+            let mut config = testing::config();
+            let mut generation = SYNTHETIC;
+            let mut peer = PHONE_B;
+            let mut now = 101;
+            match reason {
+                "phone" => peer = PHONE_A,
+                "generation" => generation += 1,
+                "reset" => slot.reset(), // BSS stopped or manual takeover
+                "ssid" => config.ssid = "Other-AP".into(),
+                "expired" => now += PROBE_DEADLINE_MS,
+                _ => unreachable!(),
+            }
+            slot.start(config, peer.into(), generation);
+            finish_connect(&mut slot, now);
+            assert_eq!(*slot.ops.discoveries.lock().unwrap(), [PHONE_B, peer], "{reason}");
+            assert_eq!(*slot.ops.connects.lock().unwrap(), [7002], "{reason}");
+        }
+    }
+
+    #[test]
+    fn synthetic_reconnect_refused_endpoint_triggers_immediate_fresh_search() {
+        let mut slot = probe_second_phone(true);
+        slot.start(testing::config(), PHONE_B.into(), SYNTHETIC);
+        finish_connect(&mut slot, 101);
+        assert_eq!(*slot.ops.discoveries.lock().unwrap(), [PHONE_B, PHONE_B]);
+        assert_eq!(*slot.ops.connects.lock().unwrap(), [7001, 7002]);
+    }
+
     #[test]
     fn cancelled_probe_reports_nothing_and_successor_still_completes() {
         use testing::{ScriptedOps, Step, config, settle};
@@ -838,5 +1073,181 @@ mod tests {
         );
         assert_eq!(slot.tick(90_000), None);
         ops.0.release.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct LoopbackProbeOps {
+        addr: SocketAddr,
+        browses: AtomicUsize,
+        connects: AtomicUsize,
+        retries: AtomicUsize,
+    }
+
+    impl ConnectorOps for LoopbackProbeOps {
+        fn discover(
+            &self,
+            _peer: &str,
+            _timeout: Duration,
+            _stop: &AtomicBool,
+        ) -> Result<Controller, String> {
+            self.browses.fetch_add(1, Ordering::SeqCst);
+            Ok(Controller {
+                address: self.addr,
+                host_name: "iphone.local.".to_string(),
+            })
+        }
+
+        fn reach(&self, controller: &Controller) -> io::Result<()> {
+            self.open_probe(controller).map(drop)
+        }
+
+        fn open_probe(&self, controller: &Controller) -> io::Result<Option<TcpStream>> {
+            TcpStream::connect_timeout(&controller.address, Duration::from_secs(2)).map(Some)
+        }
+
+        fn connect(
+            &self,
+            _controller: &Controller,
+            _session: u64,
+            _host: &str,
+            _stop: &AtomicBool,
+        ) -> io::Result<u16> {
+            self.connects.fetch_add(1, Ordering::SeqCst);
+            Ok(200)
+        }
+
+        fn pause(&self, _stop: &AtomicBool) -> bool {
+            self.retries.fetch_add(1, Ordering::SeqCst) == 0
+        }
+    }
+
+    fn loopback_probe(rfcomm: bool) -> (ConnectorSlot<LoopbackProbeOps>, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut slot = ConnectorSlot::new(LoopbackProbeOps {
+            addr: listener.local_addr().unwrap(),
+            browses: std::sync::atomic::AtomicUsize::new(0),
+            connects: std::sync::atomic::AtomicUsize::new(0),
+            retries: std::sync::atomic::AtomicUsize::new(0),
+        });
+        if rfcomm {
+            slot.probe(testing::config(), PHONE_B.into(), SYNTHETIC);
+        } else {
+            slot.probe_any(testing::config(), vec![PHONE_B.into()], SYNTHETIC);
+        }
+        assert_eq!(slot.tick(0), None);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !slot.task.as_ref().unwrap().handle.is_finished() {
+            assert!(std::time::Instant::now() < deadline, "probe worker timed out");
+            std::thread::yield_now();
+        }
+        listener.set_nonblocking(true).unwrap();
+        let (peer_socket, _) = listener.accept().unwrap();
+        peer_socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        (slot, peer_socket)
+    }
+
+    fn loopback_handoff() -> (ConnectorSlot<LoopbackProbeOps>, TcpStream) {
+        let (mut slot, peer_socket) = loopback_probe(false);
+        assert_eq!(slot.tick(0), Some(ProbeOutcome::Reachable(SYNTHETIC)));
+        assert_eq!(slot.take_matched_peer().as_deref(), Some(PHONE_B));
+        (slot, peer_socket)
+    }
+
+    fn finish_loopback(
+        slot: &mut ConnectorSlot<LoopbackProbeOps>,
+        now_ms: u64,
+        expected: (usize, usize, usize),
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while slot.is_active() {
+            assert!(std::time::Instant::now() < deadline, "connect worker timed out");
+            assert_eq!(slot.tick(now_ms), None);
+            std::thread::yield_now();
+        }
+        assert_eq!(
+            (
+                slot.ops.browses.load(Ordering::SeqCst),
+                slot.ops.connects.load(Ordering::SeqCst),
+                slot.ops.retries.load(Ordering::SeqCst),
+            ),
+            expected
+        );
+    }
+
+    #[test]
+    fn probe_socket_reused_for_live_http_get_and_http_error_falls_back_after_pause() {
+        for ok in [true, false] {
+            let (mut slot, mut peer_socket) = loopback_handoff();
+            slot.start(testing::config(), PHONE_B.into(), SYNTHETIC);
+            assert_eq!(slot.tick(0), None);
+
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                let mut buf = [0u8; 256];
+                let n = peer_socket.read(&mut buf).unwrap();
+                assert_ne!(n, 0, "probe socket closed before HTTP GET");
+                req.extend_from_slice(&buf[..n]);
+            }
+            assert!(
+                req.starts_with(b"GET /ctrl-int/1/connect HTTP/1.1\r\nHost: iphone.local.\r\n")
+            );
+            peer_socket
+                .write_all(if ok {
+                    b"HTTP/1.1 200 OK\r\n\r\n"
+                } else {
+                    b"HTTP/1.1 403 Forbidden\r\n\r\n"
+                })
+                .unwrap();
+
+            finish_loopback(&mut slot, 0, if ok { (1, 0, 0) } else { (2, 1, 1) });
+            assert_eq!(peer_socket.read(&mut [0u8; 1]).unwrap(), 0);
+
+            // Handoff is single-use: a second start must perform fresh discovery.
+            slot.start(testing::config(), PHONE_B.into(), SYNTHETIC);
+            finish_loopback(&mut slot, 0, if ok { (2, 1, 0) } else { (3, 2, 1) });
+        }
+    }
+
+    #[test]
+    fn dirty_or_closed_probe_socket_falls_back_immediately_without_pause() {
+        for send_fin in [true, false] {
+            let (mut slot, mut peer_socket) = loopback_handoff();
+            if send_fin {
+                peer_socket.shutdown(std::net::Shutdown::Write).unwrap();
+            } else {
+                peer_socket.write_all(b"?").unwrap();
+            }
+            let client = slot.handoff.as_ref().unwrap().found.stream.as_ref().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            assert_eq!(client.peek(&mut [0u8; 1]).unwrap(), usize::from(!send_fin));
+
+            slot.start(testing::config(), PHONE_B.into(), SYNTHETIC);
+            finish_loopback(&mut slot, 0, (2, 1, 0));
+            match peer_socket.read(&mut [0u8; 1]) {
+                Ok(n) => assert_eq!(n, 0),
+                Err(e) => assert_eq!(e.kind(), io::ErrorKind::ConnectionReset),
+            }
+        }
+    }
+
+    #[test]
+    fn reset_closes_queued_probe_socket_without_another_tick_and_rfcomm_never_retains_it() {
+        let (mut slot, mut peer_socket) = loopback_probe(false);
+        slot.reset();
+        assert_eq!(peer_socket.read(&mut [0u8; 1]).unwrap(), 0);
+        assert_eq!(slot.tick(0), None);
+
+        let (mut rfcomm_slot, mut rfcomm_peer) = loopback_probe(true);
+        assert_eq!(rfcomm_peer.read(&mut [0u8; 1]).unwrap(), 0);
+        assert_eq!(
+            rfcomm_slot.tick(0),
+            Some(ProbeOutcome::Reachable(SYNTHETIC))
+        );
+        assert!(rfcomm_slot.handoff.is_none());
     }
 }

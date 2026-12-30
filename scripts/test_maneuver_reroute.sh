@@ -9,4 +9,4 @@ cc -std=gnu99 -O1 -Wall -Werror -Wno-unused-function -Wno-unused-variable \
     -I"$PROJECT_DIR/maneuver_render" -I"$PROJECT_DIR/common" \
     "$PROJECT_DIR/tests/maneuver_reroute_clear_test.c" -lpthread -lm \
     -o "$TEST_DIR/maneuver_reroute_clear"
-"$TEST_DIR/maneuver_reroute_clear"
+(cd "$TEST_DIR" && "$TEST_DIR/maneuver_reroute_clear")

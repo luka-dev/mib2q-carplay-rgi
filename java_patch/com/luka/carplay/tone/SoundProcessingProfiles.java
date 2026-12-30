@@ -124,6 +124,10 @@ public final class SoundProcessingProfiles {
     private static boolean ampSurroundLevelKnown;
     private static int ampThreeD = 0;
     private static boolean ampThreeDKnown;
+    /* Set once a CarPlay profile actively modifies amp Surround/3D so CarPlay's values
+     * can never poison an unset General profile on return to Radio/Media. */
+    private static boolean carPlayModifiedSurround;
+    private static boolean carPlayModifiedThreeD;
 
     /* Live source / format state. */
     private static boolean carPlayConnected;
@@ -190,6 +194,8 @@ public final class SoundProcessingProfiles {
             ampSurroundLevelKnown = false;
             ampThreeD = 0;
             ampThreeDKnown = false;
+            carPlayModifiedSurround = false;
+            carPlayModifiedThreeD = false;
             carPlayConnected = false;
             carPlayAudioFocus = false;
             activeHookFormat = FMT_NONE;
@@ -462,7 +468,7 @@ public final class SoundProcessingProfiles {
     public static int getGeneralSurround() {
         synchronized (LOCK) {
             if (generalSurround != UNSET) return clamp(generalSurround, surroundMin, surroundMax);
-            if (ampSurroundLevelKnown) return clamp(ampSurroundLevel, surroundMin, surroundMax);
+            if (!carPlayModifiedSurround && ampSurroundLevelKnown) return clamp(ampSurroundLevel, surroundMin, surroundMax);
             return surroundMin;
         }
     }
@@ -470,7 +476,7 @@ public final class SoundProcessingProfiles {
     public static int getGeneralThreeD() {
         synchronized (LOCK) {
             if (generalThreeD != UNSET) return clamp(generalThreeD, HEIGHT_OFF, HEIGHT_HIGH);
-            if (ampThreeDKnown) return clamp(ampThreeD, HEIGHT_OFF, HEIGHT_HIGH);
+            if (!carPlayModifiedThreeD && ampThreeDKnown) return clamp(ampThreeD, HEIGHT_OFF, HEIGHT_HIGH);
             return HEIGHT_OFF;
         }
     }
@@ -939,7 +945,8 @@ public final class SoundProcessingProfiles {
                 pendingSurroundTarget = UNSET;
                 surroundCmdSentAtMs = 0L;
             }
-            if (generalSurround == UNSET && activeProfile == PROFILE_GENERAL && ampSurroundOn != 0) {
+            if (generalSurround == UNSET && activeProfile == PROFILE_GENERAL
+                    && ampSurroundOn != 0 && !carPlayModifiedSurround) {
                 /* Preserve raw negative bipolar values before real limits (-9..+9) arrive. */
                 generalSurround = surroundLimitsKnown ? clamp(value, surroundMin, surroundMax) : value;
                 capturedGeneral = true;
@@ -970,15 +977,22 @@ public final class SoundProcessingProfiles {
         int clamped = clamp(value, HEIGHT_OFF, HEIGHT_HIGH);
         boolean needReconcile = false;
         boolean capturedGeneral = false;
+        boolean shouldLog;
+        int logProfile;
+        int logDesired;
         long now = System.currentTimeMillis();
         synchronized (LOCK) {
+            shouldLog = !ampThreeDKnown || ampThreeD != clamped;
             ampThreeD = clamped;
             ampThreeDKnown = true;
+            logProfile = activeProfile;
+            logDesired = haveDesired ? desiredThreeD : UNSET;
             if (clamped == sentThreeD) {
                 sentThreeD = UNSET;
                 threeDCmdSentAtMs = 0L;
             }
-            if (generalThreeD == UNSET && activeProfile == PROFILE_GENERAL && ampSurroundOn != 0) {
+            if (generalThreeD == UNSET && activeProfile == PROFILE_GENERAL
+                    && ampSurroundOn != 0 && !carPlayModifiedThreeD) {
                 generalThreeD = clamped;
                 capturedGeneral = true;
             }
@@ -994,12 +1008,39 @@ public final class SoundProcessingProfiles {
                 }
             }
         }
+        if (shouldLog) {
+            Log.i(TAG, "amp 3D reported=" + clamped
+                + " (profile=" + profileName(logProfile)
+                + " desired=" + (logDesired != UNSET ? String.valueOf(logDesired) : "unset") + ")");
+        }
         if (capturedGeneral) {
             notifyUi();
         }
         if (needReconcile) {
             postApplyToAmp(true);
         }
+    }
+
+    static void onAmpModelCreated() {
+        boolean needApply;
+        synchronized (LOCK) {
+            needApply = haveDesired;
+        }
+        if (!needApply) return;
+        /* Always post asynchronously so stock SurroundRange / ThreeDMode constructors
+         * finish calling setRangeListener / setChoiceListener before we dispatch. */
+        IFrameworkAccess f = fw;
+        if (f == null) f = SoundControlUi.getFramework();
+        if (f == null || f.getHMIService() == null) return;
+        EventDispatcher d = f.getHMIService().getEventDispatcher();
+        if (d == null) return;
+        try {
+            d.postEvent(new RunnableEvent(new Runnable() {
+                public void run() {
+                    applyDesiredOnHmiThread(true);
+                }
+            }));
+        } catch (Throwable ignored) {}
     }
 
     static void onAmplifierReady() {
@@ -1052,14 +1093,27 @@ public final class SoundProcessingProfiles {
             profileChanged = (profile != activeProfile);
             activeProfile = profile;
 
+            if (profile != PROFILE_GENERAL) {
+                /* Snapshot pre-CarPlay amplifier Surround/3D before CarPlay overrides them. */
+                if (generalSurround == UNSET && !carPlayModifiedSurround && ampSurroundLevelKnown) {
+                    generalSurround = surroundLimitsKnown
+                        ? clamp(ampSurroundLevel, surroundMin, surroundMax) : ampSurroundLevel;
+                }
+                if (generalThreeD == UNSET && !carPlayModifiedThreeD && ampThreeDKnown) {
+                    generalThreeD = clamp(ampThreeD, HEIGHT_OFF, HEIGHT_HIGH);
+                }
+            }
+
             if (profile == PROFILE_GENERAL) {
                 wantOn = (generalSoundProc != 0);
                 wantSurround = (generalSurround != UNSET)
                     ? clamp(generalSurround, surroundMin, surroundMax)
-                    : (ampSurroundLevelKnown ? clamp(ampSurroundLevel, surroundMin, surroundMax) : UNSET);
+                    : (!carPlayModifiedSurround && ampSurroundLevelKnown
+                        ? clamp(ampSurroundLevel, surroundMin, surroundMax) : UNSET);
                 wantThreeD = (generalThreeD != UNSET)
                     ? clamp(generalThreeD, HEIGHT_OFF, HEIGHT_HIGH)
-                    : (ampThreeDKnown ? clamp(ampThreeD, HEIGHT_OFF, HEIGHT_HIGH) : UNSET);
+                    : (!carPlayModifiedThreeD && ampThreeDKnown
+                        ? clamp(ampThreeD, HEIGHT_OFF, HEIGHT_HIGH) : UNSET);
                 /* On Bose (17/18/19), THREE_D_MODE_CHOICE is the AudioPilot DSP gate (no separate SurroundOnOff). */
                 if (wantOn && boseAmp && (wantThreeD == UNSET || wantThreeD <= HEIGHT_OFF)) {
                     wantThreeD = HEIGHT_LOW;
@@ -1192,6 +1246,7 @@ public final class SoundProcessingProfiles {
 
     static void applyDesiredOnHmiThread(boolean isReconcile) {
         if (!SoundControlUi.surroundSupported()) return;
+        int profile;
         boolean wantOn;
         int wantSurround;
         int wantThreeD;
@@ -1206,6 +1261,7 @@ public final class SoundProcessingProfiles {
         long now = System.currentTimeMillis();
         synchronized (LOCK) {
             if (!haveDesired) return;
+            profile = activeProfile;
             wantOn = desiredSurroundOn;
             wantSurround = desiredSurroundLevel;
             wantThreeD = desiredThreeD;
@@ -1232,12 +1288,15 @@ public final class SoundProcessingProfiles {
             boolean turnedOn = false;
             /* 1. SurroundOnOff: ONLY send when state actually differs (avoids ~1 s Alpine B&O mute). */
             if (effOn != wantOn) {
-                SoundControlUi.applySurroundOnOffFromProfile(wantOn);
-                synchronized (LOCK) {
-                    sentSurroundOn = wantOn;
-                    surroundOnCmdSentAtMs = System.currentTimeMillis();
+                if (SoundControlUi.applySurroundOnOffFromProfile(wantOn)) {
+                    synchronized (LOCK) {
+                        sentSurroundOn = wantOn;
+                        surroundOnCmdSentAtMs = System.currentTimeMillis();
+                    }
+                    turnedOn = wantOn;
+                } else {
+                    Log.w(TAG, "amp DSP skipped: surroundModel not ready (want=" + (wantOn ? "on" : "off") + ")");
                 }
-                turnedOn = wantOn;
             }
             if (wantOn) {
                 /* 2. Surround level (seamless delta via stock SurroundRange). */
@@ -1249,7 +1308,21 @@ public final class SoundProcessingProfiles {
                             pendingSurroundTarget = wantSurround;
                             surroundCmdSentAtMs = System.currentTimeMillis();
                         }
-                        SoundControlUi.applySurroundLevelDeltaFromProfile(delta);
+                        if (SoundControlUi.applySurroundLevelDeltaFromProfile(delta)) {
+                            if (profile != PROFILE_GENERAL) {
+                                synchronized (LOCK) {
+                                    carPlayModifiedSurround = true;
+                                }
+                            }
+                        } else {
+                            synchronized (LOCK) {
+                                if (pendingSurroundTarget == wantSurround) {
+                                    pendingSurroundTarget = UNSET;
+                                    surroundCmdSentAtMs = 0L;
+                                }
+                            }
+                            Log.w(TAG, "amp Surround skipped: surroundLevelModel not ready (want=" + wantSurround + ")");
+                        }
                     }
                 }
                 /* 3. 3D effect / Height level (seamless choice via stock ThreeDMode). */
@@ -1260,7 +1333,24 @@ public final class SoundProcessingProfiles {
                         sentThreeD = wantThreeD;
                         threeDCmdSentAtMs = System.currentTimeMillis();
                     }
-                    SoundControlUi.applyThreeDModeFromProfile(wantThreeD);
+                    if (SoundControlUi.applyThreeDModeFromProfile(wantThreeD)) {
+                        if (profile != PROFILE_GENERAL) {
+                            synchronized (LOCK) {
+                                carPlayModifiedThreeD = true;
+                            }
+                        }
+                        Log.i(TAG, "amp 3D -> " + wantThreeD
+                            + " (cur=" + (curThreeDKnown ? String.valueOf(curThreeD) : "unknown")
+                            + (isReconcile ? " reconcile" : "") + ")");
+                    } else {
+                        synchronized (LOCK) {
+                            if (sentThreeD == wantThreeD) {
+                                sentThreeD = UNSET;
+                                threeDCmdSentAtMs = 0L;
+                            }
+                        }
+                        Log.w(TAG, "amp 3D skipped: threeDModel not ready (want=" + wantThreeD + ")");
+                    }
                 }
             }
         } catch (Throwable t) {

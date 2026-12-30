@@ -164,7 +164,7 @@ restore_all() {
     replaced check_restore && owned check_remove &&
         replaced restore_one && owned remove_one &&
         sh "$STAGE/integration/rc_local_manage.sh" rollback "$(dest /mnt/app/root/rc.local)" "$(dest /mnt/system/etc/boot/boot.sh)" &&
-        rmdir "$(dest /mnt/app/root/si-wireless-stage2)" 2>/dev/null || true
+        { _s2=$(dest /mnt/app/root/si-wireless-stage2); if [ -d "$_s2" ]; then _empty=1; for _e in "$_s2"/* "$_s2"/.[!.]* "$_s2"/..?*; do if [ -e "$_e" ] || [ -L "$_e" ]; then _empty=0; break; fi; done; [ "$_empty" = 1 ] && rm -rf "$_s2"; fi; true; }
     # Re-verify rc.local rollback succeeded cleanly
     ! sh "$STAGE/integration/rc_local_manage.sh" check "$(dest /mnt/app/root/rc.local)" "$(dest /mnt/system/etc/boot/boot.sh)"
 }
@@ -181,7 +181,7 @@ finish() {
     if [ "$INSTALLING" = 1 ]; then
         restore_all || echo 'si-wireless: rollback incomplete; retain bundle and backups' >&2
     fi
-    [ "$LOCK_HELD" = 0 ] || rmdir "$(dest /mnt/persist/.si_wireless_install.lock)"
+    [ "$LOCK_HELD" = 0 ] || rm -rf "$(dest /mnt/persist/.si_wireless_install.lock)"
     exit "$code"
 }
 trap 'finish $?' 0

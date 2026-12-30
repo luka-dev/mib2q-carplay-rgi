@@ -63,13 +63,18 @@ BT_BIN=/mnt/app/eso/bin/apps/btstack
 WIFI_SO=/mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so
 STOCK_TRAIN=/mnt/app/root/.carplay-stock-train
 STOCK_TMP=/tmp/
+APP_DIR=/mnt/app/
+ETC_DIR=/mnt/system/etc/
+RUN_DIR=/ramdisk/
 . "$RES/stock_guard.sh" || exit 1
+single_run || exit 1
 read_train
 repair_legacy_si_stock || exit 1
 check_stock || exit 1
 echo "Remounting app and system read-write..."
 mount -uw /mnt/app    2>/dev/null || true
 mount -uw /mnt/system 2>/dev/null || true
+clean_leftovers
 
 # 0. roll back Wireless CarPlay autostart in rc.local + boot.sh before removing helpers.
 RCM=
@@ -142,12 +147,7 @@ if [ "$RESTORE_FAIL" = 0 ]; then
     # and renderers' GL program-binary cache (common/gl_program_cache.h)
     rm -rf /mnt/app/root/si-wireless /mnt/app/root/si-wireless-stage2 /mnt/app/root/hooks/mfi \
            /mnt/persist/carplay /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
-    rm -f "$SI_BIN.carplay-new" /mnt/app/eso/bin/apps/btstack.carplay-new \
-          /mnt/app/eso/lib/libairplay.so.carplay-new /mnt/app/eso/lib/libdm_modMain.so.carplay-new \
-          /mnt/app/armle/lib/dll/deva-ctrl-qc.so.carplay-new /mnt/system/etc/acdb/mmx2_8064/Speaker_cal.acdb.carplay-new \
-          /mnt/app/armle/usr/sbin/mcd.carplay-new \
-          /mnt/app/eso/hmi/lsd/jars/lang_data.zip.carplay-new \
-          /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
+    rm -f /mnt/persist/.carplay_dio_generation /mnt/persist/.carplay_dio_owner.lock \
           /mnt/persist/.carplay_dio_wired_priority.lock /mnt/persist/.carplay_mdns_runtime.lock \
           /mnt/persist/.carplay_si_adapter.lock \
           /ramdisk/var/run/.carplay_dio_generation /ramdisk/var/run/.carplay_dio_owner.lock \

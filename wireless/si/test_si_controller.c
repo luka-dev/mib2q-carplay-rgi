@@ -28,7 +28,9 @@ static int start(void *v,uint32_t id,uint32_t app) {
     m->s.app=(int32_t)app; m->s.state=16; m->s.device=id; ++m->starts; return SI_OK;
 }
 static int stop(void *v,uint32_t id) {
-    struct mock *m=v; assert(m->s.device==id); ++m->stops;
+    struct mock *m=v;
+    if (m->s.app==-1) return SI_OK; /* si_native.c cancel(): nothing runs, nothing to stop */
+    assert(m->s.device==id); ++m->stops;
     m->s.app=-1; m->s.state=0; m->s.device=0; return SI_OK;
 }
 static int alive(void *v,uint32_t pid) { assert(pid==1234||pid==1235); return ((struct mock *)v)->child_alive; }
@@ -717,6 +719,158 @@ int main(void) {
             strcpy(actOk.phone_key, "bt:aa:bb:cc:00:00:19"); strcpy(actOk.name, "DeniedPhone");
             assert(execute(&pm, &actOk).result == SI_OK);
             pm.s.app = -1; pm.s.device = 0; pm.child_alive = 0; si_control_tick(&pm);
+        }
+
+        /* Native SI is idle again but the DIO child is still exiting. Forgetting the
+         * phone now must not free the slot control.active points to: the dangling
+         * owner blocked wired CarPlay and every later wireless session. */
+        {
+            struct mock dm;
+            init(&dm);
+            struct si_request upD = request(SI_UPSERT_PHONE);
+            assert(execute(&dm, &upD).result == SI_OK);
+            struct si_request actD = request(SI_ACTIVATE);
+            actD.flags = SI_FLAG_MANUAL;
+            struct si_reply repD = execute(&dm, &actD);
+            assert(repD.result == SI_OK);
+            si_control_child_started(repD.session_generation, 1234);
+            dm.child_alive = 1;
+            dm.s.app = -1; dm.s.device = 0;
+            struct si_request fgtD = request(SI_FORGET_PEER);
+            assert(execute(&dm, &fgtD).result == SI_OK);
+            /* USB arrives while the forgotten phone's child drains. */
+            assert(si_control_before_connect(&dm, 77, 0) == 1);
+            unsigned starts_before = dm.starts;
+            dm.child_alive = 0;
+            si_control_tick(&dm);
+            assert(dm.starts == starts_before + 1 && dm.s.device == 77 && dm.s.app == 0);
+            /* Once USB ends, another phone can start a wireless session. */
+            dm.s.app = -1; dm.s.device = 0;
+            si_control_tick(&dm);
+            struct si_request upN = request(SI_UPSERT_PHONE);
+            strcpy(upN.phone_key, "bt:aa:bb:cc:dd:ee:88");
+            assert(execute(&dm, &upN).result == SI_OK);
+            struct si_request actN = request(SI_ACTIVATE);
+            actN.flags = SI_FLAG_MANUAL;
+            strcpy(actN.phone_key, "bt:aa:bb:cc:dd:ee:88");
+            assert(execute(&dm, &actN).result == SI_OK);
+        }
+
+        /* An idle SI may keep reporting the last device id (app == -1). A removal
+         * waiting for the session to end must still complete, otherwise the phone
+         * stays "removing" and each later UPSERT is answered SI_BUSY. */
+        {
+            struct mock im;
+            init(&im);
+            struct si_request upI = request(SI_UPSERT_PHONE);
+            struct si_reply repI = execute(&im, &upI);
+            assert(repI.result == SI_OK);
+            struct si_request actI = request(SI_ACTIVATE);
+            actI.flags = SI_FLAG_MANUAL;
+            struct si_reply runI = execute(&im, &actI);
+            assert(runI.result == SI_OK);
+            im.s.state = 3;                       /* native already disconnecting */
+            struct si_request detI = request(SI_DETACH_PEER);
+            detI.session_generation = runI.session_generation;
+            assert(execute(&im, &detI).result == SI_OK);
+            assert(im.removes == 0);
+            im.s.app = -1; im.s.state = 0;        /* idle, device id still latched */
+            assert(im.s.device == repI.device_id);
+            si_control_tick(&im);
+            assert(im.removes == 1);
+            upI = request(SI_UPSERT_PHONE);
+            assert(execute(&im, &upI).result == SI_OK);
+        }
+
+        /* Active phone forgotten while native SI is idle (latched device id) and DIO
+         * child is still alive: remove() must wait until the child exits so a same-link
+         * UPSERT cannot revive the phone or let another phone/USB collide with the live
+         * child, and once the child exits the slot must be freed so forgetting all
+         * SI_CONTROL_PHONES phones never exhausts the roster. */
+        {
+            struct mock fm;
+            init(&fm);
+            struct si_request upF = request(SI_UPSERT_PHONE);
+            assert(execute(&fm, &upF).result == SI_OK);
+            struct si_request actF = request(SI_ACTIVATE);
+            actF.flags = SI_FLAG_MANUAL;
+            struct si_reply runF = execute(&fm, &actF);
+            assert(runF.result == SI_OK);
+            si_control_child_started(runF.session_generation, 1234);
+            fm.child_alive = 1;
+            fm.s.app = -1; fm.s.state = 0; /* latched fm.s.device == runF.device_id */
+            struct si_request fgtF = request(SI_FORGET_PEER);
+            assert(execute(&fm, &fgtF).result == SI_OK);
+            assert(fm.removes == 0);
+            /* Same-link UPSERT must NOT revive the phone while its child is alive. */
+            struct si_request upF2 = request(SI_UPSERT_PHONE);
+            assert(execute(&fm, &upF2).result == SI_BUSY);
+            /* A second phone cannot steal control.active or clear it on failed activate. */
+            struct si_request upB = request(SI_UPSERT_PHONE);
+            strcpy(upB.phone_key, "bt:aa:bb:cc:dd:ee:77");
+            assert(execute(&fm, &upB).result == SI_OK);
+            struct si_request actB = request(SI_ACTIVATE);
+            strcpy(actB.phone_key, "bt:aa:bb:cc:dd:ee:77");
+            assert(execute(&fm, &actB).result == SI_BUSY);
+            assert(si_control_before_connect(&fm, 77, 0) == 1);
+            /* Once child exits, remove() completes and slot is freed. */
+            fm.child_alive = 0;
+            si_control_tick(&fm);
+            assert(fm.removes == 1);
+            assert(fm.s.device == 77 && fm.s.app == 0);
+            fm.s.app = -1; fm.s.device = 0;
+            si_control_tick(&fm);
+            /* Forgetting SI_CONTROL_PHONES distinct active phones must not exhaust slots. */
+            for (unsigned i = 0; i < SI_CONTROL_PHONES; ++i) {
+                struct si_request u = request(SI_UPSERT_PHONE);
+                snprintf(u.phone_key, sizeof(u.phone_key), "bt:aa:bb:cc:00:11:%02u", i);
+                assert(execute(&fm, &u).result == SI_OK);
+                struct si_request a = request(SI_ACTIVATE);
+                a.flags = SI_FLAG_MANUAL;
+                strcpy(a.phone_key, u.phone_key);
+                struct si_reply r = execute(&fm, &a);
+                assert(r.result == SI_OK);
+                si_control_child_started(r.session_generation, 1234);
+                fm.child_alive = 1;
+                fm.s.app = -1; fm.s.state = 0;
+                struct si_request f = request(SI_FORGET_PEER);
+                strcpy(f.phone_key, u.phone_key);
+                assert(execute(&fm, &f).result == SI_OK);
+                fm.child_alive = 0;
+                si_control_tick(&fm);
+            }
+            struct si_request extra = request(SI_UPSERT_PHONE);
+            strcpy(extra.phone_key, "bt:aa:bb:cc:00:11:99");
+            assert(execute(&fm, &extra).result == SI_OK);
+        }
+
+        /* DETACH with latched device id while DIO child is still alive must wait for
+         * child exit before removing and must keep ownership intact until then. */
+        {
+            struct mock lm;
+            init(&lm);
+            struct si_request upL = request(SI_UPSERT_PHONE);
+            assert(execute(&lm, &upL).result == SI_OK);
+            struct si_request actL = request(SI_ACTIVATE);
+            actL.flags = SI_FLAG_MANUAL;
+            struct si_reply runL = execute(&lm, &actL);
+            assert(runL.result == SI_OK);
+            si_control_child_started(runL.session_generation, 1234);
+            lm.child_alive = 1;
+            lm.s.state = 3;
+            struct si_request detL = request(SI_DETACH_PEER);
+            detL.session_generation = runL.session_generation;
+            assert(execute(&lm, &detL).result == SI_OK);
+            lm.s.app = -1; lm.s.state = 0; /* latched device id, child still alive */
+            si_control_tick(&lm);
+            assert(lm.removes == 0);
+            struct si_request upL2 = request(SI_UPSERT_PHONE);
+            assert(execute(&lm, &upL2).result == SI_BUSY);
+            assert(si_control_before_connect(&lm, 77, 0) == 1);
+            lm.child_alive = 0;
+            si_control_tick(&lm);
+            assert(lm.removes == 1);
+            assert(lm.s.device == 77 && lm.s.app == 0);
         }
 
         unlink(pol_path); unlink(set_path); unlink(hfp_path);

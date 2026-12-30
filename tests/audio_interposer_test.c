@@ -43,7 +43,7 @@ void media_nav_get_bundle_id(char *out, size_t size)
 void log_write(log_level_t level, const char *module, const char *fmt, ...)
 {
     va_list ap;
-    if (level != LOG_LEVEL_INFO || !strstr(fmt, "audio SETUP seq=")) return;
+    if (level != LOG_LEVEL_WARN || !strstr(fmt, "audio SETUP seq=")) return;
     va_start(ap, fmt);
     vsnprintf(setup_log, sizeof(setup_log), fmt, ap);
     va_end(ap);
@@ -506,13 +506,11 @@ static void audio_setup_log_tests(void)
     fake_audio_mode = "spokenAudio";
     fake_format_index = SPA_APAC_48K_5_1_2;
     spa_log_audio_setup(&request_object, 17);
-    assert(!setup_lines);
-    setup_verbose = 1;
-    spa_log_audio_setup(&request_object, 17);
     assert(setup_lines == 1);
     assert(!strcmp(setup_log, "audio SETUP seq=17 type=103 audioFormatIndex=66 "
                    "audioFormat=0 audioType=media audioMode=spokenAudio "
                    "clientID=com.apple.Music nowPlayingBundleID=com.apple.podcasts"));
+    setup_verbose = 1;
     fake_format_index = SPA_AAC_LC_48K_STEREO;
     fake_client_id = fake_audio_mode = NULL;
     spa_log_audio_setup(&request_object, 18);

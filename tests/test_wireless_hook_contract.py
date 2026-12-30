@@ -8,6 +8,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+# Strict C99 hides the Darwin declarations used by the socket and loader fixtures.
+HOST_DEFINES = ["-D_DARWIN_C_SOURCE"] if platform.system() == "Darwin" else []
 
 class WirelessHookContract(unittest.TestCase):
     def test_iap_channel_parser(self):
@@ -25,7 +27,7 @@ class WirelessHookContract(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="iap-runtime-") as directory:
             binary = Path(directory) / "iap_channel_runtime_test"
             command = [os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-                       "-pthread", "-DENABLE_LOGGING=0", "-DCP_IAP_DAEMON_PORT=57394u",
+                       *HOST_DEFINES, "-pthread", "-DENABLE_LOGGING=0", "-DCP_IAP_DAEMON_PORT=57394u",
                        "-DCP_IAP_CHANNEL_TEST_SESS_CTRL=1",
                        "-fsanitize=address,undefined",
                        "hook/wireless/iap_channel.c", "tests/iap_channel_runtime_test.c",
@@ -37,7 +39,7 @@ class WirelessHookContract(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="mainhigh-ctrl-") as directory:
             binary = Path(directory) / "mainhigh_control_test"
             command = [os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
-                       "-pthread", "-fsanitize=address,undefined",
+                       *HOST_DEFINES, "-pthread", "-fsanitize=address,undefined",
                        "hook/wireless/mainhigh_control.c", "tests/mainhigh_control_test.c",
                        "-o", str(binary)]
             subprocess.run(command, cwd=ROOT, check=True)
@@ -56,7 +58,7 @@ class WirelessHookContract(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="wireless-contract-") as directory:
             binary = Path(directory) / "contract"
             compiler = os.environ.get("CC", "clang" if platform.system() != "Darwin" else "cc")
-            flags = ["-Wl,-dead_strip"] if platform.system() == "Darwin" else [
+            flags = [*HOST_DEFINES, "-Wl,-dead_strip"] if platform.system() == "Darwin" else [
                 "-fuse-ld=lld", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
                 "-fsanitize-address-globals-dead-stripping", "-ldl"]
             command = [compiler, "-O1", "-g", "-pthread",

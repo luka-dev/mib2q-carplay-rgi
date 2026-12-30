@@ -1173,7 +1173,12 @@ impl ReceiverWorker {
                                     if outgoing_tx.try_send((generation, worker_epoch.load(Ordering::Acquire), tunnel_epoch, frame)).is_err(){semantic_ready=false;}
                                     else { semantic_polled = std::time::Instant::now() - Duration::from_millis(50); }
                                 },
-                                Ok(None)=>{},Err(error)=>crate::wlog!("[receiver-control] semantic poll rejected: {error}"),
+                                Ok(None)=>{},
+                                Err(error)=>{
+                                    crate::wlog!("[receiver-control] semantic poll rejected: {error}");
+                                    semantic_ready = false;
+                                    semantic_retry = std::time::Instant::now() + Duration::from_millis(250);
+                                }
                             }
                         }
                     }

@@ -1090,7 +1090,7 @@ public final class CarPlayStartModeGate {
             /* Absorb ONLY sends queued strictly after this start's reservation and
              * belonging to its exact binding epoch, stopping at any later Baton. */
             this.absorbLeadingQueuedSendsIntoStartingLocked();
-            Log.i(TAG, "start gen=" + this.generation + " epoch=" + this.sessionBindingEpoch
+            Log.w(TAG, "start gen=" + this.generation + " epoch=" + this.sessionBindingEpoch
                 + " res=" + formatResSnaps(initialResources)
                 + " rebind=" + alreadyActiveRebind);
             return new StartToken(this.generation, this.sessionBindingEpoch, alreadyActiveRebind);
@@ -1175,7 +1175,7 @@ public final class CarPlayStartModeGate {
             this.pendingStartGen = 0L;
             this.pendingStartEpoch = 0L;
             if (this.state != STATE_IDLE || this.pendingFlush != null || !this.queue.isEmpty()) {
-                Log.i(TAG, "reset state=" + this.state + " gen=" + this.generation
+                Log.w(TAG, "reset state=" + this.state + " gen=" + this.generation
                     + " reason=" + reason);
             }
             this.dropAllQueuedSendsLocked();
@@ -1629,7 +1629,7 @@ public final class CarPlayStartModeGate {
                 this.state = STATE_ACTIVE;
                 this.clearStartingLocked();
                 this.sessionDeviceKey = null;
-                Log.i(TAG, "activate gen=" + expectedGen + " cause=" + cause + " pending=none");
+                Log.w(TAG, "activate gen=" + expectedGen + " cause=" + cause + " pending=none");
                 return;
             }
             this.state = STATE_FLUSHING;
@@ -1652,7 +1652,7 @@ public final class CarPlayStartModeGate {
                 this.pendingUiCapturedUrlSeq
             );
             this.clearStartingLocked();
-            Log.i(TAG, "activate gen=" + expectedGen + " cause=" + cause + " -> FLUSHING");
+            Log.w(TAG, "activate gen=" + expectedGen + " cause=" + cause + " -> FLUSHING");
             if (!this.writerBusy) {
                 this.writerBusy = true;
                 this.writerThread = Thread.currentThread();

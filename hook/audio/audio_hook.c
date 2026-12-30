@@ -1138,7 +1138,7 @@ static void spa_log_audio_setup(const void *request, uint32_t sequence)
 {
     void *key, *streams;
     int i, count;
-    if (!request || !log_verbose() || !spa_cf_resolve()) return;
+    if (!request || !spa_cf_resolve()) return;
     key = cfa_str(0, "streams", SPA_CFENC_UTF8);
     if (!key) return;
     streams = cfa_dictget(request, key);
@@ -1157,7 +1157,7 @@ static void spa_log_audio_setup(const void *request, uint32_t sequence)
         /* Now Playing can still name the previous app. Never fill in a
          * missing stream clientID from the independently updated iAP2 cache. */
         media_nav_get_bundle_id(player, sizeof(player));
-        LOG_INFO(LOG_MODULE, "audio SETUP seq=%u type=%lld audioFormatIndex=%lld "
+        LOG_WARN(LOG_MODULE, "audio SETUP seq=%u type=%lld audioFormatIndex=%lld "
                  "audioFormat=%s audioType=%s audioMode=%s clientID=%s nowPlayingBundleID=%s",
                  (unsigned)sequence, (long long)type, (long long)index, fmt,
                  spa_setup_log_string(desc, "audioType", audio_type, sizeof(audio_type)),
@@ -2019,6 +2019,7 @@ typedef struct {
     uint32_t statsPeak[SPA_103_RENDER_MAX_CHANNELS];
     int32_t statsPrevious[SPA_103_RENDER_MAX_CHANNELS];
     int statsHavePrevious;
+    int statsSilent;
     uint32_t sampleRate;
     unsigned decoderChannels;       /* what the cookie asked the decoder to produce */
     const spa_apac_codec_api_t *apacCodec;  /* the dlopen'd APAC port, kept across a switch */
@@ -2730,6 +2731,7 @@ static int spa103_render_start(uint32_t generation, int64_t formatIndex, int hav
     memset(spa103_render.statsPeak, 0, sizeof(spa103_render.statsPeak));
     memset(spa103_render.statsPrevious, 0, sizeof(spa103_render.statsPrevious));
     spa103_render.statsHavePrevious = 0;
+    spa103_render.statsSilent = 0;
     spa103_render.foldReduction = 0.0f;
     spa103_render.railReduction = 0.0f;
     spa103_render.cookieId = 0;
@@ -3937,10 +3939,28 @@ static void spa103_pcm_stats_locked(const int32_t *pcm, size_t frames)
         unsigned logCh = channels >= SPA_PCM_5_1_2_CHANNELS ? SPA_PCM_5_1_2_CHANNELS : SPA_PCM_5_1_CHANNELS;
         uint32_t mean[SPA_103_RENDER_MAX_CHANNELS] = { 0 };
         uint32_t zcHz[SPA_103_RENDER_MAX_CHANNELS] = { 0 };
+        int allSilent = 1;
         for (channel = 0; channel < logCh; channel++) {
             mean[channel] = (uint32_t)(spa103_render.statsAbs[channel] / count);
             zcHz[channel] = (uint32_t)((spa103_render.statsZeroCrossings[channel] * SPA_SR) /
                                        (2u * count));
+            if (spa103_render.statsPeak[channel] != 0u) allSilent = 0;
+        }
+        if (allSilent && !spa103_render.statsSilent) {
+            spa103_render.statsSilent = 1;
+            LOG_WARN(LOG_MODULE,
+                     "buffer103: decoded PCM silent for %llu frames fill=%u in=%llu out=%llu drop=%llu",
+                     (unsigned long long)count, (unsigned)spa103_render.fill,
+                     (unsigned long long)spa103_render.framesIn,
+                     (unsigned long long)spa103_render.framesOut,
+                     (unsigned long long)spa103_render.dropped);
+        } else if (!allSilent && spa103_render.statsSilent) {
+            spa103_render.statsSilent = 0;
+            LOG_WARN(LOG_MODULE,
+                     "buffer103: decoded PCM resumed after silent window fill=%u in=%llu out=%llu",
+                     (unsigned)spa103_render.fill,
+                     (unsigned long long)spa103_render.framesIn,
+                     (unsigned long long)spa103_render.framesOut);
         }
         if (logCh == SPA_PCM_5_1_2_CHANNELS) {
             LOG_INFO(LOG_MODULE,
@@ -6287,6 +6307,9 @@ static void spa_stock_main_audio_end(const void *stream, const char *phase)
     STATE_TRACE("AUDIO_ROUTE", "action=stock_end phase=%s stream=%p removed=%d blocked=%d",
                 phase, stream, removed, blocked);
     pthread_mutex_unlock(&spa_pcm_sink.routeLock);
+    if (removed > 0)
+        LOG_WARN(LOG_MODULE, "audio route: stock main end stream=%p phase=%s blocked=%d",
+                 stream, phase, blocked);
     (void)removed;
     (void)blocked;
     (void)phase;
@@ -11592,6 +11615,8 @@ static void *spa103_thread_main(void *opaque)
     int prefixLogged = 0;
     int queueSaturationReported = 0;
     int failedTransport = 0;
+    uint64_t apapLastRxNs = 0;
+    int apapStallWarned = 0;
     free(arg);
 
     /* This thread becomes the physical QSA writer after stock type-100 is
@@ -11691,6 +11716,7 @@ static void *spa103_thread_main(void *opaque)
         ssize_t n;
         size_t want = sizeof(buffer);
         size_t pumpPending = 0;
+        int apapPlaying = 0;
 
         if (!isControl) {
             int playing = 0, saturated = 0;
@@ -11698,6 +11724,7 @@ static void *spa103_thread_main(void *opaque)
             size_t queuedPackets = 0;
             int haveQueue = spa103_render_queue_state(
                 &playing, &queuedPackets, 0, &saturated);
+            apapPlaying = playing;
 
             if (playing && haveQueue) {
                 int drainResult = spa103_render_drain_one_queued();
@@ -11786,6 +11813,19 @@ static void *spa103_thread_main(void *opaque)
         if (pollResult == 0 ||
             !(pfd.revents & (POLLIN | POLLHUP | POLLERR))) {
             if (!isControl) {
+                if (apapPlaying && apapLastRxNs && !apapStallWarned) {
+                    uint64_t gapMs = (spa_monotonic_ns() - apapLastRxNs) / UINT64_C(1000000);
+                    if (gapMs >= 1500u) {
+                        apapStallWarned = 1;
+                        LOG_WARN(LOG_MODULE,
+                                 "buffer103: APAP recv stalled %llu ms while playing (pending=%u total=%llu)",
+                                 (unsigned long long)gapMs, (unsigned)pumpPending,
+                                 (unsigned long long)total);
+                    }
+                } else if (!apapPlaying) {
+                    apapLastRxNs = 0;
+                    apapStallWarned = 0;
+                }
                 (void)spa_pcm_sink_bootstrap_buffered();
                 spa_pcm_sink_write_one_detached_period();
             }
@@ -11800,6 +11840,17 @@ static void *spa103_thread_main(void *opaque)
         n = read(fd, buffer, want);
         if (n > 0) {
             size_t keep;
+            if (!isControl) {
+                uint64_t nowRxNs = spa_monotonic_ns();
+                if (apapStallWarned && apapLastRxNs) {
+                    LOG_WARN(LOG_MODULE,
+                             "buffer103: APAP recv resumed after %llu ms (bytes=%zd)",
+                             (unsigned long long)((nowRxNs - apapLastRxNs) / UINT64_C(1000000)),
+                             n);
+                }
+                apapLastRxNs = nowRxNs;
+                apapStallWarned = 0;
+            }
             total += (uint64_t)n;
             if (diagnostics &&
                 !prefixLogged && prefixSize < sizeof(prefix)) {
@@ -12934,6 +12985,10 @@ static void spa_on_control(hook_control_ctx_t *control)
         if (strcmp(control->command_text, "modesChanged") == 0 && control->params &&
             spa_cf_read_speech_recognizing(control->params, &recognizing)) {
             spa_pcm_sink_on_speech_mode(recognizing);
+        } else if (strcmp(control->command_text, "duckAudio") == 0 ||
+                   strcmp(control->command_text, "unduckAudio") == 0) {
+            LOG_WARN(LOG_MODULE, "audio control: %s session=%p",
+                     control->command_text, control->session);
         }
 
 #if ENABLE_AUDIO_DIAGNOSTICS
@@ -13167,6 +13222,8 @@ static void spa_capture_server_info_seam(void *session, void *info)
 
 static void spa_on_teardown(void *session, void *request, int reason)
 {
+    LOG_WARN(LOG_MODULE, "audio TEARDOWN scope=%s reason=%d",
+             request ? "stream" : "full", reason);
     STATE_TRACE("AUDIO_TEARDOWN",
                 "session=%p scope=%s reason=%d",
                 session, request ? "stream" : "full", reason);
@@ -13280,7 +13337,15 @@ static bool spa_audio_on_message(hook_context_t *ctx, const iap2_frame_t *frame)
     }
     if (offset == frame->payload_len && status != SPA_NP_UNKNOWN &&
         __atomic_exchange_n(&spa_rt_playback_status, status, __ATOMIC_ACQ_REL) != status) {
-        LOG_INFO(LOG_MODULE, "audio realtime: Now Playing status=%d", status);
+        static const char *const kStatusNames[] = {
+            "stopped", "playing", "paused", "seek_fwd", "seek_bwd"
+        };
+        char player[MEDIA_NAV_BUNDLE_MAX] = { 0 };
+        const char *name = (status >= 0 && status <= SPA_NP_SEEK_BACKWARD) ?
+            kStatusNames[status] : "unknown";
+        media_nav_get_bundle_id(player, sizeof(player));
+        LOG_WARN(LOG_MODULE, "audio realtime: Now Playing status=%d (%s) app=%s",
+                 status, name, *player ? spa_log_token(player) : "<unknown>");
     }
     return false;                       /* stock keeps every message */
 }

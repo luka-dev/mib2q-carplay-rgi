@@ -85,10 +85,11 @@ public final class AppLinksManager implements CarplayBus.Listener {
     private String rootDir = DEFAULT_ROOT_DIR;
     private String tempDir = DEFAULT_TEMP_DIR;
     private boolean started = false;
-    private boolean loaded = false;
+    private volatile boolean loaded = false;
 
     private String activePhoneKey = null;
     private String activePhoneName = null;
+    private int deviceGeneration;
     private int currentCatalogGen = -1;
     private int lastCatalogState = -1;
     private boolean sessionHasCatalog = false;
@@ -101,10 +102,14 @@ public final class AppLinksManager implements CarplayBus.Listener {
     private AppEntry[][] chunkParts = null;
     private int lastReplayBusGen = -1;
     private int lastReplayRequestedGen = -1;
+    private int lastHandoverReplayBusGen = -1;
+    private int lastHandoverReplayDeviceGen = -1;
 
-    /* Debounced phones.dat persistence for icon bursts (guarded by lock). */
+    /* One timer serializes phones.dat writes. Only the next save is queued,
+     * never a backlog of snapshots. State below is guarded by lock. */
     private Timer saveTimer = null;
-    private TimerTask pendingSaveTask = null;
+    private SaveTask pendingSaveTask = null;
+    private boolean saveRunning = false;
     private boolean saveDirty = false;
 
     private AppLinksManager() {}
@@ -121,16 +126,16 @@ public final class AppLinksManager implements CarplayBus.Listener {
         return dir.substring(0, end);
     }
 
-    public void setStorageRootForTest(String dir) {
+    public synchronized void setStorageRootForTest(String dir) {
         synchronized (lock) {
-            cancelScheduledSaveLocked();
+            /* A test reload must observe the completed save, including any
+             * disconnect flush. Never carry work across storage roots. */
+            if (!awaitSavesLocked(0)) throw new IllegalStateException("Interrupted waiting for AppLinks save");
+            saveDirty = false;
             rootDir = normalizeDir(dir, DEFAULT_ROOT_DIR);
             phones.clear();
             loaded = false;
-            pendingApps = null;
-            sessionHasCatalog = false;
-            lastCatalogState = -1;
-            clearCatalogChunksLocked();
+            resetDeviceCatalogLocked();
         }
         loadFromDisk();
     }
@@ -177,13 +182,10 @@ public final class AppLinksManager implements CarplayBus.Listener {
 
     public void onDeviceChanged(TMDevice dev, boolean active) {
         boolean changed = false;
+        loadFromDisk();
         synchronized (lock) {
-            loadLocked();
             if (!active || dev == null || !dev.isCarplayDevice()) {
-                if (saveDirty) {
-                    cancelScheduledSaveLocked();
-                    saveLocked();
-                }
+                if (saveDirty) scheduleSaveLocked(0);
                 if (activePhoneKey != null || activePhoneName != null
                         || pendingApps != null || sessionHasCatalog) {
                     changed = true;
@@ -191,28 +193,33 @@ public final class AppLinksManager implements CarplayBus.Listener {
                 clearEphemeralIconPathsLocked();
                 activePhoneKey = null;
                 activePhoneName = null;
-                pendingApps = null;
-                sessionHasCatalog = false;
-                lastCatalogState = -1;
-                clearCatalogChunksLocked();
+                resetDeviceCatalogLocked();
             } else {
                 String key = keyForDevice(dev);
                 String name = friendlyName(dev);
+                if (activePhoneKey != null && !activePhoneKey.equals(key)) {
+                    resetDeviceCatalogLocked();
+                    changed = true;
+                }
                 activePhoneKey = key;
                 activePhoneName = name;
+                if (pendingApps != null && currentCatalogGen != CarplayBus.getInstance().getConnectionGeneration()) {
+                    pendingApps = null;
+                    sessionHasCatalog = false;
+                    lastCatalogState = -1;
+                    changed = true;
+                }
                 /* If catalog arrived from native hook just before TMDevice became ACTIVE, claim it. */
                 if (pendingApps != null && key != null) {
                     upsertPhoneLocked(key, name, System.currentTimeMillis(), pendingApps);
                     pendingApps = null;
-                    cancelScheduledSaveLocked();
-                    saveLocked();
+                    scheduleSaveLocked(0);
                     changed = true;
                 } else {
                     PhoneProfile p = findPhoneLocked(key);
                     if (p != null && name != null && !name.equals(p.phoneName)) {
                         p.phoneName = name;
-                        cancelScheduledSaveLocked();
-                        saveLocked();
+                        scheduleSaveLocked(0);
                         changed = true;
                     }
                 }
@@ -299,24 +306,25 @@ public final class AppLinksManager implements CarplayBus.Listener {
     }
 
     public int getPhoneCount() {
-        synchronized (lock) { loadLocked(); return phones.size(); }
+        loadFromDisk();
+        synchronized (lock) { return phones.size(); }
     }
 
     public PhoneProfile[] getPhones() {
-        synchronized (lock) {
-            loadLocked();
-            PhoneProfile[] out = new PhoneProfile[phones.size()];
-            for (int i = 0; i < phones.size(); i++) {
-                PhoneProfile p = (PhoneProfile) phones.get(i);
-                out[i] = copyProfile(p);
-            }
-            return out;
-        }
+        loadFromDisk();
+        synchronized (lock) { return copyPhonesLocked(); }
+    }
+
+    private PhoneProfile[] copyPhonesLocked() {
+        PhoneProfile[] out = new PhoneProfile[phones.size()];
+        for (int i = 0; i < phones.size(); i++)
+            out[i] = copyProfile((PhoneProfile) phones.get(i));
+        return out;
     }
 
     public PhoneProfile getActiveOrFirstPhone() {
+        loadFromDisk();
         synchronized (lock) {
-            loadLocked();
             String key = activePhoneKey;
             if (key == null) {
                 TMDevice d = safeActiveDevice();
@@ -348,8 +356,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
 
     public AppEntry findApp(String phoneKey, String bundleId) {
         if (bundleId == null || bundleId.length() == 0) return null;
+        loadFromDisk();
         synchronized (lock) {
-            loadLocked();
             if (phoneKey != null) {
                 PhoneProfile p = findPhoneLocked(phoneKey);
                 AppEntry found = findAppInProfile(p, bundleId);
@@ -372,8 +380,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
         String persistBase;
         String tmpBase;
         String entryPath = null;
+        loadFromDisk();
         synchronized (lock) {
-            loadLocked();
             persistBase = rootDir;
             tmpBase = tempDir;
             for (int i = 0; i < phones.size(); i++) {
@@ -410,8 +418,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
         String tmpBase;
         String persistBase;
         String entryPath = null;
+        loadFromDisk();
         synchronized (lock) {
-            loadLocked();
             tmpBase = tempDir;
             persistBase = rootDir;
             for (int i = 0; i < phones.size(); i++) {
@@ -506,7 +514,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
                         if (sameHash) e.iconPath = persistedPath;
                     }
                 }
-                scheduleSaveLocked();
+                scheduleSaveLocked(ICON_SAVE_DEBOUNCE_MS);
             }
         }
         Log.i(TAG, "Pinned persistent preset icon: " + persistedPath);
@@ -668,6 +676,14 @@ public final class AppLinksManager implements CarplayBus.Listener {
         }
     }
 
+    private void resetDeviceCatalogLocked() {
+        deviceGeneration++;
+        pendingApps = null;
+        sessionHasCatalog = false;
+        lastCatalogState = -1;
+        clearCatalogChunksLocked();
+    }
+
     private void clearCatalogChunksLocked() {
         chunkBusGen = -1;
         chunkGen = -1;
@@ -679,6 +695,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
 
     private void handleCatalogFrame(byte[] payload, int len) {
         int busGen = CarplayBus.getInstance().getDispatchGeneration();
+        int deviceGen;
+        synchronized (lock) { deviceGen = deviceGeneration; }
         CarplayBus.Data d = CarplayBus.parseText(payload, len);
         int state = d.num("state", 0);
         int n = d.num("n", 0);
@@ -691,6 +709,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
         if (state != 2) {
             boolean cleared;
             synchronized (lock) {
+                if (deviceGen != deviceGeneration || busGen != CarplayBus.getInstance().getConnectionGeneration()) return;
                 cleared = sessionHasCatalog || pendingApps != null || chunkParts != null || lastCatalogState != state;
                 lastCatalogState = state;
                 sessionHasCatalog = false;
@@ -716,8 +735,21 @@ public final class AppLinksManager implements CarplayBus.Listener {
 
         AppEntry[] completeArr = null;
         boolean needReplay = false;
+        loadFromDisk();
         synchronized (lock) {
-            if (parts <= 1) {
+            if (busGen != CarplayBus.getInstance().getConnectionGeneration()) return;
+            if (deviceGen != deviceGeneration) {
+                /* A -> B handover landed while this catalog was being parsed; the bus
+                 * already consumed the sticky frame, so request a cached replay for the
+                 * newly active phone on this live connection (at most once per handover). */
+                if (activePhoneKey != null && !sessionHasCatalog
+                        && (lastHandoverReplayBusGen != busGen
+                            || lastHandoverReplayDeviceGen != deviceGeneration)) {
+                    lastHandoverReplayBusGen = busGen;
+                    lastHandoverReplayDeviceGen = deviceGeneration;
+                    needReplay = true;
+                }
+            } else if (parts <= 1) {
                 clearCatalogChunksLocked();
                 completeArr = partArr;
             } else if (parts <= MAX_CATALOG_PARTS && part >= 0 && part < parts) {
@@ -750,39 +782,34 @@ public final class AppLinksManager implements CarplayBus.Listener {
                     needReplay = true;
                 }
             }
+            if (completeArr != null) acceptCatalogLocked(completeArr, state, busGen);
         }
         if (needReplay) {
-            CarplayBus.getInstance().sendBinary(CarplayBus.CMD_APPLINKS_REFRESH, new byte[]{ 2 });
+            CarplayBus.getInstance().sendBinaryForGeneration(busGen, CarplayBus.CMD_APPLINKS_REFRESH, new byte[]{ 2 });
         }
         if (completeArr == null) return;
-
-        synchronized (lock) {
-            loadLocked();
-            String key = activePhoneKey;
-            String name = activePhoneName;
-            if (key == null) {
-                TMDevice dev = safeActiveDevice();
-                if (dev != null && dev.isCarplayDevice()) {
-                    key = keyForDevice(dev);
-                    name = friendlyName(dev);
-                    activePhoneKey = key;
-                    activePhoneName = name;
-                }
-            }
-            if (key != null) {
-                upsertPhoneLocked(key, name, System.currentTimeMillis(), completeArr);
-                pendingApps = null;
-                cancelScheduledSaveLocked();
-                saveLocked();
-            } else {
-                pendingApps = completeArr;
-            }
-            lastCatalogState = state;
-            sessionHasCatalog = true;
-            currentCatalogGen = CarplayBus.getInstance().getDispatchGeneration();
-        }
-        Log.i(TAG, "Catalog updated: apps=" + completeArr.length + " (gen=" + currentCatalogGen + ")");
+        Log.i(TAG, "Catalog updated: apps=" + completeArr.length + " (gen=" + busGen + ")");
         notifyListeners();
+    }
+
+    private void acceptCatalogLocked(AppEntry[] apps, int state, int busGen) {
+        if (activePhoneKey == null) {
+            TMDevice dev = safeActiveDevice();
+            if (dev != null && dev.isCarplayDevice()) {
+                activePhoneKey = keyForDevice(dev);
+                activePhoneName = friendlyName(dev);
+            }
+        }
+        if (activePhoneKey != null) {
+            upsertPhoneLocked(activePhoneKey, activePhoneName, System.currentTimeMillis(), apps);
+            pendingApps = null;
+            scheduleSaveLocked(0);
+        } else {
+            pendingApps = apps;
+        }
+        lastCatalogState = state;
+        sessionHasCatalog = true;
+        currentCatalogGen = busGen;
     }
 
     private void handleIconFrame(byte[] payload, int len) {
@@ -808,8 +835,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
                 if (!persisted.equals(path)) updated = true;
             }
         }
+        loadFromDisk();
         synchronized (lock) {
-            loadLocked();
             String key = activePhoneKey;
             if (key == null) {
                 TMDevice dev = safeActiveDevice();
@@ -851,7 +878,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
                 }
             }
             /* Transient /tmp icons do not touch phones.dat on flash unless pinned or hash changed. */
-            if (updated && needPersist) scheduleSaveLocked();
+            if (updated && needPersist) scheduleSaveLocked(ICON_SAVE_DEBOUNCE_MS);
         }
         if (updated) notifyListeners();
     }
@@ -890,7 +917,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
                         boolean sameHash = (apps[i].iconHash == null || apps[i].iconHash.length() == 0
                             || prev.iconHash == null || prev.iconHash.length() == 0
                             || apps[i].iconHash.equals(prev.iconHash));
-                        if (sameHash && new File(prev.iconPath).isFile()) {
+                        /* resolveIconPath and the save worker check existence off-lock. */
+                        if (sameHash) {
                             apps[i].iconPath = prev.iconPath;
                         }
                     }
@@ -939,13 +967,21 @@ public final class AppLinksManager implements CarplayBus.Listener {
     /* ---------- Disk Persistence ---------- */
 
     public void loadFromDisk() {
-        synchronized (lock) { loadLocked(); }
+        /* start() loads once before bus registration. Keep even the lazy
+         * first read outside the lock shared with the event handlers. */
+        if (loaded) return;
+        synchronized (this) {
+            if (loaded) return;
+            ArrayList cached = new ArrayList();
+            readPhones(new File(rootDir, PHONES_FILE), cached);
+            synchronized (lock) {
+                phones.addAll(cached);
+                loaded = true;
+            }
+        }
     }
 
-    private void loadLocked() {
-        if (loaded) return;
-        loaded = true;
-        File f = new File(rootDir, PHONES_FILE);
+    private static void readPhones(File f, ArrayList cached) {
         if (!f.isFile()) return;
         BufferedReader br = null;
         try {
@@ -958,7 +994,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
             while ((line = br.readLine()) != null) {
                 if (line.startsWith("P\t")) {
                     if (cur != null) {
-                        finalizeLoadProfileLocked(cur, curApps);
+                        addLoadedProfile(cached, cur, curApps);
                         curApps.clear();
                     }
                     String[] parts = splitTabs(line, 4);
@@ -984,7 +1020,7 @@ public final class AppLinksManager implements CarplayBus.Listener {
                     }
                 }
             }
-            if (cur != null) finalizeLoadProfileLocked(cur, curApps);
+            if (cur != null) addLoadedProfile(cached, cur, curApps);
         } catch (Throwable t) {
             Log.w(TAG, "load phones.dat failed: " + t);
         } finally {
@@ -992,72 +1028,113 @@ public final class AppLinksManager implements CarplayBus.Listener {
         }
     }
 
-    private void finalizeLoadProfileLocked(PhoneProfile cur, ArrayList curApps) {
+    private static void addLoadedProfile(ArrayList cached, PhoneProfile cur, ArrayList curApps) {
         AppEntry[] arr = new AppEntry[curApps.size()];
         for (int i = 0; i < curApps.size(); i++) arr[i] = (AppEntry) curApps.get(i);
         cur.apps = arr;
-        phones.add(cur);
+        cached.add(cur);
     }
 
-    private void cancelScheduledSaveLocked() {
-        saveDirty = false;
-        if (pendingSaveTask != null) {
-            try { pendingSaveTask.cancel(); } catch (Throwable ignored) {}
-            pendingSaveTask = null;
+    /** Component teardown only. An ordinary disconnect never waits on disk. */
+    public boolean flushUntil(long deadline) {
+        synchronized (lock) {
+            if (deadline <= System.currentTimeMillis()) return !saveDirty && !saveRunning;
+            if (saveDirty) scheduleSaveLocked(0);
+            return awaitSavesLocked(deadline) && !saveDirty;
         }
     }
 
-    private TimerTask newSaveTask() {
-        return new TimerTask() {
-            public void run() {
-                try {
-                    synchronized (lock) {
-                        if (pendingSaveTask != this) return;
-                        pendingSaveTask = null;
-                        if (saveDirty) {
-                            saveDirty = false;
-                            saveLocked();
-                        }
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "save timer failed: " + t);
+    private boolean awaitSavesLocked(long deadline) {
+        while (saveRunning || pendingSaveTask != null) {
+            long remaining = deadline == 0 ? 0 : deadline - System.currentTimeMillis();
+            if (deadline != 0 && remaining <= 0) return false;
+            try { lock.wait(remaining); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private final class SaveTask extends TimerTask {
+        final boolean immediate;
+        boolean retry = true;
+
+        SaveTask(boolean immediate) {
+            this.immediate = immediate;
+        }
+
+        public void run() {
+            boolean saved = false;
+            boolean claimed = false;
+            try {
+                PhoneProfile[] snapshot;
+                String root;
+                String tmpPrefix;
+                synchronized (lock) {
+                    if (pendingSaveTask != this) return;
+                    pendingSaveTask = null;
+                    claimed = true;
+                    saveRunning = true;
+                    saveDirty = false;
+                    snapshot = copyPhonesLocked();
+                    root = rootDir;
+                    tmpPrefix = tempDir + "/" + TEMP_ICON_PREFIX;
+                }
+                saved = saveSnapshot(snapshot, root, tmpPrefix);
+            } catch (Throwable t) {
+                Log.w(TAG, "save phones.dat failed: " + t);
+            } finally {
+                if (claimed) finishSave(saved, retry);
+            }
+        }
+    }
+
+    private void finishSave(boolean saved, boolean retry) {
+        synchronized (lock) {
+            saveRunning = false;
+            /* A newer request already owns its own save. Otherwise
+             * retry once, then stay dirty for the next update. */
+            if (!saved && !saveDirty) {
+                saveDirty = true;
+                if (retry) {
+                    scheduleSaveLocked(ICON_SAVE_DEBOUNCE_MS);
+                    if (pendingSaveTask != null) pendingSaveTask.retry = false;
                 }
             }
-        };
-    }
-
-    private void scheduleSaveLocked() {
-        saveDirty = true;
-        if (pendingSaveTask != null) return;
-        try {
-            if (saveTimer == null) saveTimer = new Timer(true);
-            TimerTask task = newSaveTask();
-            pendingSaveTask = task;
-            saveTimer.schedule(task, ICON_SAVE_DEBOUNCE_MS);
-        } catch (Throwable e) {
-            try { if (saveTimer != null) saveTimer.cancel(); } catch (Throwable ignored) {}
-            saveTimer = null;
-            pendingSaveTask = null;
-            try {
-                saveTimer = new Timer(true);
-                TimerTask retryTask = newSaveTask();
-                pendingSaveTask = retryTask;
-                saveTimer.schedule(retryTask, ICON_SAVE_DEBOUNCE_MS);
-            } catch (Throwable e2) {
-                try { if (saveTimer != null) saveTimer.cancel(); } catch (Throwable ignored) {}
-                saveTimer = null;
-                pendingSaveTask = null;
-                Log.w(TAG, "scheduleSave failed: " + e2);
-            }
+            lock.notifyAll();
         }
     }
 
-    private void saveLocked() {
-        saveDirty = false;
-        File dir = new File(rootDir);
-        if (!dir.exists() && !dir.mkdirs()) return;
+    private void scheduleSaveLocked(long delayMs) {
+        saveDirty = true;
+        if (pendingSaveTask != null) {
+            if (pendingSaveTask.immediate || delayMs != 0) {
+                pendingSaveTask.retry = true;
+                return;
+            }
+            /* A full catalog or disconnect takes precedence over icon debounce. */
+            pendingSaveTask.cancel();
+        }
+        try {
+            if (saveTimer == null) saveTimer = new Timer(true);
+            pendingSaveTask = new SaveTask(delayMs == 0);
+            saveTimer.schedule(pendingSaveTask, delayMs);
+        } catch (Throwable e) {
+            pendingSaveTask = null;
+            if (e instanceof IllegalStateException) saveTimer = null;
+            lock.notifyAll();
+            Log.w(TAG, "scheduleSave failed: " + e);
+        }
+    }
+
+    private static boolean saveSnapshot(PhoneProfile[] snapshot, String root, String tmpPrefix) throws java.io.IOException {
+        File dir = new File(root);
+        if (!dir.exists() && !dir.mkdirs()) return false;
         File tmp = new File(dir, PHONES_FILE + ".tmp");
         File dst = new File(dir, PHONES_FILE);
+        boolean committed = false;
         FileOutputStream fos = null;
         OutputStreamWriter w = null;
         try {
@@ -1065,8 +1142,8 @@ public final class AppLinksManager implements CarplayBus.Listener {
             w = new OutputStreamWriter(fos, "UTF-8");
             w.write(FILE_HEADER);
             w.write('\n');
-            for (int i = 0; i < phones.size(); i++) {
-                PhoneProfile p = (PhoneProfile) phones.get(i);
+            for (int i = 0; i < snapshot.length; i++) {
+                PhoneProfile p = snapshot[i];
                 w.write("P\t");
                 w.write(escapeVal(p.phoneKey));
                 w.write('\t');
@@ -1074,11 +1151,11 @@ public final class AppLinksManager implements CarplayBus.Listener {
                 w.write('\t');
                 w.write(Long.toString(p.lastUpdatedMs));
                 w.write('\n');
-                String tmpPrefix = tempDir + "/" + TEMP_ICON_PREFIX;
                 for (int j = 0; j < p.apps.length; j++) {
                     AppEntry a = p.apps[j];
                     /* Do not persist ephemeral /tmp icon paths to flash phones.dat. */
-                    String savedIconPath = (a.iconPath != null && !a.iconPath.startsWith(tmpPrefix))
+                    String savedIconPath = (a.iconPath.length() > 0 && !a.iconPath.startsWith(tmpPrefix)
+                        && new File(a.iconPath).isFile())
                         ? a.iconPath : "";
                     w.write("A\t");
                     w.write(Integer.toString(a.category));
@@ -1094,29 +1171,19 @@ public final class AppLinksManager implements CarplayBus.Listener {
                 }
             }
             w.flush();
-            try { fos.getFD().sync(); } catch (Throwable ignored) {}
+            fos.getFD().sync();
             w.close();
             w = null;
             fos = null;
-            /* Atomic replace on POSIX/QNX: never delete dst before renameTo succeeds. */
-            if (!tmp.renameTo(dst)) {
-                File bak = new File(dir, PHONES_FILE + ".bak");
-                if (bak.exists()) bak.delete();
-                boolean movedOld = dst.exists() && dst.renameTo(bak);
-                if (tmp.renameTo(dst)) {
-                    if (movedOld) bak.delete();
-                } else {
-                    if (movedOld) bak.renameTo(dst);
-                    tmp.delete();
-                    Log.w(TAG, "save phones.dat rename failed");
-                }
-            }
-        } catch (Throwable t) {
-            Log.w(TAG, "save phones.dat failed: " + t);
-            tmp.delete();
+            /* Same directory on POSIX/QNX. Leave the last good file in
+             * place on failure instead of moving it out of the way. */
+            committed = tmp.renameTo(dst);
+            if (!committed) Log.w(TAG, "save phones.dat rename failed");
+            return committed;
         } finally {
             if (w != null) try { w.close(); } catch (Throwable ignored) {}
             else if (fos != null) try { fos.close(); } catch (Throwable ignored) {}
+            if (!committed) tmp.delete();
         }
     }
 

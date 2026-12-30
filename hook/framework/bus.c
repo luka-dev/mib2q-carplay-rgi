@@ -31,6 +31,7 @@
 #endif
 #include "signal_guard.h"
 #include "logging.h"
+#include "../../common/alt_monotonic_condition.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -62,6 +63,7 @@ typedef struct frame_s {
     uint32_t  seq;
     uint32_t  len;
     uint8_t*  payload;
+    uint64_t  pub_seq;           /* monotonic internal publication id (never wraps/resets) */
 } frame_t;
 
 /* ============================================================
@@ -73,6 +75,9 @@ typedef struct {
     bus_policy_t  policy;
     frame_t       last;          /* cached sticky frame (payload heap) */
     bool          has_last;
+    bool          overflow_dropped; /* newest sticky value missed a full ring; flush when drained */
+    bool          replayed;      /* a snapshot put this type on the current link */
+    uint64_t      replayed_pub;  /* source pub_seq of that snapshot frame */
     bus_handler_t handler;
     void*         handler_ctx;
 } type_slot_t;
@@ -111,6 +116,9 @@ static int         g_ring_count = 0;
  * ============================================================ */
 static pthread_mutex_t  g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t   g_cond = PTHREAD_COND_INITIALIZER;
+/* Ends the connector/timer waits on shutdown. Monotonic: the HU sets its clock after boot. */
+static alt_monotonic_condition_t g_stop_cond = {.fallback = PTHREAD_COND_INITIALIZER,
+                                                .active = &g_stop_cond.fallback};
 static pthread_rwlock_t g_htable_rw = PTHREAD_RWLOCK_INITIALIZER;
 /* Serialises frames AND closing/replacing their socket.  When both locks
  * are needed, acquire g_sock_write before g_lock.  A writer rechecks the
@@ -119,13 +127,12 @@ static pthread_mutex_t  g_sock_write = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t       g_connector_tid;
 static pthread_t       g_writer_tid;
 static pthread_t       g_timer_tid;
-/* Thread-state flags written from one thread (the thread itself on exit)
- * and read from others without lock — must be volatile so reads aren't
- * cached in registers. */
-static volatile bool   g_connector_up = false;
-static volatile bool   g_writer_up = false;
-static volatile bool   g_timer_up = false;
-static volatile bool   g_shutdown = false;
+/* Thread-state flags protected by g_lock so shutdown polling and worker exits
+ * have a single synchronization discipline (clean under TSan). */
+static bool            g_connector_up = false;
+static bool            g_writer_up = false;
+static bool            g_timer_up = false;
+static bool            g_shutdown = false;
 /* Threads are JOINABLE (not detached) so bus_shutdown() can wait for them to
  * actually leave hook code before we free shared state / the .so is unloaded.
  * These record which were successfully created (join only those). */
@@ -146,6 +153,14 @@ static volatile int    g_bus_owner_pid = 0;
  * leaving its descriptor allocated until the connector has finished reading. */
 static uint32_t        g_client_gen = 0;
 static uint32_t        g_tx_seq = 1;
+static uint64_t        g_pub_seq = 1;
+
+static bool bus_is_shutdown(void) {
+    pthread_mutex_lock(&g_lock);
+    bool s = g_shutdown;
+    pthread_mutex_unlock(&g_lock);
+    return s;
+}
 
 /* ============================================================
  * Small helpers
@@ -165,6 +180,7 @@ static void frame_dispose(frame_t* f) {
         f->flags = 0;
         f->len = 0;
         f->seq = 0;
+        f->pub_seq = 0;
     }
 }
 
@@ -235,7 +251,21 @@ static void disconnect_current_nolock(int fd, uint32_t gen) {
     pthread_cond_broadcast(&g_cond);
 }
 
-static int send_frame(int fd, uint32_t gen, bool published, const frame_t* f) {
+/* Caller holds g_lock.  A queued state frame older than the snapshot already on
+ * this link would put the old value back.  Only frames sent with the STICKY
+ * flag carry a whole state: the unflagged parts of a multi-part publication
+ * (EVT_APPLINKS_CATALOG) must all go out.  EVT_RGD_UPDATE carries one-shot lane
+ * clears (lgN_index=-1) omitted from subsequent frames, so queued RGD frames
+ * must not be dropped (the latest frame remains queued behind them). */
+static bool frame_superseded_nolock(const frame_t* f) {
+    if (f->type == EVT_RGD_UPDATE) return false;
+    type_slot_t* s = slot_for(f->type);
+    return s && s->replayed && (f->flags & BUS_FLAG_STICKY) && !(f->flags & BUS_FLAG_REPLAY) &&
+           f->pub_seq < s->replayed_pub;
+}
+
+/* Caller holds g_sock_write: header and payload go out together, no interleaving. */
+static int send_frame_locked(int fd, uint32_t gen, bool published, const frame_t* f) {
     uint8_t hdr[BUS_HEADER_SIZE];
     write_be32(hdr + 0, BUS_MAGIC);
     write_be32(hdr + 4, f->seq);
@@ -244,17 +274,16 @@ static int send_frame(int fd, uint32_t gen, bool published, const frame_t* f) {
     hdr[11] = 0;
     write_be32(hdr + 12, f->len);
 
-    /* Atomic on-wire: header and payload together, no interleaving. */
-    pthread_mutex_lock(&g_sock_write);
     if (published) {
         pthread_mutex_lock(&g_lock);
         bool current = !g_shutdown && g_client_fd == fd && g_client_gen == gen;
+        bool superseded = frame_superseded_nolock(f);
         pthread_mutex_unlock(&g_lock);
         if (!current) {
-            pthread_mutex_unlock(&g_sock_write);
             errno = ENOTCONN;
             return -1;
         }
+        if (superseded) return 0;
     }
     int rc = 0;
     if (write_all(fd, hdr, sizeof(hdr)) != 0) {
@@ -276,6 +305,12 @@ static int send_frame(int fd, uint32_t gen, bool published, const frame_t* f) {
         pthread_mutex_unlock(&g_lock);
         errno = saved_errno;
     }
+    return rc;
+}
+
+static int send_frame(int fd, uint32_t gen, bool published, const frame_t* f) {
+    pthread_mutex_lock(&g_sock_write);
+    int rc = send_frame_locked(fd, gen, published, f);
     pthread_mutex_unlock(&g_sock_write);
     return rc;
 }
@@ -354,6 +389,7 @@ hook_result_t bus_send(uint16_t type, uint8_t flags,
     f.len = len;
     f.seq = 0;
     f.payload = NULL;
+    f.pub_seq = 0;
     if (len > 0) {
         f.payload = (uint8_t*)malloc(len);
         if (!f.payload) return HOOK_ERR_MEMORY;
@@ -374,6 +410,7 @@ hook_result_t bus_send(uint16_t type, uint8_t flags,
     }
     my_seq = g_tx_seq++;
     f.seq = my_seq;
+    f.pub_seq = g_pub_seq++;
 
     if ((flags & BUS_FLAG_STICKY) || s->sticky) {
         frame_t cached;
@@ -392,8 +429,10 @@ hook_result_t bus_send(uint16_t type, uint8_t flags,
 
     hook_result_t enq = q_enqueue_nolock(&f);
     if (enq == HOOK_OK) {
+        s->overflow_dropped = false;
         pthread_cond_signal(&g_cond);
     } else {
+        if ((flags & BUS_FLAG_STICKY) || s->sticky) s->overflow_dropped = true;
         if (g_tx_seq == my_seq + 1) g_tx_seq--;
     }
     pthread_mutex_unlock(&g_lock);
@@ -409,18 +448,24 @@ hook_result_t bus_send(uint16_t type, uint8_t flags,
 /* ============================================================
  * Sync replay - send all sticky caches between SYNC_BEGIN/END.
  *
- * Deep-copies sticky cache under the lock, then sends frames
+ * Deep-copies sticky cache under g_lock, then sends frames
  * without holding it - so concurrent bus_send() from iAP2 or OMX
- * callbacks is not blocked by slow network I/O here.
+ * callbacks is not blocked by slow network I/O here.  g_sock_write is
+ * held from the copy to SYNC_END: otherwise the async writer can send a
+ * newer value first and this older copy would then overwrite it in Java.
  * ============================================================ */
 static int send_sync_snapshot(int fd, uint32_t gen, bool published) {
-    frame_t  begin = { EVT_SYNC_BEGIN, 0, 0, 0, NULL };
-    frame_t  end   = { EVT_SYNC_END,   0, 0, 0, NULL };
+    frame_t  begin = { EVT_SYNC_BEGIN, 0, 0, 0, NULL, 0 };
+    frame_t  end   = { EVT_SYNC_END,   0, 0, 0, NULL, 0 };
     frame_t* snapshot = NULL;
     int      snapshot_count = 0;
     int      i;
 
+    pthread_mutex_lock(&g_sock_write);
     pthread_mutex_lock(&g_lock);
+    if (!published) {                       /* new link: Java has seen no snapshot on it */
+        for (i = 0; i < MAX_TYPES; i++) g_types[i].replayed = false;
+    }
     begin.seq = g_tx_seq++;
 
     /* Count first, then allocate & copy. */
@@ -432,6 +477,8 @@ static int send_sync_snapshot(int fd, uint32_t gen, bool published) {
             for (i = 0; i < MAX_TYPES; i++) {
                 if (!g_types[i].has_last) continue;
                 if (frame_dup(&snapshot[k], &g_types[i].last) == HOOK_OK) {
+                    g_types[i].replayed = true;
+                    g_types[i].replayed_pub = g_types[i].last.pub_seq;
                     snapshot[k].flags |= BUS_FLAG_REPLAY;
                     snapshot[k].seq = g_tx_seq++;   /* fresh seq in tx order (was the stale cached seq) */
                     k++;
@@ -446,15 +493,36 @@ static int send_sync_snapshot(int fd, uint32_t gen, bool published) {
     pthread_mutex_unlock(&g_lock);
 
     LOG_INFO(LOG_MODULE, "sending snapshot fd=%d count=%d", fd, snapshot_count);
-    int rc = send_frame(fd, gen, published, &begin);
+    int rc = send_frame_locked(fd, gen, published, &begin);
     for (i = 0; i < snapshot_count; i++) {
-        if (rc == 0) rc = send_frame(fd, gen, published, &snapshot[i]);
+        if (rc == 0) rc = send_frame_locked(fd, gen, published, &snapshot[i]);
         frame_dispose(&snapshot[i]);
     }
-    if (rc == 0) rc = send_frame(fd, gen, published, &end);
+    if (rc == 0) rc = send_frame_locked(fd, gen, published, &end);
+    pthread_mutex_unlock(&g_sock_write);
     LOG_INFO(LOG_MODULE, "snapshot completed fd=%d rc=%d", fd, rc);
     free(snapshot);
     return rc;
+}
+
+static bool has_overflow_pending_nolock(void) {
+    for (int i = 0; i < MAX_TYPES; i++) {
+        if (g_types[i].overflow_dropped && g_types[i].has_last) return true;
+    }
+    return false;
+}
+
+static bool dequeue_overflow_nolock(frame_t* out) {
+    for (int i = 0; i < MAX_TYPES; i++) {
+        if (g_types[i].overflow_dropped && g_types[i].has_last) {
+            g_types[i].overflow_dropped = false;
+            if (frame_dup(out, &g_types[i].last) == HOOK_OK) {
+                out->seq = g_tx_seq++;
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /* ============================================================
@@ -464,17 +532,20 @@ static void* writer_main(void* arg) {
     (void)arg;
     LOG_INFO(LOG_MODULE, "writer thread started");
 
-    while (!g_shutdown) {
+    for (;;) {
         frame_t f;
         int fd;
         uint32_t gen;
 
         pthread_mutex_lock(&g_lock);
-        while (!g_shutdown && (q_is_empty() || g_client_fd < 0)) {
+        while (!g_shutdown && ((q_is_empty() && !has_overflow_pending_nolock()) || g_client_fd < 0)) {
             pthread_cond_wait(&g_cond, &g_lock);
         }
         if (g_shutdown) { pthread_mutex_unlock(&g_lock); break; }
-        if (!q_dequeue_nolock(&f)) { pthread_mutex_unlock(&g_lock); continue; }
+        if (!q_dequeue_nolock(&f) && !dequeue_overflow_nolock(&f)) {
+            pthread_mutex_unlock(&g_lock);
+            continue;
+        }
         /* Send on the ORIGINAL socket fd — do NOT dup() it.  On QNX 6.5 io-pkt, send() on a
          * dup'd socket fd returns ENOSYS ("Function not implemented"), which silently kills the
          * whole bus (RGD + coverart never reach Java).  The reference impl sends on g_client_fd
@@ -495,7 +566,9 @@ static void* writer_main(void* arg) {
     }
 
     LOG_INFO(LOG_MODULE, "writer thread exiting");
+    pthread_mutex_lock(&g_lock);
     g_writer_up = false;
+    pthread_mutex_unlock(&g_lock);
     return NULL;
 }
 
@@ -624,28 +697,65 @@ static void release_connection(int fd, uint32_t gen) {
     pthread_mutex_unlock(&g_sock_write);
 }
 
+/* Sleep that bus_shutdown() can end early: its budget is shorter than the
+ * longest reconnect backoff. */
+static void wait_or_stop(int ms) {
+    uint64_t start_us = alt_timing_now_us();
+    uint64_t deadline_us = start_us ? start_us + (uint64_t)ms * 1000u : 0;
+    pthread_mutex_lock(&g_lock);
+    if (deadline_us) {
+        while (!g_shutdown) {
+            int rc = alt_condition_wait_until(&g_stop_cond, &g_lock, deadline_us);
+            if (rc != 0 && rc != EINTR) break;
+        }
+    }
+    /* Without a usable monotonic condition or clock, sleep in short slices
+     * while checking g_shutdown under g_lock so shutdown remains prompt and
+     * a clock_gettime failure can never loop forever. */
+    int rem_ms = ms;
+    while (!g_shutdown) {
+        uint64_t now_us = alt_timing_now_us();
+        uint64_t slice_us;
+        if (deadline_us && now_us) {
+            if (now_us >= deadline_us) break;
+            uint64_t rem_us = deadline_us - now_us;
+            slice_us = rem_us < 20000u ? rem_us : 20000u;
+        } else {
+            if (rem_ms <= 0) break;
+            int step = rem_ms < 20 ? rem_ms : 20;
+            rem_ms -= step;
+            slice_us = (uint64_t)step * 1000u;
+        }
+        pthread_mutex_unlock(&g_lock);
+        usleep((useconds_t)slice_us);
+        pthread_mutex_lock(&g_lock);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
 static void* connector_main(void* arg) {
     (void)arg;
     LOG_INFO(LOG_MODULE, "connector thread started pid=%d -> %s:%d", (int)getpid(), BUS_TCP_HOST, BUS_TCP_PORT);
 
     /* Outer loop: keep the link alive across Java HMI restarts. */
-    while (!g_shutdown) {
+    while (!bus_is_shutdown()) {
         int fd = -1;
         int backoff_ms = 100;
 
         /* Connect attempt loop with exponential-ish backoff capped at 2 s.
          * Java should already be listening (alive from boot) but on a
          * fresh-flash boot race we may beat it by a few ms. */
-        while (!g_shutdown && fd < 0) {
+        while (!bus_is_shutdown() && fd < 0) {
             fd = try_connect_once();
             if (fd < 0) {
                 LOG_DEBUG(LOG_MODULE, "connect failed (%s), retrying in %d ms",
                           strerror(errno), backoff_ms);
-                usleep(backoff_ms * 1000);
-                if (backoff_ms < 2000) backoff_ms *= 2;
+                wait_or_stop(backoff_ms);
+                backoff_ms *= 2;
+                if (backoff_ms > 2000) backoff_ms = 2000;
             }
         }
-        if (g_shutdown) {
+        if (bus_is_shutdown()) {
             if (fd >= 0) close(fd);
             break;
         }
@@ -703,10 +813,10 @@ static void* connector_main(void* arg) {
         pthread_mutex_unlock(&g_lock);
         pthread_mutex_unlock(&g_sock_write);
 
-        while (!g_shutdown) {
+        for (;;) {
             bool still_current;
             pthread_mutex_lock(&g_lock);
-            still_current = (g_client_fd == fd && g_client_gen == gen);
+            still_current = !g_shutdown && (g_client_fd == fd && g_client_gen == gen);
             pthread_mutex_unlock(&g_lock);
             if (!still_current) break;
 
@@ -719,12 +829,14 @@ static void* connector_main(void* arg) {
         }
         release_connection(fd, gen);
 
-        if (!g_shutdown) {
+        if (!bus_is_shutdown()) {
             LOG_INFO(LOG_MODULE, "disconnect detected; will reconnect");
         }
     }
 
+    pthread_mutex_lock(&g_lock);
     g_connector_up = false;
+    pthread_mutex_unlock(&g_lock);
     LOG_INFO(LOG_MODULE, "connector thread exiting");
     return NULL;
 }
@@ -738,11 +850,13 @@ static void* connector_main(void* arg) {
  * ============================================================ */
 #define BUS_MAX_TICK_CBS 8
 static pthread_mutex_t g_tick_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile bus_tick_cb_t g_tick_cb = NULL;
+static bus_tick_cb_t g_tick_cb = NULL;
 static bus_tick_cb_t g_extra_ticks[BUS_MAX_TICK_CBS];
 
 void bus_set_periodic_tick(bus_tick_cb_t cb) {
+    pthread_mutex_lock(&g_tick_lock);
     g_tick_cb = cb;
+    pthread_mutex_unlock(&g_tick_lock);
 }
 
 void bus_add_periodic_tick(bus_tick_cb_t cb) {
@@ -777,18 +891,19 @@ void bus_remove_periodic_tick(bus_tick_cb_t cb) {
 static void* timer_main(void* arg) {
     (void)arg;
     LOG_INFO(LOG_MODULE, "timer thread started (1 s interval)");
-    while (!g_shutdown) {
-        usleep(1000 * 1000);   /* 1 second */
-        if (g_shutdown) break;
+    while (!bus_is_shutdown()) {
+        wait_or_stop(1000);
+        if (bus_is_shutdown()) break;
 
         /* Fire registered periodic ticks.  Callbacks run on timer
          * thread; expected to be cheap (no blocking I/O). */
-        bus_tick_cb_t cb = g_tick_cb;
-        if (cb) cb();
+        bus_tick_cb_t cb;
         bus_tick_cb_t extra[BUS_MAX_TICK_CBS];
         pthread_mutex_lock(&g_tick_lock);
+        cb = g_tick_cb;
         memcpy(extra, g_extra_ticks, sizeof(extra));
         pthread_mutex_unlock(&g_tick_lock);
+        if (cb) cb();
         for (int i = 0; i < BUS_MAX_TICK_CBS; i++) {
             if (extra[i]) extra[i]();
         }
@@ -798,7 +913,9 @@ static void* timer_main(void* arg) {
 #endif
 
     }
+    pthread_mutex_lock(&g_lock);
     g_timer_up = false;
+    pthread_mutex_unlock(&g_lock);
     LOG_INFO(LOG_MODULE, "timer thread exiting");
     return NULL;
 }
@@ -863,19 +980,24 @@ static int bus_install_signal_policy(void)
 static void disconnect_for_shutdown(void) {
     int fd;
     uint32_t gen;
-    /* Wake a blocked sender first, without freeing its descriptor. Retirement
-     * waits for the frame lock; the connector closes after its last read. */
+    /* Set g_shutdown and wake blocked senders/waiters atomically under g_lock
+     * before retiring the published fd under the normal lock order. */
     pthread_mutex_lock(&g_lock);
+    g_shutdown = true;
     fd = g_client_fd;
     gen = g_client_gen;
     if (fd >= 0) shutdown(fd, SHUT_RDWR);
     pthread_cond_broadcast(&g_cond);
+    pthread_cond_broadcast(g_stop_cond.active);
     pthread_mutex_unlock(&g_lock);
     if (fd >= 0) disconnect_current_fd_if_matches(fd, gen, "shutdown");
 }
 
 hook_result_t bus_init(void) {
-    if (g_connector_up || g_writer_up || g_timer_up) return HOOK_ERR_BUSY;
+    pthread_mutex_lock(&g_lock);
+    bool busy = g_connector_up || g_writer_up || g_timer_up;
+    pthread_mutex_unlock(&g_lock);
+    if (busy) return HOOK_ERR_BUSY;
 
     /* A peer reset during initial sync must not terminate dio_manager. Every
      * hook socket uses flags=0 because QNX io-pkt rejects MSG_NOSIGNAL, so the
@@ -890,44 +1012,57 @@ hook_result_t bus_init(void) {
         return HOOK_ERR_INIT;
     }
 
-    /* Do NOT memset g_types here: lazy module registration calls bus_on()
-     * before bus_init runs.  BSS zero-init already guarantees clean state. */
+    /* Do NOT memset g_types or reset g_pub_seq/pending ring entries here: lazy
+     * module registration calls bus_on() before bus_init runs, and a failed
+     * bus_init retry may already have cached/queued sticky frames whose
+     * pub_seq must stay strictly monotonic. */
     pthread_mutex_lock(&g_lock);
-    g_ring_head = 0;
-    g_ring_tail = 0;
-    g_ring_count = 0;
-    pthread_mutex_unlock(&g_lock);
-    g_tx_seq = 1;
+    int cond_rc = alt_condition_init(&g_stop_cond);
+    if (g_tx_seq == 0) g_tx_seq = 1;
     g_shutdown = false;
+    g_connector_up = true;
+    pthread_mutex_unlock(&g_lock);
+    if (cond_rc != 0) LOG_WARN(LOG_MODULE, "monotonic condition unavailable rc=%d", cond_rc);
     g_bus_owner_pid = (int)getpid();     /* fork children must NOT tear this bus down (see bus_shutdown) */
 
-    g_connector_up = true;
     if (pthread_create(&g_connector_tid, NULL, connector_main, NULL) != 0) {
         LOG_ERROR(LOG_MODULE, "connector pthread_create failed");
+        pthread_mutex_lock(&g_lock);
         g_connector_up = false;
+        pthread_mutex_unlock(&g_lock);
         spa_signal_guard_restore(&g_signal_guard);
         return HOOK_ERR_INIT;
     }
     g_connector_created = true;
 
+    pthread_mutex_lock(&g_lock);
     g_writer_up = true;
+    pthread_mutex_unlock(&g_lock);
     if (pthread_create(&g_writer_tid, NULL, writer_main, NULL) != 0) {
         LOG_ERROR(LOG_MODULE, "writer pthread_create failed");
+        pthread_mutex_lock(&g_lock);
         g_writer_up = false;
+        pthread_mutex_unlock(&g_lock);
         /* unwind the connector we already started (joinable → must join) */
-        g_shutdown = true;
         disconnect_for_shutdown();
         pthread_join(g_connector_tid, NULL);
         g_connector_created = false;
+        pthread_mutex_lock(&g_lock);
+        g_shutdown = false; /* allow producers to keep caching sticky state before init retry */
+        pthread_mutex_unlock(&g_lock);
         spa_signal_guard_restore(&g_signal_guard);
         return HOOK_ERR_INIT;
     }
     g_writer_created = true;
 
+    pthread_mutex_lock(&g_lock);
     g_timer_up = true;
+    pthread_mutex_unlock(&g_lock);
     if (pthread_create(&g_timer_tid, NULL, timer_main, NULL) != 0) {
         LOG_ERROR(LOG_MODULE, "timer pthread_create failed");
+        pthread_mutex_lock(&g_lock);
         g_timer_up = false;
+        pthread_mutex_unlock(&g_lock);
         /* Non-fatal: bus still works; only route debounce tick is degraded. */
     } else {
         g_timer_created = true;
@@ -947,33 +1082,47 @@ void bus_shutdown(void) {
         return;
     }
 
-    g_shutdown = true;
-
-    /* 1. Shutdown the socket to wake recv/send, then retire it. The connector
-     *    owns close(), and the queue condition wakes an idle writer. */
+    /* 1. Mark shutdown under g_lock, wake recv/send and waiters, then retire
+     *    the socket. The connector owns close(). */
     disconnect_for_shutdown();
 
     /* 2. QNX 6.5 has no portable timed pthread_join.  Wait for each thread's
      * terminal flag first, exactly like the stream-111 reaper.  Never enter an
      * unbounded join from an ELF destructor: a wedged socket/stock callback
      * must not keep dio_manager alive until SI's 60 s watchdog fires. */
-    while (waited_ms < BUS_SHUTDOWN_WAIT_MS &&
-           ((g_connector_created && g_connector_up) ||
-            (g_writer_created && g_writer_up) ||
-            (g_timer_created && g_timer_up))) {
+    for (;;) {
+        bool conn_up, writ_up, tim_up;
+        pthread_mutex_lock(&g_lock);
+        conn_up = g_connector_up;
+        writ_up = g_writer_up;
+        tim_up  = g_timer_up;
+        pthread_mutex_unlock(&g_lock);
+        if (waited_ms >= BUS_SHUTDOWN_WAIT_MS ||
+            !((g_connector_created && conn_up) ||
+              (g_writer_created && writ_up) ||
+              (g_timer_created && tim_up))) {
+            break;
+        }
         usleep(10 * 1000);
         waited_ms += 10;
     }
 
-    if (g_connector_created && !g_connector_up) {
+    bool conn_up, writ_up, tim_up;
+    pthread_mutex_lock(&g_lock);
+    conn_up = g_connector_up;
+    writ_up = g_writer_up;
+    tim_up  = g_timer_up;
+    pthread_mutex_unlock(&g_lock);
+
+    if (g_connector_created && !conn_up) {
         pthread_join(g_connector_tid, NULL);
         g_connector_created = false;
     }
-    if (g_writer_created && !g_writer_up) {
+    if (g_writer_created && !writ_up) {
         pthread_join(g_writer_tid, NULL);
         g_writer_created = false;
     }
-    if (g_timer_created && !g_timer_up) {
+    if (g_timer_created && !tim_up) {
         pthread_join(g_timer_tid, NULL);
         g_timer_created = false;
     }
@@ -1004,6 +1153,8 @@ void bus_shutdown(void) {
     for (i = 0; i < MAX_TYPES; i++) {
         if (g_types[i].has_last) frame_dispose(&g_types[i].last);
         g_types[i].has_last = false;
+        g_types[i].overflow_dropped = false;
+        g_types[i].replayed = false;
     }
     pthread_mutex_unlock(&g_lock);
 

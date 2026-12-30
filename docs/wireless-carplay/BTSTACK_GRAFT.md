@@ -183,6 +183,9 @@ fails, CarPlay is not affected.
 One RFCOMM link is active at a time, whichever application it belongs to, so
 the frame's service byte tells the daemon who is calling. The extra ACL hold is
 only for CarPlay, which drops the hands-free link; Android Auto keeps it.
+A link that never finishes closing only blocks its own channel: the CarPlay, the
+Android Auto and the outbound channel each have their own retired state and
+transmit buffer.
 
 Static checks in `build_offline.py` verify the original digest, displaced
 instruction, PHDR gap, code/state nonoverlap, ARM branch range and destination,

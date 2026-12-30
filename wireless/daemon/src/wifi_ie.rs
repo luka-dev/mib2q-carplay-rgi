@@ -1199,14 +1199,14 @@ impl MlanParkController {
             if self.media_up_ticks >= MLAN_PARK_SETTLE_TICKS {
                 self.media_up_ticks = 0;
                 self.session_handled = true;
-                self.recheck_after_reset = false;
                 return MlanParkAction::ParkIfUp;
             }
             return MlanParkAction::None;
         }
         self.media_up_ticks = 0;
         self.session_handled = false;
-        self.recheck_after_reset = false;
+        // A short idle interval during wake does not establish mlan0's state.
+        // Keep the recheck until inspection completes or we restore the interface.
         // Even if `enabled` was later turned off, restore any persisted park.
         if !self.parked_by_us || !restore_quiet {
             self.media_down_ticks = 0;
@@ -1234,6 +1234,8 @@ impl MlanParkController {
     }
 
     pub(crate) fn on_park_result(&mut self, parked: bool, timed_out: bool) {
+        // abort_park has no result and must leave a pending wake check armed.
+        self.recheck_after_reset = false;
         if timed_out {
             self.disabled_on_error = true;
             return;
@@ -1254,6 +1256,7 @@ impl MlanParkController {
         }
         if confirmed_done {
             self.parked_by_us = false;
+            self.recheck_after_reset = false;
             self.restore_failures = 0;
             self.restore_backoff_ticks = 0;
             return;
@@ -3370,6 +3373,134 @@ mlan0: flags=8842<BROADCAST,DUPLEX,RUNNING,SIMPLEX,MULTICAST> mtu 1500
         assert!(is_mlan0_absent_error("ifconfig: SIOCGIFFLAGS mlan0: No such device\n"));
         assert!(is_mlan0_absent_error("ifconfig: mlan0: Device does not exist"));
         assert!(!is_mlan0_absent_error("ifconfig: permission denied"));
+    }
+
+    /// Drive both controllers in the order used by monitor_on_qnx_with_signals.
+    /// Supply passive snapshots and assume successful BSS/IE recovery on RecoverNow.
+    struct WakeMonitor {
+        watcher: PassiveUapWatcher,
+        park: MlanParkController,
+        snap: PassiveUapSnapshot,
+        tick: u64,
+        ready: bool,
+    }
+
+    impl WakeMonitor {
+        fn streaming() -> Self {
+            let snap = PassiveUapSnapshot {
+                iface: Some(UapIfaceState { up: true, ifindex: 3 }),
+                ..Default::default()
+            };
+            let mut monitor = Self {
+                watcher: PassiveUapWatcher::new(snap),
+                park: MlanParkController::new(true, false),
+                snap,
+                tick: 0,
+                ready: true,
+            };
+            assert_eq!(monitor.step(true).1, MlanParkAction::None);
+            assert_eq!(monitor.step(true).1, MlanParkAction::ParkIfUp);
+            monitor.park.on_park_result(true, false);
+            monitor
+        }
+
+        fn step(&mut self, media: bool) -> (PassiveUapAction, MlanParkAction) {
+            self.tick += 1;
+            let obs = self.watcher.observe(self.snap, self.tick, media);
+            if matches!(
+                obs,
+                PassiveUapAction::Pause { .. }
+                    | PassiveUapAction::DeferWhileStreaming { reason: Some(_), .. }
+                    | PassiveUapAction::Settling { reason: Some(_), .. }
+                    | PassiveUapAction::RecoverNow { reason: Some(_), .. }
+            ) {
+                self.park.on_uap_reset();
+            }
+            let steady = matches!(obs, PassiveUapAction::Steady { .. });
+            let up = self.snap.iface.is_some_and(|iface| iface.up);
+            let action = self.park.step(media, self.snap.standby, up && self.ready && steady, steady);
+            match obs {
+                PassiveUapAction::Pause { pause_bss: true, .. }
+                | PassiveUapAction::Settling { .. } => self.ready = false,
+                PassiveUapAction::RecoverNow { .. } => self.ready = true,
+                _ => {}
+            }
+            (obs, action)
+        }
+
+        fn wake(&mut self) {
+            self.snap.standby = true;
+            assert!(matches!(self.step(false), (PassiveUapAction::Pause { .. }, MlanParkAction::None)));
+            assert!(!self.park.should_restore_on_shutdown(true));
+            self.snap.standby = false;
+            self.snap.standby_wake_epoch += 1;
+            for _ in 0..SETTLE_TICKS_STANDBY_WAKE {
+                assert!(matches!(self.step(false), (PassiveUapAction::Settling { .. }, MlanParkAction::None)));
+            }
+            assert!(matches!(self.step(false), (PassiveUapAction::RecoverNow { .. }, MlanParkAction::None)));
+            assert!(self.park.should_restore_on_shutdown(false));
+        }
+    }
+
+    #[test]
+    fn mlan_wake_rechecks_once_after_short_idle_and_restores_after_long_idle() {
+        let mut missed = Vec::new();
+        for idle in [0, 1, 11, 12, 13] {
+            for flags in ["<UP,BROADCAST>", "<BROADCAST>"] {
+                let mut m = WakeMonitor::streaming();
+                m.wake();
+                let mut status = parse_mlan0_ifconfig(&format!("mlan0: flags=0{flags}"));
+                assert_ne!(status, MlanStatus::Unknown);
+                for tick in 1..=idle {
+                    let (obs, action) = m.step(false);
+                    assert!(matches!(obs, PassiveUapAction::Steady { .. }));
+                    if tick == 12 {
+                        assert_eq!(action, MlanParkAction::RestoreIfDown);
+                        // Already UP or successfully restored by ifconfig.
+                        status = MlanStatus::Up;
+                        m.park.on_restore_result(true, false);
+                    } else {
+                        assert_eq!(action, MlanParkAction::None);
+                    }
+                }
+                assert_eq!(m.park.should_restore_on_shutdown(false), idle < 12);
+                assert_eq!(m.step(true).1, MlanParkAction::None);
+                let action = m.step(true).1;
+                eprintln!("wake: idle={idle}, flags={flags}, second active tick={action:?}");
+                if action != MlanParkAction::ParkIfUp {
+                    missed.push((idle, flags, action));
+                    continue;
+                }
+                // DOWN produces a no-op result. Ownership must survive it.
+                m.park.on_park_result(status == MlanStatus::Up, false);
+                for _ in 0..12 {
+                    assert_eq!(m.step(true).1, MlanParkAction::None);
+                }
+                assert!(m.park.should_restore_on_shutdown(false));
+                assert!(!m.park.should_restore_on_shutdown(true));
+            }
+        }
+        assert!(missed.is_empty(), "missing mlan0 rechecks: {missed:?}");
+    }
+
+    #[test]
+    fn mlan_wake_preserves_recheck_on_stream_abort_but_not_ordinary_media_blips() {
+        let mut m = WakeMonitor::streaming();
+        assert_eq!(m.step(false).1, MlanParkAction::None);
+        for _ in 0..4 {
+            assert_eq!(m.step(true).1, MlanParkAction::None);
+        }
+        m.wake();
+        assert_eq!(m.step(true).1, MlanParkAction::None);
+        assert_eq!(m.step(true).1, MlanParkAction::ParkIfUp);
+        // UP readback, then media ends before the down command is issued.
+        m.park.abort_park();
+        assert_eq!(m.step(false).1, MlanParkAction::None);
+        assert_eq!(m.step(true).1, MlanParkAction::None);
+        assert_eq!(m.step(true).1, MlanParkAction::ParkIfUp);
+        m.park.on_park_result(false, true);
+        assert!(m.park.is_parked());
+        assert!(!m.park.should_restore_on_shutdown(false));
     }
 
     #[test]

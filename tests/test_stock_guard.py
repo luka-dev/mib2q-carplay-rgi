@@ -140,14 +140,31 @@ class StockGuardTests(unittest.TestCase):
         sp_at = real_si_stock.index(self.sg.SI_SWITCHPORT_ANCHOR)
         for torn_off, torn_word in (
             (rearm_pos - 28, self.sg.SI_REARM_FLAG_NEW[:4]),
+            (rearm_pos - 24, self.sg.SI_REARM_FLAG_NEW[4:8]),
+            (rearm_pos - 20, self.sg.SI_REARM_FLAG_NEW[8:12]),
+            (sp_at + self.sg.SI_SWITCHPORT_SETUP_REL + 0, self.sg.SI_SWITCHPORT_SETUP_NEW[0:4]),
+            (sp_at + self.sg.SI_SWITCHPORT_SETUP_REL + 4, self.sg.SI_SWITCHPORT_SETUP_NEW[4:8]),
+            (sp_at + self.sg.SI_SWITCHPORT_SETUP_REL + 8, self.sg.SI_SWITCHPORT_SETUP_NEW[8:12]),
             (sp_at + self.sg.SI_SWITCHPORT_SETUP_REL + 12, self.sg.SI_SWITCHPORT_SETUP_NEW[12:16]),
             (sp_at + 0x110, self.sg.SI_SWITCHPORT_SITES[2][2][:4]),
+            (sp_at + 0x114, self.sg.SI_SWITCHPORT_SITES[2][2][4:]),
+            (sp_at + 0x288, self.sg.SI_SWITCHPORT_SITES[8][2][:4]),
             (sp_at + 0x28c, self.sg.SI_SWITCHPORT_SITES[8][2][4:]),
         ):
             torn = bytearray(real_si_stock)
             torn[torn_off:torn_off + 4] = torn_word
             self.assertFalse(self._check('smartphone_integrator', bytes(torn), bytes(torn)))
             self.assertFalse(self._check('smartphone_integrator', bytes(torn), cur_si))
+        # Untested pure-stock MHI2Q variants (same anchor, shifted branch or different setup reg)
+        # must NOT false-positive as already patched!
+        sim_shifted = bytearray(real_si_stock)
+        sim_shifted[sp_at + 0x15c:sp_at + 0x160] = b'\xc3\xff\xff\xea'
+        self.assertFalse(self.sg._si_has_our_patch(bytes(sim_shifted)))
+        self.assertTrue(self._check('smartphone_integrator', bytes(sim_shifted), bytes(sim_shifted)))
+        sim_reg = bytearray(real_si_stock)
+        sim_reg[sp_at + self.sg.SI_SWITCHPORT_SETUP_REL:sp_at + self.sg.SI_SWITCHPORT_SETUP_REL + 4] = b'\x0c\x22\x9f\xe5'
+        self.assertFalse(self.sg._si_has_our_patch(bytes(sim_reg)))
+        self.assertTrue(self._check('smartphone_integrator', bytes(sim_reg), bytes(sim_reg)))
         # Unknown path fails closed
         self.assertFalse(self._check('unknown_binary', elf, elf))
 
@@ -249,12 +266,15 @@ class StockGuardTests(unittest.TestCase):
             self.assertEqual(out.read_bytes(), real_si_stock)
             out.unlink()
             # Legacy backup with SWDL-replaced live binary (different train) must NOT repair
+            # and must NOT delete a pre-existing output file.
             other_live = bytearray(real_si_stock)
             other_live[-1] ^= 0xFF
             p.write_bytes(bytes(other_live))
+            out.write_bytes(b'KEEP_EXISTING')
             self.assertFalse(self.sg.is_legacy_si_stock(str(p)))
             self.assertFalse(self.sg.repair_legacy_si_stock(str(p), str(out)))
-            self.assertFalse(out.exists())
+            self.assertEqual(out.read_bytes(), b'KEEP_EXISTING')
+            out.unlink()
             # Full SI saved as .carplay-stock must NOT be treated as legacy-repairable
             bak.write_bytes(real_si_full)
             p.write_bytes(cur_si)

@@ -131,8 +131,13 @@ void platform_ensure_focus(void) {
     /* macOS dev path: no dmdt/display-manager routing. */
 }
 
-void platform_check_and_recover_window(void) {
+int platform_check_and_recover_window(void) {
     /* macOS dev path: no displaymanager binding to lose, no-op. */
+    return 0;
+}
+
+int platform_surface_ready(void) {
+    return 1;
 }
 
 void platform_release_displayable(void) {

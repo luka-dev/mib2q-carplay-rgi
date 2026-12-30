@@ -235,6 +235,95 @@ public final class CarplayBus {
         synchronized (lock) { listeners[type] = null; }
     }
 
+    private static boolean isProtectedStateCommand(int type, byte[] payload, int off, int len) {
+        if (type == CMD_CURSOR_STATE) return len >= 1 && (payload[off] & 0x01) == 0; /* HIDE */
+        return type == CMD_ALT_ZONE || type == CMD_ALT_RGI || type == CMD_ALT_CFG
+            || type == CMD_UPMIX || type == CMD_SPATIAL || type == CMD_AUDIO_CFG
+            || type == CMD_TEL;
+    }
+
+    /** Purge queued CMD_PINCH_INPUT frames from the current connection whose 4-byte
+     *  HID token no longer matches activeToken so obsolete gestures cannot starve a
+     *  replacement phone on the same socket. */
+    public void dropStalePinchInputs(int generation, int activeToken) {
+        if (generation == 0) return;
+        synchronized (writeLock) {
+            int kept = 0;
+            for (int i = 0; i < writeCount; i++) {
+                int idx = (writeHead + i) % WRITE_QUEUE_CAPACITY;
+                PendingWrite p = writeQueue[idx];
+                writeQueue[idx] = null;
+                if (p != null && p.generation == generation && p.type == CMD_PINCH_INPUT
+                        && p.packet.length == HEADER_SIZE + 13) {
+                    int tok = getBE32(p.packet, HEADER_SIZE);
+                    if (tok != activeToken) continue;
+                }
+                writeQueue[(writeHead + kept) % WRITE_QUEUE_CAPACITY] = p;
+                kept++;
+            }
+            writeCount = kept;
+            writeTail = (writeHead + kept) % WRITE_QUEUE_CAPACITY;
+        }
+    }
+
+    /* Called only on a full ring under writeLock. A move without its press
+     * is ignored by pinch.c. Prefer losing a keepalive, obsolete-token pinch,
+     * intermediate position, or replaceable traffic over breaking a gesture or
+     * dropping one-shot state commands (cursor HIDE, ALT_ZONE, ALT_RGI).
+     * Audio ACKs still take highest precedence. */
+    private int evictionIndex(int type, byte[] payload, int len) {
+        int move = -1, replaceable = -1, protectedState = -1, press = -1, pressEdge = -1, edge = -1;
+        int previousMove = -1, superseded = -1, stalePinch = -1;
+        int incoming = type == CMD_PINCH_INPUT && len == 13 ? payload[4] : -1;
+        int incomingToken = incoming >= 0 ? getBE32(payload, 0) : 0;
+        boolean incomingProtected = isProtectedStateCommand(type, payload, 0, len);
+        for (int i = 0; i < writeCount; i++) {
+            PendingWrite p = writeQueue[(writeHead + i) % WRITE_QUEUE_CAPACITY];
+            if (p == null) return i;
+            if (p.type == CMD_AUDIO_TYPE_ACK) continue;
+            if (p.type != CMD_PINCH_INPUT || p.packet.length != HEADER_SIZE + 13) {
+                if (isProtectedStateCommand(p.type, p.packet, HEADER_SIZE, p.packet.length - HEADER_SIZE)) {
+                    if (protectedState < 0) protectedState = i;
+                } else if (replaceable < 0) {
+                    replaceable = i;
+                }
+                continue;
+            }
+            if (incoming >= 0 && getBE32(p.packet, HEADER_SIZE) != incomingToken) {
+                if (stalePinch < 0) stalePinch = i;
+                continue;
+            }
+            int op = p.packet[HEADER_SIZE + 4];
+            if (op == 3) return i;  // redundant heartbeat
+            if (op == 2) {
+                if (move < 0) move = i;
+                if (superseded < 0) superseded = previousMove;
+                previousMove = i;
+            } else {
+                previousMove = -1;
+                if (edge < 0) edge = i;
+                if (op == 1 && pressEdge < 0) pressEdge = i;
+                press = op == 1 ? i : -1;
+            }
+        }
+        if (stalePinch >= 0) return stalePinch;
+        if (incoming == 3) return -1; // keep the last real position
+        if (superseded >= 0) return superseded;
+        if (incoming == 2 && previousMove >= 0) return previousMove;
+        if (replaceable >= 0) return replaceable;
+        if (move >= 0 && (incoming == 0 || type == CMD_AUDIO_TYPE_ACK || incomingProtected)) return move;
+        // Only gesture boundaries, protected state commands and ACKs remain.
+        if (incoming == 0) return press;
+        // Never let protected state evict an orphan lift for an already-delivered press.
+        if (incomingProtected) return pressEdge;
+        if (type == CMD_AUDIO_TYPE_ACK) {
+            if (edge >= 0) return edge;
+            if (protectedState >= 0) return protectedState;
+            return 0;
+        }
+        return -1;
+    }
+
     /* caller holds lock (and verified running && out != null) */
     private boolean enqueueLocked(int type, int flags, byte[] payload, int len, int generation) {
         byte[] packet = new byte[HEADER_SIZE + len];
@@ -265,17 +354,8 @@ public final class CarplayBus {
             PendingWrite pending = new PendingWrite();
             putBE32(packet, 4, txSeq++);
             if (writeCount == WRITE_QUEUE_CAPACITY) {
-                /* Prefer evicting the oldest non-ACK frame so CMD_AUDIO_TYPE_ACK cannot
-                 * be starved behind cursor/telemetry bursts and stall AudioStreamPrepare. */
-                int evictPos = 0;
-                for (int i = 0; i < writeCount; i++) {
-                    int idx = (writeHead + i) % WRITE_QUEUE_CAPACITY;
-                    PendingWrite cand = writeQueue[idx];
-                    if (cand == null || cand.type != CMD_AUDIO_TYPE_ACK) {
-                        evictPos = i;
-                        break;
-                    }
-                }
+                int evictPos = evictionIndex(type, payload, len);
+                if (evictPos < 0) return false;
                 int evictIdx = (writeHead + evictPos) % WRITE_QUEUE_CAPACITY;
                 PendingWrite dropped = writeQueue[evictIdx];
                 for (int i = evictPos; i > 0; i--) {
@@ -378,6 +458,15 @@ public final class CarplayBus {
 
     public boolean sendBinary(int type, byte[] payload) {
         return send(type, FLAG_BINARY, payload, payload == null ? 0 : payload.length);
+    }
+
+    /** A subscription belongs only to the hook that requested it. Check and
+     *  enqueue under the same lock so a replacement cannot inherit the reply. */
+    public boolean sendBinaryForGeneration(int generation, int type, byte[] payload) {
+        synchronized (lock) {
+            if (generation == 0 || generation != connectionGeneration || !running || out == null) return false;
+            return sendBinary(type, payload);
+        }
     }
 
     /* ---- text payload parser (hook -> Java "key:type:val\n" frames) ---- */
