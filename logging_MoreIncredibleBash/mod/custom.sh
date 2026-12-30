@@ -578,8 +578,9 @@ redact() {
     BEGIN {
         sq = sprintf("%c", 39)
         MAC = hex(2) "[:-]" hex(2) "[:-]" hex(2) "[:-]" hex(2) "[:-]" hex(2) "[:-]" hex(2)
-        H14 = "[0-9A-Fa-f][0-9A-Fa-f]?[0-9A-Fa-f]?[0-9A-Fa-f]?"
-        IPV6 = "(" H14 "(:" H14 ")*::(" H14 "(:" H14 ")*)?|" H14 ":" H14 ":" H14 ":" H14 ":" H14 ":" H14 ":" H14 ":" H14 ")(%[A-Za-z0-9_.-]+)?"
+        # "+" and not hex(1) hex(1)"?"...: mawk 1.3.4 stops a match early after such a chain of "?".
+        HEXS = "[0-9A-Fa-f]+"
+        IPV6 = "(" HEXS "(:" HEXS ")*::(" HEXS "(:" HEXS ")*)?|" HEXS ":" HEXS ":" HEXS ":" HEXS ":" HEXS ":" HEXS ":" HEXS ":" HEXS ")(%[A-Za-z0-9_.-]+)?"
         HEX12 = hex(12)
         UDID = hex(8) "-" hex(16)
         VIN = ""; for (i = 0; i < 17; i++) VIN = VIN "[A-HJ-NPR-Z0-9]"
