@@ -192,11 +192,16 @@ redact() {
                 rest = substr(rest, RSTART + RLENGTH)
             }
         }
-        # AirPlay sloginfo: "session started: From=<Owner> D=0x..."
+        # AirPlay sloginfo: "session started: From=<Owner> D=0x<12-hex-MAC>"
         if (index(s, "From=") && match(s, /From=[^ \t].*[ \t](D=0x|A=[0-9])/)) {
             rest = substr(s, RSTART + 5, RLENGTH - 5)
             sub(/[ \t]+(D=0x|A=[0-9]).*$/, "", rest)
             learn_raw("name", rest)
+        }
+        if (index(s, "D=0x") && match(s, /(^|[ \t])D=0x[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]([^0-9A-Fa-f]|$)/)) {
+            v = substr(s, RSTART, RLENGTH)
+            sub(/^.*D=0x/, "", v); sub(/[^0-9A-Fa-f].*$/, "", v)
+            if (!shared(digits(v))) { macs[digits(v)] = 1; nmacs++ }
         }
         # Java handover: "plugged device (<usbName>) != active wireless device (<actName>);"
         if (index(s, "plugged device (") && index(s, ") != active wireless device (")) {
@@ -329,7 +334,7 @@ redact() {
     }
     # Structured in-place masking (handles short <4-char names/SSIDs, spaces, nested parens, shell quotes).
     function clean_structured(s,   p1, p2, pre, mid, post, v, rep, rest, out, q) {
-        # AirPlay sloginfo: From=<Owner> D=0x...
+        # AirPlay sloginfo: From=<Owner> D=0x<12-hex-MAC>
         if (index(s, "From=") && match(s, /From=[^ \t].*[ \t](D=0x|A=[0-9])/)) {
             pre = substr(s, 1, RSTART + 4)
             rest = substr(s, RSTART + 5)
@@ -338,6 +343,15 @@ redact() {
                 rep = learn_raw("name", v)
                 if (rep != "") s = pre rep substr(rest, RSTART)
             }
+        }
+        if (index(s, "D=0x") && match(s, /(^|[ \t])D=0x[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]([^0-9A-Fa-f]|$)/)) {
+            pre = substr(s, 1, RSTART - 1)
+            mid = substr(s, RSTART, RLENGTH)
+            post = substr(s, RSTART + RLENGTH)
+            p1 = index(mid, "D=0x") + 4
+            v = substr(mid, p1, 12)
+            if (!shared(digits(v)))
+                s = pre substr(mid, 1, p1 - 1) id("mac", digits(v)) substr(mid, p1 + 12) post
         }
         # Java handover: plugged device (<v1>) != active wireless device (<v2>);
         if (index(s, "plugged device (") && index(s, ") != active wireless device (")) {
@@ -540,6 +554,9 @@ redact() {
         if (index(s, "-") && s ~ /[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]-[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]/)
             s = swap(s, UDID, "udid")
         if (s ~ /[A-Z0-9][0-9][0-9][0-9][0-9][0-9]/) s = swap(s, VIN, "vin")
+        if (s ~ /VIN=|IMSI=|IMEI=|imsi=|imei=/) {
+            s = drop(s, "(-D[A-Za-z0-9_.-]*[.](VIN|IMSI|IMEI)|(^|[^A-Za-z])(IMSI|IMEI|imsi|imei))\"?[ \t]*[:=][ \t]*[\"\047]?", "", 0)
+        }
         if (index(s, "@")) s = swap(s, "[A-Za-z0-9._%-]+@[A-Za-z0-9-]+[.][A-Za-z][A-Za-z.]+", "mail")
         if (index(s, "+")) s = swap(s, "[+][1-9][0-9]+", "tel")
         if (s ~ /[Ss]erial|SERIAL/) {
@@ -621,6 +638,8 @@ run wireless_daemon.txt pidin -p wireless-daemon arguments
     uaputl -i uap0 sys_cfg_bss_status 2>&1 || true
     echo "=== sta_list ==="
     uaputl -i uap0 sta_list 2>&1 || true
+    echo "=== getlog ==="
+    uaputl -i uap0 getlog 2>&1 || true
     echo "=== sys_cfg_custom_ie ==="
     uaputl -i uap0 sys_cfg_custom_ie 2>&1 || true
     echo "=== sys_config (PSK redacted) ==="
@@ -631,15 +650,15 @@ run_timed 5 uap0_netstat.txt netstat -I uap0 -i
 run_timed 5 mlan0_status.txt wpa_cli -p /var/run/wpa_supplicant -i mlan0 status
 run_timed 5 mlan0_networks.txt wpa_cli -p /var/run/wpa_supplicant -i mlan0 list_networks
 # Active radio power/802.11d probes: require a fresh, successful, parseable
-# netstat -an snapshot confirming no active AirPlay :7000 session (fail-closed
+# netstat -an snapshot confirming no active AirPlay :5000/:7000 session (fail-closed
 # when idle status is unknown) to avoid stacking SD8787 commands during streaming (#205).
 run_timed 5 uap0_idle_netstat.txt netstat -an
 if [ ! -s "$OUT/uap0_idle_netstat.txt" ] \
     || grep -Eq '\(exit |timed out after ' "$OUT/uap0_idle_netstat.txt" \
     || ! grep -Eq '^(tcp|udp|Active|Proto)' "$OUT/uap0_idle_netstat.txt"; then
     echo "skipped: idle status unknown (fresh netstat unavailable or unparseable)" > "$OUT/uap0_radio_diag.txt"
-elif grep -Eq '(\.|:)7000[[:space:]].*ESTABLISHED' "$OUT/uap0_idle_netstat.txt"; then
-    echo "skipped: active AirPlay session on :7000" > "$OUT/uap0_radio_diag.txt"
+elif grep -Eq '(\.|:)(5000|7000)[[:space:]].*ESTABLISHED' "$OUT/uap0_idle_netstat.txt"; then
+    echo "skipped: active AirPlay session" > "$OUT/uap0_radio_diag.txt"
 else
     run_timed 5 uap0_tx_power.txt uaputl -i uap0 sys_cfg_tx_power
     run_timed 5 uap0_80211d.txt uaputl -i uap0 sys_cfg_80211d

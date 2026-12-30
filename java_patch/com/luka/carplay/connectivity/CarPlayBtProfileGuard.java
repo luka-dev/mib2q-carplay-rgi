@@ -714,7 +714,7 @@ public final class CarPlayBtProfileGuard {
             PendingServiceOp op = (PendingServiceOp) ops.get(i);
             try {
                 dsi.requestConnectService(op.rawAddr, op.bit, op.role);
-                Log.i(TAG, "restored BT service type=" + op.bit + " for former CarPlay peer " + op.norm);
+                Log.w(TAG, "restored BT service type=" + op.bit + " for former CarPlay peer " + op.norm);
             } catch (Throwable t) {
                 Log.w(TAG, "requestConnectService failed: " + t);
             }
@@ -1251,7 +1251,7 @@ public final class CarPlayBtProfileGuard {
         if (blockNow) {
             try {
                 dsi.requestAcceptIncomingServiceRequest(rawAddr, svc, false);
-                Log.i(TAG, "rejected incoming BT service type=" + svc + " for CarPlay peer " + norm);
+                Log.w(TAG, "rejected incoming BT service type=" + svc + " for CarPlay peer " + norm);
             } catch (Throwable t) {
                 Log.w(TAG, "requestAcceptIncomingServiceRequest failed: " + t);
             }
@@ -1885,7 +1885,7 @@ public final class CarPlayBtProfileGuard {
                     collectRestoreOpsLocked(false, lateRestoreOps);
                 }
             }
-            Log.i(TAG, "disconnected BT service type=" + op.bit + " for CarPlay peer " + op.norm);
+            Log.w(TAG, "disconnected BT service type=" + op.bit + " for CarPlay peer " + op.norm);
             executeRestoreOps(dsi, lateRestoreOps);
         }
     }
