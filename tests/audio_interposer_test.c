@@ -2864,6 +2864,44 @@ static void audio_cfg_trims_fixture(void)
     puts("audio_interposer_test: CMD_AUDIO_CFG trims (-3/0/+3 dB), UpMix=Off unity, HBM <450Hz & guard PASS");
 }
 
+static void voice_gain_fixture(void)
+{
+    unsetenv(SPA_AUDIO_VOICE_GAIN_DB_ENV);
+    assert(spa_parse_voice_gain_q13(SPA_AUDIO_VOICE_GAIN_DB_ENV, SPA_VOICE_GAIN_Q13_DEFAULT) == SPA_VOICE_GAIN_Q13_DEFAULT);
+    assert(!setenv(SPA_AUDIO_VOICE_GAIN_DB_ENV, "bogus", 1));
+    assert(spa_parse_voice_gain_q13(SPA_AUDIO_VOICE_GAIN_DB_ENV, SPA_VOICE_GAIN_Q13_DEFAULT) == SPA_VOICE_GAIN_Q13_DEFAULT);
+    assert(!setenv(SPA_AUDIO_VOICE_GAIN_DB_ENV, "5", 1));
+    assert(spa_parse_voice_gain_q13(SPA_AUDIO_VOICE_GAIN_DB_ENV, SPA_VOICE_GAIN_Q13_DEFAULT) == SPA_VOICE_GAIN_Q13_DEFAULT);
+    assert(!setenv(SPA_AUDIO_VOICE_GAIN_DB_ENV, "0", 1));
+    assert(spa_parse_voice_gain_q13(SPA_AUDIO_VOICE_GAIN_DB_ENV, SPA_VOICE_GAIN_Q13_DEFAULT) == SPA_VOICE_GAIN_Q13_UNITY);
+    assert(!setenv(SPA_AUDIO_VOICE_GAIN_DB_ENV, "-3", 1));
+    assert(spa_parse_voice_gain_q13(SPA_AUDIO_VOICE_GAIN_DB_ENV, SPA_VOICE_GAIN_Q13_DEFAULT) == SPA_VOICE_GAIN_Q13_UNITY);
+    assert(!setenv(SPA_AUDIO_VOICE_GAIN_DB_ENV, "30", 1));
+    assert(spa_parse_voice_gain_q13(SPA_AUDIO_VOICE_GAIN_DB_ENV, SPA_VOICE_GAIN_Q13_DEFAULT) == SPA_VOICE_GAIN_Q13_MAX);
+    unsetenv(SPA_AUDIO_VOICE_GAIN_DB_ENV);
+    /* Siri at 0 dB is bit-exact while directions keep their boost. */
+    {
+        int16_t pcm[4] = { 1000, -1000, 32767, -32768 };
+        int siri;
+        assert(!setenv(SPA_AUDIO_EXTERNAL_AMP_ENV, "1", 1));
+        assert(!setenv(SPA_AUDIO_SIRI_GAIN_DB_ENV, "0", 1));
+        (void)spa_audio_config();
+        assert(spa_audio_config_value.voiceGainQ13 == SPA_VOICE_GAIN_Q13_DEFAULT);
+        assert(spa_audio_config_value.siriGainQ13 == SPA_VOICE_GAIN_Q13_UNITY);
+        for (siri = 0; siri < 2; ++siri) {
+            spa_pcm_sink.ann3Handle = siri ? NULL : &phone_device;
+            spa_pcm_sink.ann4Handle = siri ? &phone_device : NULL;
+            assert(snd_pcm_plugin_write(&phone_device, pcm, sizeof(pcm)) == (ssize_t)sizeof(pcm));
+            assert((memcmp(captured_voice, pcm, sizeof(pcm)) == 0) == siri);
+        }
+        spa_pcm_sink.ann4Handle = NULL;
+        unsetenv(SPA_AUDIO_SIRI_GAIN_DB_ENV);
+        spa_audio_config_init_once();
+        assert(spa_audio_config_value.siriGainQ13 == SPA_VOICE_GAIN_Q13_DEFAULT);
+    }
+    puts("audio_interposer_test: AUDIO_VOICE_GAIN_DB (0..+12 dB, default +5) PASS");
+}
+
 static void mic_gain_fixture(void)
 {
     int16_t buf[8];
@@ -4330,6 +4368,7 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && !strcmp(argv[1], "mic-gain")) {
         mic_gain_fixture();
+        voice_gain_fixture();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "sad-512")) {

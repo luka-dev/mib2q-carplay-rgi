@@ -9,6 +9,7 @@ struct cp_media_audio_info {
     unsigned latency_ms;
     int is_alt;
     int is_main_high;
+    int is_speech;       /* main stream set up with audioType=speechRecognition (Siri) */
 };
 /* Atomic snapshot of the active (non-retired) wireless audio stream owning jitter. */
 int cp_media_audio_lookup(void *jitter, struct cp_media_audio_info *out);

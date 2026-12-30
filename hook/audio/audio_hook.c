@@ -232,7 +232,8 @@ typedef struct {
     int stereoLfeAssist;
     int realtimeUpmix;
     uint32_t stereoLfeGainQ15;     /* calibrated 11585 Q15 */
-    uint32_t voiceGainQ13;         /* ann3/ann4 boost in Q13 (+5.0 dB = 14568) */
+    uint32_t voiceGainQ13;         /* ann3 directions boost in Q13 (+5.0 dB = 14568) */
+    uint32_t siriGainQ13;          /* ann4 Siri boost in Q13; follows voiceGainQ13 unless set */
     uint32_t micGainQ13;           /* mic2_dio optional gain in Q13 (default 8192 = 0 dB) */
     spa_soundcheck_config_t soundCheck;
 } spa_audio_config_t;
@@ -284,6 +285,28 @@ static uint32_t spa_parse_mic_gain_q13(void)
     return q13;
 }
 
+static uint32_t spa_parse_voice_gain_q13(const char *name, uint32_t fallback)
+{
+    const char *v = getenv(name);
+    char *end = 0;
+    double db;
+    uint32_t q13;
+
+    if (!v || !v[0]) return fallback;
+    db = strtod(v, &end);
+    if (end == v || *end != '\0' || !isfinite(db)) {
+        LOG_WARN(LOG_MODULE, "audio config: invalid %s='%s'; keeping voiceGainQ13=%u",
+                 name, v, (unsigned)fallback);
+        return fallback;
+    }
+    if (db < 0.05) q13 = SPA_VOICE_GAIN_Q13_UNITY;
+    else if (db >= 12.0) q13 = SPA_VOICE_GAIN_Q13_MAX;
+    else q13 = (uint32_t)floorf(8192.0f * expf((float)(db * 0.11512925464970229)) + 0.5f);
+    LOG_WARN(LOG_MODULE, "audio config: %s='%s' (voiceGainQ13=%u)",
+             name, v, (unsigned)q13);
+    return q13;
+}
+
 static void spa_audio_config_init_once(void)
 {
     const char *modeValue;
@@ -304,6 +327,7 @@ static void spa_audio_config_init_once(void)
     spa_audio_config_value.atmosMode = SPA_ATMOS_DOWNMIX;
     spa_audio_config_value.externalAmp = externalAmp;
     spa_audio_config_value.voiceGainQ13 = SPA_VOICE_GAIN_Q13_UNITY;
+    spa_audio_config_value.siriGainQ13 = SPA_VOICE_GAIN_Q13_UNITY;
     spa_audio_config_value.micGainQ13 = spa_parse_mic_gain_q13();
     spa_soundcheck_default_config(&spa_audio_config_value.soundCheck);
     if (!externalAmp) {
@@ -330,7 +354,10 @@ static void spa_audio_config_init_once(void)
     spa_audio_config_value.stereoLfeAssist = 1;
     spa_audio_config_value.realtimeUpmix = 1;
     spa_audio_config_value.stereoLfeGainQ15 = SPA_STEREO_UPMIX_LFE_Q15_DEFAULT;
-    spa_audio_config_value.voiceGainQ13 = SPA_VOICE_GAIN_Q13_DEFAULT;
+    spa_audio_config_value.voiceGainQ13 = spa_parse_voice_gain_q13(
+        SPA_AUDIO_VOICE_GAIN_DB_ENV, SPA_VOICE_GAIN_Q13_DEFAULT);
+    spa_audio_config_value.siriGainQ13 = spa_parse_voice_gain_q13(
+        SPA_AUDIO_SIRI_GAIN_DB_ENV, spa_audio_config_value.voiceGainQ13);
 
     spa_audio_config_value.atmos = atmos;
     spa_audio_config_value.buffered = spatial || atmos;
@@ -8479,8 +8506,8 @@ HOOK_EXPORT int snd_pcm_open_name(snd_pcm_t **handle, char *name, int mode)
             spa_pcm_sink.ann4Handle = *handle;
             pthread_mutex_unlock(&spa_pcm_sink.lock);
             LOG_INFO(LOG_MODULE,
-                     "audio sink: captured ann4_dio_voice playback handle=%p (voiceGainQ13=%u)",
-                     *handle, (unsigned)spa_audio_config()->voiceGainQ13);
+                     "audio sink: captured ann4_dio_voice playback handle=%p (siriGainQ13=%u)",
+                     *handle, (unsigned)spa_audio_config()->siriGainQ13);
         } else if (!strcmp(name, "tel2_dio_phone")) {
             pthread_mutex_lock(&spa_pcm_sink.lock);
             spa_pcm_sink.tel2Handle = *handle;
@@ -9278,12 +9305,12 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
 
     /* Unrelated stock devices (phone/Siri) never wait for media QSA I/O. */
     {
-        int isVoice = 0;
+        int isVoice = 0, isSiri = 0;
         pthread_mutex_lock(&spa_pcm_sink.lock);
         useBridge = handle && handle == spa_pcm_sink.handle;
         if (!useBridge && handle) {
-            isVoice = (handle == spa_pcm_sink.ann3Handle ||
-                       handle == spa_pcm_sink.ann4Handle);
+            isSiri = handle == spa_pcm_sink.ann4Handle;
+            isVoice = isSiri || handle == spa_pcm_sink.ann3Handle;
             if (isVoice) spa_pcm_sink.voiceLastWriteNs = spa_monotonic_ns();
         }
         if (useBridge && spa_pcm_sink.paramsState != SPA_PCM_PARAMS_READY)
@@ -9293,7 +9320,8 @@ HOOK_EXPORT ssize_t snd_pcm_plugin_write(snd_pcm_t *handle, const void *buffer, 
         if (!useBridge) {
             if (isVoice)
                 return spa_voice_write_boosted(real, handle, buffer, size,
-                                               spa_audio_config()->voiceGainQ13);
+                                               isSiri ? spa_audio_config()->siriGainQ13
+                                                      : spa_audio_config()->voiceGainQ13);
             return real(handle, buffer, size);
         }
     }
@@ -13258,8 +13286,8 @@ static void audio_init(void)
 {
     const spa_audio_config_t *config = spa_audio_config();
     unsigned bit, channels;
-    LOG_WARN(LOG_MODULE, "audio hardware policy: externalAmp=%d voiceGainQ13=%u processing=%s",
-             config->externalAmp, (unsigned)config->voiceGainQ13,
+    LOG_WARN(LOG_MODULE, "audio hardware policy: externalAmp=%d voiceGainQ13=%u siriGainQ13=%u processing=%s",
+             config->externalAmp, (unsigned)config->voiceGainQ13, (unsigned)config->siriGainQ13,
              config->externalAmp ? "external" : "bypass (rate upgrades only)");
     spa_tune(&bit, &channels);
     if (spa_enabled()) {

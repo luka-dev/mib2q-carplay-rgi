@@ -72,6 +72,11 @@
 /* Optional microphone capture gain in dB for mic2_dio (-6..+12 dB, default 0 =
  * bit-exact bypass) with C1 soft-knee clipping protection above -2.5 dBFS. */
 #define SPA_AUDIO_MIC_GAIN_DB_ENV     "AUDIO_MIC_GAIN_DB"
+/* Optional override of the Siri/navigation boost in dB on an external amplifier
+ * (0..+12 dB, default +5; 0 = bit-exact bypass, no limiter). */
+#define SPA_AUDIO_VOICE_GAIN_DB_ENV   "AUDIO_VOICE_GAIN_DB"
+/* Same range for Siri (ann4_dio_voice) alone; unset = follow AUDIO_VOICE_GAIN_DB. */
+#define SPA_AUDIO_SIRI_GAIN_DB_ENV    "AUDIO_SIRI_GAIN_DB"
 
 /* Stereo-to-5.1 SCENE ambience renderer (stereo_upmix.h SPA_STEREO_UPMIX_SCENE,
  * spec §18 item 6).  Always armed on both buffered type-103 and realtime
@@ -97,8 +102,8 @@
  *     peak limiter off).
  * All sample processing below requires AUDIO_EXTERNAL_AMP=1. Internal and
  * unknown amplifiers retain only the 48 kHz announcement / 24 kHz duplex upgrades.
- *   - Voice/navigation announcement gain (ann3_dio_ann + ann4_dio_voice) fixed
- *     at +5.0 dB (14568 in Q13) to match iOS -18.5 LUFS speech to the -13.5 LUFS
+ *   - Voice/navigation announcement gain (ann3_dio_ann + ann4_dio_voice), by default
+ *     +5.0 dB (14568 in Q13) to match iOS -18.5 LUFS speech to the -13.5 LUFS
  *     SoundCheck media target, with a C1 soft-knee limiter above -2.5 dBFS. */
 #define SPA_AUDIO_SCENE_MASK_BLOB_ENV      "AUDIO_SCENE_MASK_BLOB"      /* path, default none */
 #define SPA_AUDIO_SCENE_VOC_BLOB_ENV       "AUDIO_SCENE_VOC_BLOB"       /* path of the vocal net (scene_voc.h), default none = net c's vocal row */

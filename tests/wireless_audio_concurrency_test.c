@@ -345,7 +345,7 @@ int main(void)
         assert(st && st->queue && st->eff_latency == 1000u);
         RTPJitterBufferFree(jitter());
 
-        /* 2) Speech/telephony 80 ms on MainAudio stays untouched at 80 ms. */
+        /* 2) Telephony 80 ms on MainAudio stays untouched at 80 ms. */
         media_mutation_lock();
         ms->audio_format = UINT64_C(1) << 29; ms->audio_latency_ms = 80;
         ms->generation = ++media_generation;
@@ -355,6 +355,17 @@ int main(void)
         st = find(jitter());
         assert(st && st->queue && st->eff_latency == 80u);
         RTPJitterBufferFree(jitter());
+
+        /* 2b) Siri on the same slot raises the floor to 160 ms like AltAudio. */
+        media_mutation_lock();
+        ms->is_speech = 1; ms->generation = ++media_generation;
+        media_mutation_unlock();
+        assert(!RTPJitterBufferInit(jitter(), 24000, 2, 80));
+        assert(test.last_native_latency == 80);
+        st = find(jitter());
+        assert(st && st->queue && st->eff_latency == 160u);
+        RTPJitterBufferFree(jitter());
+        media_mutation_lock(); ms->is_speech = 0; media_mutation_unlock();
 
         /* 3) AltAudio 80 ms raises floor to 160 ms and ignores non-alt cap. */
         media_mutation_lock();

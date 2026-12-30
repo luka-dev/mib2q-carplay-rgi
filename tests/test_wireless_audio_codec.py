@@ -57,11 +57,15 @@ class WirelessAudioCodec(unittest.TestCase):
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-static char last_log[512];
+static char last_log[512], payload_log[512];
+static int verbose_marker, speech_stream;
+bool log_verbose(void) { return verbose_marker != 0; }
 void log_write(log_level_t level, const char *mod, const char *fmt, ...) {
     (void)level; (void)mod;
     va_list ap; va_start(ap, fmt);
-    vsnprintf(last_log, sizeof(last_log), fmt, ap);
+    if (!strncmp(fmt, "siri trace", 10)) { va_end(ap); return; }
+    if (!strncmp(fmt, "stream payload", 14)) vsnprintf(payload_log, sizeof(payload_log), fmt, ap);
+    else vsnprintf(last_log, sizeof(last_log), fmt, ap);
     va_end(ap);
 }
 static int fake_init(void *j,int r,int b,int l){(void)j;(void)r;(void)b;(void)l;return 0;}
@@ -85,11 +89,13 @@ static void *wb_dlsym(void *h, const char *s) {
 int cp_media_enabled(void){return 1;}
 int cp_media_audio_lookup(void *j, struct cp_media_audio_info *out){
     (void)j; memset(out,0,sizeof(*out));
-    out->format = UINT64_C(1)<<30; out->latency_ms = 1000; out->is_main_high = 1;
+    out->format = UINT64_C(1)<<30; out->latency_ms = 1000; out->is_main_high = !speech_stream;
+    if (speech_stream) { out->format = UINT64_C(1)<<29; out->latency_ms = 80; out->is_speech = speech_stream == 2; }
     return 1;
 }
 #include "hook/wireless/audio_queue.c"
 #define dlsym wb_dlsym
+#define SIRI_TRACE_PATH "TRACE_DIR/siri_%u.bin"
 #include "hook/wireless/audio_stream.c"
 #undef dlsym
 int main(void) {
@@ -143,10 +149,27 @@ int main(void) {
     ws->queue->had_nonzero = 1; ws->queue->tail_silence_frames = 4800; ws->queue->count = 1;
     RTPJitterBufferFree(&dummy);
     assert(strstr(last_log, "queued_ms=20 tail_silence_ms=100") != NULL);
+    /* 3) Siri packets are saved only for speech and only with the verbose marker. */
+    for (int k = 0; k < 3; ++k) {
+        const uint8_t au[4] = {0x68, 1, 2, 3};
+        struct { uint32_t head[3]; uint8_t data[4]; } rec;
+        verbose_marker = k != 0; speech_stream = k == 1 ? 1 : 2;   /* off / call / Siri */
+        assert(!RTPJitterBufferInit(&dummy, 24000, 2, 80));
+        assert(!cp_wireless_audio_receive(&dummy, 480, au, sizeof(au)));
+        assert(!cp_wireless_audio_receive(&dummy, 960, au, sizeof(au)));
+        RTPJitterBufferFree(&dummy);
+        assert(strstr(payload_log, "format=0x20000000 packets=2 bitrate=1600 toc=0x68"));
+        FILE *f = fopen("TRACE_DIR/siri_0.bin", "rb");
+        assert((f != NULL) == (k == 2));
+        if (!f) continue;
+        assert(fread(&rec, 1, sizeof(rec), f) == 16 && rec.head[0] == 480 && rec.head[2] == 4 && !memcmp(rec.data, au, 4));
+        assert(fread(&rec, 1, sizeof(rec), f) == 16 && rec.head[0] == 960 && fgetc(f) == EOF);
+        fclose(f);
+    }
     puts("wireless audio whitebox + logging + weak-NULL PASS");
     return 0;
 }
-''')
+'''.replace('TRACE_DIR',tmp))
             binary=Path(tmp)/'wb'
             command=[os.environ.get('CC','cc'),'-std=gnu99','-O1','-g','-Wall','-Wextra','-Wformat=2','-Werror',
                      '-fsanitize=address,undefined','-I.',

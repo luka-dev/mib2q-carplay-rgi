@@ -34,6 +34,7 @@ struct media_stream {
     int active, type, wire_type;
     uint64_t id, generation, send_nonce, receive_nonce, audio_format;
     unsigned audio_latency_ms;
+    int is_speech;
     uint16_t remote_control_port;
     int failed;
     uint8_t read_key[32], write_key[32];
@@ -362,6 +363,12 @@ static void *get(void *dict,const char *name)
 { if(!dict || cf.type(dict)!=cf.dict_type())return NULL; void *k=key(name), *v=k?cf.get(dict,k):NULL; if(k)cf.release(k); return v; }
 static int64_t number(void *dict,const char *name,int *err)
 { if(!dict || cf.type(dict)!=cf.dict_type()){if(err)*err=kParamErr;return 0;} void *k=key(name); int64_t n=0; if(k){n=cf.integer(dict,k,err);cf.release(k);}else if(err)*err=kNoMemoryErr; return n; }
+static int string_is(void *dict,const char *name,const char *want)
+{
+    char text[32]={0};
+    void *v=get(dict,name);
+    return v && cf.str_cstr && cf.str_cstr(v,text,(int)sizeof(text),0x08000100) && !strcmp(text,want);
+}
 static void remove_key(void *dict,const char *name)
 { void *k=key(name); if(k){cf.remove(dict,k);cf.release(k);} }
 static void set_number(void *dict,const char *name,int64_t n)
@@ -455,6 +462,7 @@ int cp_media_audio_lookup(void *jitter, struct cp_media_audio_info *out)
                 out->latency_ms=s->audio_latency_ms;
                 out->is_alt=(j==1);
                 out->is_main_high=(j==0 && s->wire_type==102);
+                out->is_speech=(j==0 && s->is_speech);
                 found=1;
                 break;
             }
@@ -611,6 +619,7 @@ int cp_media_prepare(void *owner,void *session,void *request,cp_pair_connection 
         }
         memset(s,0,sizeof(*s));s->wire_type=type;s->type=type==102?100:type;
         s->id=id;s->active=1;s->audio_format=format;s->audio_latency_ms=audio_latency;
+        s->is_speech=type==100 && string_is(desc,"audioType","speechRecognition");
         s->remote_control_port=remote_cport;
         err=derive_stream(pair,s);if(err)goto exit;
         if(media_generation==UINT64_MAX){err=kStateErr;goto exit;}
