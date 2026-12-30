@@ -735,9 +735,9 @@ fn complete_receiver_starts<A: control::AuthProvider>(
                     // is starting a CarPlay session; an idle/unpaired RFCOMM peer must
                     // not block an explicit manual wireless connect to another phone.
                     if recovery.is_session_active() || !pending.is_empty() {
-                        let _ = lost_link.start_succeeded(generation);
+                        let _ = lost_link.start_succeeded_at(generation, now_ms);
                         lost_link.clear_active();
-                    } else if let Some(peer) = lost_link.start_succeeded(generation) {
+                    } else if let Some(peer) = lost_link.start_succeeded_at(generation, now_ms) {
                         action.synthetic_connect = Some((generation, peer.key));
                     }
                 }
@@ -1748,8 +1748,16 @@ fn handle_rfcomm_generation_change<S: Read + Write, A: control::AuthProvider>(
     let old_rfcomm_owned = old_generation.is_some()
         && (recovery.is_session_active() || !pending_starts.is_empty());
     let preserve_synthetic_receiver = lost_link.owns_receiver() && !old_rfcomm_owned;
-    let preserve_synthetic_probe =
-        (lost_link.is_busy() || lost_link.has_manual_priority()) && !old_rfcomm_owned;
+    let preserve_synthetic_probe = !old_rfcomm_owned
+        && if link.generation().is_some() {
+            // Live RFCOMM connected: only keep a synthetic probe alive if the user
+            // explicitly tapped a different phone on the HMI. Background cold-start
+            // probes yield immediately so they cannot steal SI admission mid-handshake.
+            lost_link.blocks_rfcomm_peer(peer.as_ref().map(|p| p.key.as_str()))
+        } else {
+            // RFCOMM dropped: keep any in-flight synthetic probe or manual tap alive.
+            lost_link.is_busy() || lost_link.has_manual_priority()
+        };
     let authenticated = machine.as_ref().is_some_and(|m| m.phase() == control::Phase::Authenticated);
     let stalled = failed && !authenticated;
     let awaiting_media = failed && recovery.is_session_active()
@@ -2380,6 +2388,9 @@ fn serve_stream_inner_with_runtime<
                     }
                     continue;
                 }
+                if phase == receiver_control::ReceiverPhase::Connecting {
+                    lost_link.mark_connecting(generation);
+                }
                 if matches!(
                     phase,
                     receiver_control::ReceiverPhase::Connecting
@@ -2496,6 +2507,17 @@ fn serve_stream_inner_with_runtime<
                 cached_rfcomm_id.mark_uninstalled();
                 #[cfg(any(test, target_os = "nto"))]
                 connector.reset_if_generation(stale_gen);
+            } else if !wired_active && !waiting_for_bss {
+                if let Some(stale_gen) = lost_link.awaiting_media_timed_out(now_ms) {
+                    crate::wlog!(
+                        "[wireless-recovery] synthetic session generation {stale_gen:#x} timed out awaiting AirPlay media; resetting idle receiver"
+                    );
+                    pending_connects.clear_synthetic();
+                    receiver.reset()?;
+                    cached_rfcomm_id.mark_uninstalled();
+                    #[cfg(any(test, target_os = "nto"))]
+                    connector.reset_if_generation(stale_gen);
+                }
             }
         }
         // 3x25s Stage::AwaitingMedia connect retry watchdog on live RFCOMM
@@ -7026,6 +7048,210 @@ mod tests {
         assert!(
             !saw_disconnect,
             "authenticated RFCOMM link must NOT be disconnected by the 18s handshake watchdog"
+        );
+    }
+
+    #[test]
+    fn cold_boot_rfcomm_connect_cancels_auto_synthetic_probe_before_si_steal() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        };
+
+        struct BlockingColdProbeOps {
+            probe_started: Arc<AtomicBool>,
+            probe_cancelled: Arc<AtomicBool>,
+            release_probe: Arc<AtomicBool>,
+        }
+        impl Clone for BlockingColdProbeOps {
+            fn clone(&self) -> Self {
+                Self {
+                    probe_started: Arc::clone(&self.probe_started),
+                    probe_cancelled: Arc::clone(&self.probe_cancelled),
+                    release_probe: Arc::clone(&self.release_probe),
+                }
+            }
+        }
+        impl carplay_control::ConnectorOps for BlockingColdProbeOps {
+            fn discover(
+                &self,
+                _peer: &str,
+                _timeout: Duration,
+                permission: &AtomicBool,
+            ) -> Result<carplay_control::Controller, String> {
+                self.probe_started.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while !self.release_probe.load(Ordering::Acquire) && Instant::now() < deadline {
+                    if !permission.load(Ordering::Acquire) {
+                        self.probe_cancelled.store(true, Ordering::Release);
+                        return Err("cancelled".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if !permission.load(Ordering::Acquire) {
+                    self.probe_cancelled.store(true, Ordering::Release);
+                }
+                Ok(carplay_control::Controller {
+                    address: "127.0.0.1:7001".parse().unwrap(),
+                    host_name: "luka-iphone.local.".into(),
+                })
+            }
+            fn reach(&self, _: &carplay_control::Controller) -> io::Result<()> {
+                Ok(())
+            }
+            fn connect(
+                &self,
+                _: &carplay_control::Controller,
+                _: u64,
+                _: &str,
+                _: &AtomicBool,
+            ) -> io::Result<u16> {
+                Ok(200)
+            }
+            fn pause(&self, _: &AtomicBool) -> bool {
+                false
+            }
+        }
+
+        struct RecordingReceiver {
+            synthetic_starts: Arc<AtomicUsize>,
+        }
+        impl receiver_control::ReceiverControl for RecordingReceiver {
+            fn start(&mut self, generation: u32) -> io::Result<()> {
+                if generation >= 0x8000_0000 {
+                    self.synthetic_starts.fetch_add(1, Ordering::AcqRel);
+                }
+                Ok(())
+            }
+            fn stop(&mut self, _: u32) -> io::Result<()> {
+                Ok(())
+            }
+            fn pairing_identity(&mut self, _: u32) -> io::Result<String> {
+                Ok("id-cold-race".into())
+            }
+        }
+
+        struct ScriptedBridge {
+            inbound: Arc<Mutex<VecDeque<u8>>>,
+            stop: Arc<AtomicBool>,
+        }
+        impl Read for ScriptedBridge {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let mut q = self.inbound.lock().unwrap();
+                if !q.is_empty() {
+                    let n = buf.len().min(q.len());
+                    for slot in &mut buf[..n] {
+                        *slot = q.pop_front().unwrap();
+                    }
+                    return Ok(n);
+                }
+                drop(q);
+                if self.stop.load(Ordering::Acquire) {
+                    return Ok(0);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "wait"))
+            }
+        }
+        impl Write for ScriptedBridge {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let peer_sdk = [0x54, 0xd4, 0xa9, 0x52, 0xe2, 0xf8];
+        let policy_path = std::env::temp_dir().join(format!(
+            "cp_cold_boot_rfcomm_cancels_auto_probe_{}.conf",
+            std::process::id()
+        ));
+        std::fs::write(
+            &policy_path,
+            "wireless=1\nauto=1\nlast_used=bt:54:D4:A9:52:E2:F8\nknown=bt:54:D4:A9:52:E2:F8\n",
+        )
+        .unwrap();
+
+        let probe_started = Arc::new(AtomicBool::new(false));
+        let probe_cancelled = Arc::new(AtomicBool::new(false));
+        let release_probe = Arc::new(AtomicBool::new(false));
+        let synthetic_starts = Arc::new(AtomicUsize::new(0));
+        let now_ms = Arc::new(AtomicU64::new(0));
+        let inbound = Arc::new(Mutex::new(VecDeque::<u8>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let ops = BlockingColdProbeOps {
+            probe_started: Arc::clone(&probe_started),
+            probe_cancelled: Arc::clone(&probe_cancelled),
+            release_probe: Arc::clone(&release_probe),
+        };
+        let receiver = receiver_control::ReceiverWorker::new(RecordingReceiver {
+            synthetic_starts: Arc::clone(&synthetic_starts),
+        });
+
+        let now_bg = Arc::clone(&now_ms);
+        let inb_bg = Arc::clone(&inbound);
+        let started_bg = Arc::clone(&probe_started);
+        let cancelled_bg = Arc::clone(&probe_cancelled);
+        let release_bg = Arc::clone(&release_probe);
+        let stop_bg = Arc::clone(&stop);
+
+        let driver = std::thread::spawn(move || {
+            // Advance virtual clock past the 2 s cold-start probe backoff so the automatic mDNS probe starts.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !started_bg.load(Ordering::Acquire) && Instant::now() < deadline {
+                now_bg.fetch_add(1_000, Ordering::AcqRel);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let saw_started = started_bg.load(Ordering::Acquire);
+            // Live RFCOMM connects for the same phone while the automatic probe is in flight.
+            inb_bg.lock().unwrap().extend(
+                BridgeFrame {
+                    kind: TYPE_CONNECTED,
+                    generation: 1,
+                    data: peer_sdk.to_vec(),
+                }
+                .encode()
+                .unwrap(),
+            );
+            let cancel_deadline = Instant::now() + Duration::from_secs(2);
+            while !cancelled_bg.load(Ordering::Acquire) && Instant::now() < cancel_deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            release_bg.store(true, Ordering::Release);
+            std::thread::sleep(Duration::from_millis(40));
+            stop_bg.store(true, Ordering::Release);
+            (saw_started, cancelled_bg.load(Ordering::Acquire))
+        });
+
+        let mut bridge = ScriptedBridge { inbound, stop };
+        let mut tunnel = iap_tunnel::TunnelServer::default();
+        let res = serve_stream_inner(
+            &mut bridge,
+            || now_ms.load(Ordering::Acquire),
+            &carplay_control::testing::config(),
+            || control::UnavailableAuth,
+            &receiver,
+            None,
+            &mut tunnel,
+            None,
+            policy_path.clone(),
+            carplay_control::ConnectorSlot::new(ops),
+        );
+        let (saw_started, saw_cancelled) = driver.join().unwrap();
+        let _ = std::fs::remove_file(&policy_path);
+
+        assert!(res.is_ok(), "bridge loop must exit cleanly: {res:?}");
+        assert!(saw_started, "cold-start auto probe must start before RFCOMM connects");
+        assert!(
+            saw_cancelled,
+            "live RFCOMM connect must immediately cancel an automatic cold-start synthetic probe"
+        );
+        assert_eq!(
+            synthetic_starts.load(Ordering::Acquire),
+            0,
+            "cancelled cold-start probe must never steal SI admission from live RFCOMM"
         );
     }
 }
