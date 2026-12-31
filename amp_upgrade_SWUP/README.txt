@@ -11,8 +11,9 @@ Built and BB'06-signed by tools/patch_amp_512_swup.py:
   - V850 C4AB7 loudness flattened to 0.0 dB
   - V850 C4A54 input-delay hook + SHARC boot init (+1719 samples / 35.81 ms on ch6/ch7 TFL/TFR,
     aligning R276/R277 to within 0.2 ms of FL/FR and preserving stock R220/R221 phase alignment)
-  - SHARC graph schedule [deint44, deint45, first_b], Symphoria LCNTR=3 isolation, and
-    discrete height copy/zero hook @ SW 0x133410 (free Block 0 SRAM gap)
+  - SHARC graph schedule [deint44, deint45, first_b] + parallel boot-mode bitmask DM[0x0C57E4]
+    (0x55D55555 -> 0x5D555555 so first_b boots in bypass until V850 B01 upload completes),
+    Symphoria LCNTR=3 isolation, and discrete height copy/zero hook @ SW 0x133410 (free Block 0 SRAM gap)
   - Per-device scriptPost installs /HBpersistence/SWDL/amp_512 on RCC only when
     AMP16bAPN or AMP16qAPN is actually flashed (no global FinalScript, so an N/A skip
     never writes a false marker). The CarPlay installer reads the marker from MMX at

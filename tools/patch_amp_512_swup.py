@@ -31,7 +31,10 @@ Reads the verified stock PA00003_1420_Apl.bin from amp_rollback_SWUP/, applies:
      - Initialize C4A54 target delays DM(0xE0012..0xE0013) = [1719, 1719] right from DSP boot
        (splitting ZERO_L32 blk[490] @ 0xE0000 and merging lossless PM blk[552..558]).
      - Reorder DM[0xC579F..0xC57A1]: [first_b, deint44, deint45] -> [deint44, deint45, first_b]
-       so post-EQ TFL/TFR (ports 36/37) are deinterleaved BEFORE first_b runs.
+       so post-EQ TFL/TFR (ports 36/37) are deinterleaved BEFORE first_b runs, and update the
+       parallel 2-bit-per-node boot-mode bitmask DM[0xC57E4] (0x55D55555 -> 0x5D555555) so
+       first_b (now slot 13) keeps its stock flag=3 boot-in-bypass (0x124D64) until V850
+       uploads the vehicle's B01 dataset and sends Event 44 (0x20001).
      - first_b port_ids [3..4]: [97, 97] -> [36, 37] (TopFrontL/R), and 0x124E31 LCNTR=5 -> 3
        so Symphoria's 5-ch FFT still receives only L/R/C (matching stock silent slots 3..4).
      - Hook 0x124EA8 -> 0x133410 (separate INIT_L16 block in verified free Block 0 SRAM gap
@@ -754,6 +757,22 @@ def _verify_sharc_stream(
     assert [new_dm[0xC579F + k] for k in range(3)] == [0x0C4AE3, 0x0C4AE8, 0x0C4AD9], (
         f"Bad SHARC schedule order: {[hex(new_dm[0xC579F + k]) for k in range(3)]}"
     )
+    assert new_dm[0x0C57E4] == 0x5D555555, (
+        f"Bad SHARC boot-mode bitmask DM[0x0C57E4]: {new_dm[0x0C57E4]:#010x} != 0x5D555555"
+    )
+    # Simulate 0x129219 across all 79 schedule slots and verify exact per-descriptor boot-flag equivalence.
+    def _boot_flags_by_desc(dm_map: dict[int, int]) -> dict[int, int]:
+        out: dict[int, int] = {}
+        for slot in range(79):
+            desc = dm_map[0x0C5794 + slot]
+            flag = (dm_map[0x0C57E4 + (slot // 16)] >> (2 * (slot % 16))) & 3
+            out[desc] = flag
+        return out
+    orig_flags = _boot_flags_by_desc(orig_dm)
+    new_flags = _boot_flags_by_desc(new_dm)
+    assert new_flags == orig_flags and new_flags[0x0C4AD9] == 3, (
+        f"SHARC 0x129219 boot-mode flag mismatch for first_b: orig={orig_flags.get(0x0C4AD9)} new={new_flags.get(0x0C4AD9)}"
+    )
     assert [new_dm[0xC5448 + k] for k in range(5)] == [24, 23, 22, 36, 37], (
         f"Bad first_b input ports: {[new_dm[0xC5448 + k] for k in range(5)]}"
     )
@@ -762,7 +781,7 @@ def _verify_sharc_stream(
         f"Bad C4A54 boot target delays: {[new_dm.get(0xE000C + k, 0) for k in range(8)]}"
     )
     for addr, val in orig_dm.items():
-        if addr in (0x0C0260, 0xC579F, 0xC57A0, 0xC57A1, 0xC544B, 0xC544C, 0xE0012, 0xE0013):
+        if addr in (0x0C0260, 0xC579F, 0xC57A0, 0xC57A1, 0xC57E4, 0xC544B, 0xC544C, 0xE0012, 0xE0013):
             continue
         assert new_dm.get(addr) == val, f"DM mismatch at {addr:#x}: {new_dm.get(addr)} != {val}"
 
@@ -834,16 +853,24 @@ def patch_sharc(buf: bytearray) -> None:
     assert patched_gate_init
 
     # 1. Reorder SHARC graph schedule DM[0xC579F..0xC57A1] so deinterleave nodes [12] (0xC4AE3)
-    #    and [13] (0xC4AE8: port 45 -> 36/37 TFL/TFR) execute BEFORE node [11] (0xC4AD9 first_b).
+    #    and [13] (0xC4AE8: port 45 -> 36/37 TFL/TFR) execute BEFORE node [11] (0xC4AD9 first_b),
+    #    and move the parallel 2-bit boot-mode flag=3 bit in DM[0x0C57E4] from slot 11 to slot 13
+    #    (0x55D55555 -> 0x5D555555) so 0x129219 still boots first_b in bypass (0x124D64) until
+    #    V850 uploads the vehicle's B01 dataset and sends Event 44 (0x20001).
     patched_sched = False
+    patched_mode_mask = False
     for b in blocks:
         if b.tag == 4 and b.address <= 0x0C579F and 0x0C57A1 < b.address + b.count:
             off = b.offset + 12 + (0x0C579F - b.address) * 4
             assert struct.unpack_from("<3I", decoded, off) == (0x0C4AD9, 0x0C4AE3, 0x0C4AE8)
             struct.pack_into("<3I", decoded, off, 0x0C4AE3, 0x0C4AE8, 0x0C4AD9)
             patched_sched = True
-            break
-    assert patched_sched
+        if b.tag == 4 and b.address <= 0x0C57E4 < b.address + b.count:
+            off = b.offset + 12 + (0x0C57E4 - b.address) * 4
+            assert struct.unpack_from("<I", decoded, off)[0] == 0x55D55555
+            struct.pack_into("<I", decoded, off, 0x5D555555)
+            patched_mode_mask = True
+    assert patched_sched and patched_mode_mask
 
     # 2. Wire first_b inputs [3..4] to post-EQ TFL/TFR ports [36, 37] so the hook can copy
     #    36->40 and 37->41 and zero 36/37 before the 8x8 matrix (node [14]).
