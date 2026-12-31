@@ -73,5 +73,6 @@ sha256sum "$DAEMON_BIN"
 
 echo "--- 7/7 Unified CarPlay hook + APAC ---"
 bash "$SCRIPT_DIR/build_hook.sh"
+bash "$SCRIPT_DIR/build_usb_upmix.sh"
 
 echo "=== Full Wireless Stack Build: DONE ==="

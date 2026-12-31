@@ -33,6 +33,7 @@ ACTION=${1:-install}
 ENV_FILE=/mnt/app/root/hooks/carplay.env
 CFG=/mnt/system/etc/eso/production/smartphone_integrator.json
 DIO=/mnt/system/etc/eso/production/dio_manager.json
+MEDIA_CFG=/mnt/system/etc/eso/production/medialauncher.json
 LANG_ZIP=/mnt/app/eso/hmi/lsd/jars/lang_data.zip
 SI_BIN=/mnt/app/eso/bin/apps/smartphone_integrator
 BT_BIN=/mnt/app/eso/bin/apps/btstack
@@ -73,6 +74,7 @@ $MCD_BIN
 $MCD_CONF
 $CFG
 $DIO
+$MEDIA_CFG
 $LANG_ZIP
 $WIFI_SO
 $NCM_SCRIPTS
@@ -742,6 +744,58 @@ patch_json() {
         rm -f "$tmp"; echo "  SI json already up to date"; return 0
     fi
     commit_patched "$tmp" "$CFG" 644 && echo "  SI json patched (carplay child + otg cleanup)"
+}
+
+# ---- Upmix for the unit's own player (USB, SD, CD, Bluetooth audio) ----------
+# medialauncher preloads libcarplay_usb_upmix.so into eso/bin/apps/media, which goes back
+# to a stock start on any doubt (hook/usb_upmix/usb_upmix_start.c). It takes the "envs" of
+# media_app from this file, but not "executable" and "path": those are built into it.
+# A preload library that is missing stops media, so the file names it only once it is saved.
+# Only with an external amplifier; mod/no_usb_upmix(.txt) on the card keeps it stock.
+# media is vital to the unit: an unknown file is left alone, never half edited.
+USB_UPMIX_DIR=/mnt/app/root/hooks
+USB_UPMIX_STATE_DIR=/mnt/persist/carplay
+patch_medialauncher() {
+    [ -f "$MEDIA_CFG" ] || { echo "  no $MEDIA_CFG - USB upmix skipped"; return 0; }
+    why=
+    case $(sed -n 's/^export AUDIO_AMP_MODE=//p' "$ENV_FILE" 2>/dev/null) in
+        external|external_512) ;; *) why="no external amplifier" ;;
+    esac
+    [ -s "$USB_UPMIX_DIR/libcarplay_usb_upmix.so" ] || why="library missing"
+    { [ -e "$D/no_usb_upmix" ] || [ -e "$D/no_usb_upmix.txt" ]; } && why="switched off on the card"
+    src_in=$(stock_text_src "$MEDIA_CFG")
+    tmp=$MEDIA_CFG.carplay-new.$$
+    if [ -z "$why" ]; then
+        : > "$tmp" || { echo "FAILED create $tmp"; return 1; }
+        in_app=0; envs=0
+        while IFS= read -r line || [ -n "$line" ]; do
+            case $line in
+                *'"media_app":{'*) in_app=1 ;;
+                *'}'*) in_app=0 ;;
+                *LD_PRELOAD*) envs=9 ;;
+                *'"envs":["'*'"]'*)
+                    [ "$in_app" = 1 ] && envs=$((envs+1)) &&
+                        line=${line%\"]*}'", "LD_PRELOAD='$USB_UPMIX_DIR/libcarplay_usb_upmix.so'"]'${line##*\"]} ;;
+            esac
+            printf '%s\n' "$line" >> "$tmp"
+        done < "$src_in"
+        [ "$envs" = 1 ] || { rm -f "$tmp"; why="medialauncher.json is not the known one"; }
+    fi
+    if [ -n "$why" ]; then
+        if [ -f "$MEDIA_CFG.carplay-stock" ]; then
+            mv -f "$MEDIA_CFG.carplay-stock" "$MEDIA_CFG" || { echo "FAILED restore $MEDIA_CFG"; return 1; }
+        fi
+        echo "  USB upmix off: $why"
+        return 0
+    fi
+    mkdir -p "$USB_UPMIX_STATE_DIR" 2>/dev/null
+    rm -f "$USB_UPMIX_STATE_DIR/usb_upmix_strikes" "$USB_UPMIX_STATE_DIR/usb_upmix_stock_start" \
+        "$USB_UPMIX_DIR/carplay_usb_media"      # an earlier way in, never used by the unit
+    if same_text "$tmp" "$MEDIA_CFG"; then
+        rm -f "$tmp"; echo "  USB upmix already on"; return 0
+    fi
+    sync
+    commit_patched "$tmp" "$MEDIA_CFG" 644 && echo "  USB upmix on (medialauncher.json)"
 }
 
 # ---- NCM fence: generation-aware startncm/stopncm + usblauncher_otg.lua ------
@@ -1558,6 +1612,7 @@ EOF
     patch_ncm || { sync; exit 1; }
     patch_pf || { sync; exit 1; }
     patch_dio || { sync; exit 1; }
+    patch_medialauncher || { sync; exit 1; }
     patch_lang
 
     # 3. Prepare wireless AP, optional pairing reset, and persistence flush.
@@ -1632,6 +1687,7 @@ uninstall)
         RESTORE_FAIL=1
     fi
     if [ "$RESTORE_FAIL" = 0 ]; then
+        sync      # the stock files first: medialauncher.json must not outlive the library it names
         uninstall_wireless
         rm -f "$STOCK_TRAIN"
         rm -f /mnt/app/root/hooks/carplay_pf_dynamic.enabled /mnt/app/root/hooks/carplay_pf_watch \
@@ -1648,6 +1704,8 @@ uninstall)
             esac
             rm -f "$dest" "$dest.carplay-stock"
         done < "$LIST"
+        rm -f "$USB_UPMIX_STATE_DIR/usb_upmix_strikes" "$USB_UPMIX_STATE_DIR/usb_upmix_level" \
+              "$USB_UPMIX_STATE_DIR/usb_upmix_stock_start" "$USB_UPMIX_DIR/carplay_usb_media"
         rm -rf /mnt/persist/var/app/carplay_altscreen /mnt/persist/var/app/carplay_maneuver
     fi
     rm -f "$LIST"

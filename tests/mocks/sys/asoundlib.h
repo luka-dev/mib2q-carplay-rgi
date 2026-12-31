@@ -20,11 +20,13 @@ typedef struct {
     int min_fragment_size, max_fragment_size;
     unsigned formats;
 } snd_pcm_channel_info_t;
-typedef struct { int channel, status; unsigned underrun; } snd_pcm_channel_status_t;
+typedef struct { int channel, status; unsigned underrun; uint32_t scount; int32_t count, free; } snd_pcm_channel_status_t;
+typedef struct { uint32_t app_voices, hw_voices, matrix[32]; } snd_pcm_voice_conversion_t;
 #define SND_PCM_CHANNEL_PLAYBACK 0
 #define SND_PCM_CHANNEL_CAPTURE 1
 #define SND_PCM_MODE_BLOCK 1
 #define SND_PCM_SFMT_S16_LE 2
+#define SND_PCM_SFMT_S24_LE 8
 #define SND_PCM_SFMT_S32_LE 12
 #define SND_PCM_OPEN_PLAYBACK 1
 #define SND_PCM_OPEN_CAPTURE 2
