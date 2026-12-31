@@ -236,9 +236,27 @@ def patch_v850(buf: bytearray) -> None:
     #     r26 = input index  (0=L, 1=R, 2=C, 3=LFE, 4=Ls, 5=Rs, 6=Ch6/TFL, 7=Ch7/TFR)
     #     r13 = output index (0=BusL, 1=BusR, 2=BusC, 3=BusLFE, 4=BusLs, 5=BusRs, 6=Bus7, 7=Bus8)
     #     RAM read: matrix[r13*8 + r26], SHARC write: 0xC022A + r26*8 + r13
-    #   ld.bu -0x3D90[gp], r1 ; 84 0f 71 c2 -> Bank 1 (5.1) or Bank 2 (5.1.2)
-    #   cmp 1, r1             ; 0x0a61
-    #   blt mnorm             ; cond=0x6 (Stereo Bank 0 untouched)
+    #   Explicitly drive cell (out=6, in=6) -> DM(0x0C0260) from active bank (-0x3D90[gp]) so
+    #   SHARC hook 0x133410 never depends on vehicle A07 dataset contents (e.g. Q5L 80D909510B):
+    #     - Bank 0/1 (stereo / 5.1): force -1000 (-99 dB = 1.12e-5f < 0x3C000000) -> hook CLOSED
+    #     - Bank 2   (8ch 5.1.2):    force 0     (  0 dB = 1.0f    >= 0x3C000000) -> hook OPEN
+    #   (Safe on Bank 0/1 because Ch6 is unused; safe on Bank 2 because hook zeroes buf 36/37
+    #    before C4AED runs.)
+    #   ld.bu -0x3D90[gp], r1 ; 84 0f 71 c2 -> matrix bank (0=2.0, 1=5.1, 2=5.1.2)
+    #   cmp 6, r13            ; 0x6a66 -> out == 6 (Bus7)?
+    #   bnz not_gate          ; cond=0xA
+    #   cmp 6, r26            ; 0xd266 -> in == 6 (Ch6/TFL)?
+    #   bnz not_gate          ; cond=0xA
+    #   cmp 2, r1             ; 0x0a62 -> Bank 2 (5.1.2)?
+    #   bz gate_open          ; cond=0x2
+    #   movea -1000, r0, r12  ; 0x6620 0xfc18 -> Bank 0/1: force DM(0x0C0260) < -42 dB (hook CLOSED)
+    #   br mnorm              ; cond=0x5
+    # gate_open:
+    #   mov r0, r12           ; 0x6000 -> Bank 2: force DM(0x0C0260) = 0 dB = 1.0f (hook OPEN)
+    #   br mnorm              ; cond=0x5
+    # not_gate:
+    #   cmp 1, r1             ; 0x0a61 -> Bank >= 1?
+    #   blt mnorm             ; cond=0x6 (Stereo Bank 0 other 63 cells untouched)
     #   cmp 3, r13            ; 0x6a63 -> compare out vs 3 (BusLFE)
     #   bz mnorm              ; cond=0x2 (BusLFE stays 100% stock hardware 33-66 Hz bass management)
     #   bgt check_rear        ; cond=0xF (out >= 4: BusLs/BusRs/Bus7/Bus8)
@@ -256,6 +274,23 @@ def patch_v850(buf: bytearray) -> None:
     c2 = bytearray()
     pc2 = lambda: cave2_pc + len(c2)
     c2 += bytes.fromhex("84 0f 71 c2")
+    c2 += struct.pack("<H", 0x6A66)  # cmp 6, r13
+    m_bnz_g1 = len(c2); c2 += b"\x00\x00"
+    c2 += struct.pack("<H", 0xD266)  # cmp 6, r26
+    m_bnz_g2 = len(c2); c2 += b"\x00\x00"
+    c2 += struct.pack("<H", 0x0A62)  # cmp 2, r1
+    m_bz_open = len(c2); c2 += b"\x00\x00"
+    c2 += struct.pack("<HH", 0x6620, 0xFC18)  # movea -1000, r0, r12
+    m_br_gclose = len(c2); c2 += b"\x00\x00"
+
+    gate_open_pc = pc2()
+    c2[m_bz_open : m_bz_open + 2] = v850_bcond(0x2, cave2_pc + m_bz_open, gate_open_pc)
+    c2 += struct.pack("<H", 0x6000)  # mov r0, r12 (0.0 dB)
+    m_br_gopen = len(c2); c2 += b"\x00\x00"
+
+    not_gate_pc = pc2()
+    for pos in (m_bnz_g1, m_bnz_g2):
+        c2[pos : pos + 2] = v850_bcond(0xA, cave2_pc + pos, not_gate_pc)
     c2 += struct.pack("<H", 0x0A61)  # cmp 1, r1
     m_blt_bank = len(c2); c2 += b"\x00\x00"
     c2 += struct.pack("<H", 0x6A63)  # cmp 3, r13 (compare out vs BusLFE)
@@ -274,6 +309,8 @@ def patch_v850(buf: bytearray) -> None:
 
     mnorm_pc = pc2()
     for pos, cond in (
+        (m_br_gclose, 0x5),
+        (m_br_gopen, 0x5),
         (m_blt_bank, 0x6),
         (m_bz_lfe, 0x2),
         (m_bz_diag, 0x2),
@@ -488,27 +525,29 @@ def _verify_v850_caves(buf: bytes) -> None:
                             f"Cave1 Bank2 Height failed: r27={r27} r12={r12} got {r11} want {want}"
                         )
 
-    # Cave 2 verification via hook site 0x000A9138 (all 3 banks x 8 outputs x 8 inputs)
-    for bank in (0, 1, 2):
-        for r13 in range(8):      # output bus: 0=L,1=R,2=C,3=LFE,4=Ls,5=Rs,6=Bus7,7=Bus8
-            for r26 in range(8):  # input ch:   0=L,1=R,2=C,3=LFE,4=Ls,5=Rs,6=TFL,7=TFR
-                init_r12 = 55     # sentinel stock matrix gain
-                exit_pc, regs = _exec_v850_cave(
-                    buf, 0x000A9138, {12: init_r12, 13: r13, 26: r26}, bank, {0x000A913C}
-                )
-                assert exit_pc == 0x000A913C and s32(regs[1]) == -990
-                r12 = s32(regs[12])
-                if bank == 0:
-                    want_muted = False
-                elif r13 == 3:
-                    want_muted = False  # Bus_LFE stays 100% stock hardware bass management!
-                elif r13 <= 2:
-                    want_muted = (r26 != r13)  # BusL/R/C diagonal only
-                else:
-                    want_muted = (r26 <= 1)    # BusLs/Rs/7/8 mute Front L/R bleed only
-                assert r12 == (-1000 if want_muted else init_r12), (
-                    f"Cave2 mismatch bank={bank} out={r13} in={r26}: got {r12} want_muted={want_muted}"
-                )
+    # Cave 2 verification via hook site 0x000A9138 (all 3 banks x 8 outputs x 8 inputs x 3 dataset sentinels)
+    for init_r12 in (-1000, 0, 55):
+        for bank in (0, 1, 2):
+            for r13 in range(8):      # output bus: 0=L,1=R,2=C,3=LFE,4=Ls,5=Rs,6=Bus7,7=Bus8
+                for r26 in range(8):  # input ch:   0=L,1=R,2=C,3=LFE,4=Ls,5=Rs,6=TFL,7=TFR
+                    exit_pc, regs = _exec_v850_cave(
+                        buf, 0x000A9138, {12: init_r12, 13: r13, 26: r26}, bank, {0x000A913C}
+                    )
+                    assert exit_pc == 0x000A913C and s32(regs[1]) == -990
+                    r12 = s32(regs[12])
+                    if r13 == 6 and r26 == 6:
+                        want = 0 if bank == 2 else -1000  # DM(0x0C0260) explicit Bank 2 gate
+                    elif bank == 0:
+                        want = init_r12
+                    elif r13 == 3:
+                        want = init_r12  # Bus_LFE stays 100% stock hardware bass management!
+                    elif r13 <= 2:
+                        want = -1000 if (r26 != r13) else init_r12  # BusL/R/C diagonal only
+                    else:
+                        want = -1000 if (r26 <= 1) else init_r12    # BusLs/Rs/7/8 mute Front L/R bleed only
+                    assert r12 == want, (
+                        f"Cave2 mismatch init={init_r12} bank={bank} out={r13} in={r26}: got {r12} want {want}"
+                    )
 
     # Cave 3 verification via hook site 0x000A9E96 (all 8 channels x representative base delays)
     for base_delay in (0, 1, 64, 1833, 9170):
@@ -718,11 +757,12 @@ def _verify_sharc_stream(
     assert [new_dm[0xC5448 + k] for k in range(5)] == [24, 23, 22, 36, 37], (
         f"Bad first_b input ports: {[new_dm[0xC5448 + k] for k in range(5)]}"
     )
+    assert new_dm.get(0x0C0260) == 0, f"DM(0x0C0260) must boot fail-closed (0.0f), got {new_dm.get(0x0C0260):#x}"
     assert [new_dm.get(0xE000C + k, 0) for k in range(8)] == [0, 0, 0, 0, 0, 0, 1719, 1719], (
         f"Bad C4A54 boot target delays: {[new_dm.get(0xE000C + k, 0) for k in range(8)]}"
     )
     for addr, val in orig_dm.items():
-        if addr in (0xC579F, 0xC57A0, 0xC57A1, 0xC544B, 0xC544C, 0xE0012, 0xE0013):
+        if addr in (0x0C0260, 0xC579F, 0xC57A0, 0xC57A1, 0xC544B, 0xC544C, 0xE0012, 0xE0013):
             continue
         assert new_dm.get(addr) == val, f"DM mismatch at {addr:#x}: {new_dm.get(addr)} != {val}"
 
@@ -779,6 +819,19 @@ def patch_sharc(buf: bytearray) -> None:
     orig_decoded = sharc_ex.bit_reverse_bytes(raw_sharc)
     decoded = bytearray(orig_decoded)
     blocks = sharc_ex.parse_blocks(bytes(decoded))
+
+    # 0. Boot DM(0x0C0260) (C4AED matrix[in=6][out=6], used as SHARC hook 0x133410 Bank 2 gate)
+    #    fail-closed at 0.0f (instead of stock 1.0f identity) so stock Symphoria 3D stays intact
+    #    even before V850 Cave 2 sends the first matrix upload.
+    patched_gate_init = False
+    for b in blocks:
+        if b.tag == 4 and b.address <= 0x0C0260 < b.address + b.count:
+            off = b.offset + 12 + (0x0C0260 - b.address) * 4
+            assert struct.unpack_from("<I", decoded, off)[0] == 0x3F800000
+            struct.pack_into("<I", decoded, off, 0x00000000)
+            patched_gate_init = True
+            break
+    assert patched_gate_init
 
     # 1. Reorder SHARC graph schedule DM[0xC579F..0xC57A1] so deinterleave nodes [12] (0xC4AE3)
     #    and [13] (0xC4AE8: port 45 -> 36/37 TFL/TFR) execute BEFORE node [11] (0xC4AD9 first_b).

@@ -6,7 +6,8 @@ Built and BB'06-signed by tools/patch_amp_512_swup.py:
   - V850 SinkNr 0x32 MOST labels 0x13/0x14 -> 0x0D/0x0F (TFL/TFR)
   - V850 outer_api18_writer hook (Surround Level stock on pair_b[0..7]; Height pair_b[8..9]:
     true 3D Off = -100 dB, Linear/Low = 0 dB, Med = +3 dB, High = +6 dB in Bank 2)
-  - V850 matrix hook (clean L/R/C/Rear/Effect without crosstalk; hardware Bus_LFE 33-66 Hz sub crossover kept stock)
+  - V850 matrix hook (clean L/R/C/Rear/Effect without crosstalk; hardware Bus_LFE 33-66 Hz sub crossover kept stock;
+    explicitly drives SHARC DM(0x0C0260) from active bank so Bank 0/1 Symphoria 3D and Bank 2 5.1.2 gate are dataset-independent)
   - V850 C4AB7 loudness flattened to 0.0 dB
   - V850 C4A54 input-delay hook + SHARC boot init (+1719 samples / 35.81 ms on ch6/ch7 TFL/TFR,
     aligning R276/R277 to within 0.2 ms of FL/FR and preserving stock R220/R221 phase alignment)

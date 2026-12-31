@@ -1,5 +1,5 @@
 [common]
-MetafileChecksum = "d0dfd2441c656a6f98f63ddc4646174f5754bcee"
+MetafileChecksum = "3f94393f06061ba55c5d76ecc0997eb86cb55b00"
 release = "BO_512_AMP_UPGRADE"
 MUVersion = "1316"
 vendor = "HARMAN (HAD)"
@@ -30,8 +30,8 @@ scriptPostName = "amp_512_post"
 [AMP16bAPN\AMP16bAPPL\11\default\application]
 FileName = "PA00003_1420_Apl.bin"
 FileSize = "786432"
-CheckSum = "69865d5b31a4cef46110b99997c0ffc02a52bb4e"
-CheckSum1 = "5116c1cb21f22bd808e335b25c5ba8741d235b3b"
+CheckSum = "6bbe14e9bb5c9e27a2092fdfd5da330c7b1d930e"
+CheckSum1 = "7023881feb5c296040bc75cad1e11c454c90a2f6"
 Version = "420"
 AppName = "AMP Application"
 checkUpdate = "true"
@@ -61,8 +61,8 @@ scriptPostName = "amp_512_post"
 [AMP16qAPN\AMP16qAPPL\6\default\application]
 FileName = "AD602_1420_Apl.bin"
 FileSize = "786432"
-CheckSum = "fac461ca763719a307c86289b6ed1436b565b0ad"
-CheckSum1 = "9f6639e73d271def7cc0598d7da3c30ecc674a23"
+CheckSum = "85d36fef43184cf81bc2b9d911aa0b4b5346faea"
+CheckSum1 = "d2ad31ae6080b9da58e9d6d1ba76dbdf9257ab56"
 Version = "420"
 AppName = "AMP Application"
 checkUpdate = "true"
@@ -102,14 +102,12 @@ Link = "[AMP16qAPN\AMP16qAPPL\6\default\bootloader]"
 [AMP16qAPN\AMP16qAPPL\5\default\bootloader]
 Link = "[AMP16qAPN\AMP16qAPPL\6\default\bootloader]"
 
-
-
 [Signature]
 signature1 = "00000000000000000000000000000000"
 signature2 = "00000000000000000000000000000000"
 signature3 = "00000000000000000000000000000000"
 signature4 = "00000000000000000000000000000000"
 signature5 = "00000000000000000000000000000000"
-signature6 = "000000000001426f4c81d341382763d2"
-signature7 = "45c6a67141ea429feaf1482353ff78c9"
-signature8 = "8e6aa918150f50b49d9592a1f5842df7"
+signature6 = "000000000001426f4c81d341119ab14b"
+signature7 = "2ff25696fbfe94d167ea4c7c4811e3c4"
+signature8 = "0df5c522d2301d822c1d0dc7ead21d53"
