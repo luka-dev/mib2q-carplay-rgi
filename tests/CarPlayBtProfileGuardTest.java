@@ -628,6 +628,258 @@ public final class CarPlayBtProfileGuardTest {
                 newerTask.run();
                 check(calls.contains("connect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_TELEPHONY_HFP + ":1"),
                     "active restore task must restore HFP profile, got " + calls);
+
+                // 13: Restore deferral during RFCOMM/ACTIVATING, immediate restore on fallback/wireless=0,
+                //     no restore on denied/deleted, and bounded MAX_RESTORE_DEFERRALS cap for stale RFCOMM.
+                {
+                    java.lang.reflect.Field fDeferrals = CarPlayBtProfileGuard.class.getDeclaredField("restoreDeferralCount");
+                    fDeferrals.setAccessible(true);
+                    java.util.Timer holdTimer = new java.util.Timer(true) {
+                        public void schedule(java.util.TimerTask t, long delay) { /* held */ }
+                    };
+                    CarPlayBtProfileGuard.configurePathsForTest(
+                        policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+                    CarPlayBtProfileGuard.setActiveDsiForTest(dsi);
+                    CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+                    synchronized (btLock) {
+                        java.util.Timer prev = (java.util.Timer) fTimer.get(null);
+                        if (prev != null) prev.cancel();
+                        fTimer.set(null, holdTimer);
+                    }
+                    TrustedDevice cpBoth = device("01:02:03:04:05:06",
+                        DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+                    CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ cpBoth }, 1, 960000L);
+                    // Session drops briefly and daemon immediately redials RFCOMM
+                    writeFile(rfcomm, "01:02:03:04:05:06\n");
+                    CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+                    CarPlayBtProfileGuard.onCarPlayDeactivated();
+                    java.util.TimerTask deferredRestore;
+                    synchronized (btLock) {
+                        deferredRestore = (java.util.TimerTask) fPending.get(null);
+                    }
+                    check(deferredRestore != null, "onCarPlayDeactivated must arm restore task");
+                    calls.clear();
+                    deferredRestore.run();
+                    check(calls.isEmpty(), "restore must defer while peer RFCOMM is active, got " + calls);
+                    java.util.TimerTask rearmedRestoreAfterDefer;
+                    synchronized (btLock) {
+                        rearmedRestoreAfterDefer = (java.util.TimerTask) fPending.get(null);
+                        check(!((java.util.Map) fDisc.get(null)).isEmpty(),
+                            "deferred peer must remain in disconnectedDevices");
+                    }
+                    check(rearmedRestoreAfterDefer != null && rearmedRestoreAfterDefer != deferredRestore,
+                        "deferred restore must re-arm restore timer so aborted reconnect still recovers");
+
+                    // 13b: Daemon writes bt_fallback WHILE keeping RFCOMM alive -> MUST restore immediately!
+                    writeFile(fallback, "01:02:03:04:05:06\n");
+                    rearmedRestoreAfterDefer.run();
+                    check(calls.contains("connect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE + ":0")
+                            && calls.contains("connect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_TELEPHONY_HFP + ":1"),
+                        "bt_fallback peer must restore immediately even while RFCOMM stays open, got " + calls);
+                    fallback.delete();
+
+                    // 13c: Stale RFCOMM file must NOT spin forever — restores cleanly once MAX_RESTORE_DEFERRALS reached
+                    CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+                    calls.clear();
+                    CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ cpBoth }, 1, 965000L);
+                    writeFile(rfcomm, "01:02:03:04:05:06\n");
+                    CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+                    CarPlayBtProfileGuard.onCarPlayDeactivated();
+                    calls.clear();
+                    for (int k = 0; k < CarPlayBtProfileGuard.MAX_RESTORE_DEFERRALS; k++) {
+                        java.util.TimerTask t;
+                        synchronized (btLock) { t = (java.util.TimerTask) fPending.get(null); }
+                        check(t != null, "expected re-armed restore task at deferral " + k);
+                        t.run();
+                        check(calls.isEmpty(), "expected deferral at step " + k + ", got " + calls);
+                    }
+                    java.util.TimerTask finalRestore;
+                    synchronized (btLock) { finalRestore = (java.util.TimerTask) fPending.get(null); }
+                    check(finalRestore != null, "final restore task must be armed at cap");
+                    finalRestore.run();
+                    check(calls.contains("connect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE + ":0"),
+                        "stale RFCOMM must stop deferring at MAX_RESTORE_DEFERRALS and restore BT, got " + calls);
+                    synchronized (btLock) {
+                        check(fPending.get(null) == null && ((java.util.Map) fDisc.get(null)).isEmpty(),
+                            "restore loop must terminate cleanly after cap");
+                    }
+                    rfcomm.delete();
+                }
+
+                // 14: Dedicated disconnect retry slot, backoff enforcement against unsolicited
+                //     ATTR_TRUSTEDDEVICES, serialized retry, RESULT_OK ack suppression, live active==0
+                //     and peer-absent reset, RESULT_INTERMEDIATE/SERVICETYPE_ALL/backward-clock/sibling recovery.
+                {
+                    java.lang.reflect.Field fFailCount = CarPlayBtProfileGuard.class.getDeclaredField("disconnectFailureCount");
+                    fFailCount.setAccessible(true);
+                    java.lang.reflect.Field fPendDisc = CarPlayBtProfileGuard.class.getDeclaredField("pendingDisconnectTask");
+                    fPendDisc.setAccessible(true);
+                    java.lang.reflect.Field fNextDisc = CarPlayBtProfileGuard.class.getDeclaredField("nextDisconnectAtMs");
+                    fNextDisc.setAccessible(true);
+                    java.lang.reflect.Field fSerialized = CarPlayBtProfileGuard.class.getDeclaredField("disconnectSerialized");
+                    fSerialized.setAccessible(true);
+                    final long[] lastDelay = { -1L };
+                    java.util.Timer holdTimer = new java.util.Timer(true) {
+                        public void schedule(java.util.TimerTask t, long delay) { lastDelay[0] = delay; }
+                    };
+                    rfcomm.delete();
+                    fallback.delete();
+                    CarPlayBtProfileGuard.configurePathsForTest(
+                        policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+                    CarPlayBtProfileGuard.setActiveDsiForTest(dsi);
+                    CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+                    synchronized (btLock) {
+                        java.util.Timer prev = (java.util.Timer) fTimer.get(null);
+                        if (prev != null) prev.cancel();
+                        fTimer.set(null, holdTimer);
+                    }
+
+                    long t0 = System.currentTimeMillis();
+                    calls.clear();
+                    TrustedDevice cpBoth = device("01:02:03:04:05:06",
+                        DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP);
+                    CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ cpBoth }, 1, t0);
+                    check(calls.size() == 2, "initial pass must send both active blocked services, got " + calls);
+                    java.util.TimerTask verifyTask;
+                    synchronized (btLock) {
+                        verifyTask = (java.util.TimerTask) fPendDisc.get(null);
+                    }
+                    check(verifyTask != null, "initial disconnect must arm dedicated pendingDisconnectTask");
+                    check(lastDelay[0] == CarPlayBtProfileGuard.DISCONNECT_VERIFY_DELAY_MS,
+                        "expected verify delay " + CarPlayBtProfileGuard.DISCONNECT_VERIFY_DELAY_MS + ", got " + lastDelay[0]);
+
+                    // 14a: General recheck (e.g. beacon/wake) must NOT clobber pendingDisconnectTask!
+                    synchronized (btLock) {
+                        mSchedRecheck.invoke(null, new Object[]{ dsi, new Long(10000L) });
+                        check(fPendDisc.get(null) == verifyTask,
+                            "general recheck must never overwrite dedicated pendingDisconnectTask");
+                    }
+
+                    // 14b: RESULT_INTERMEDIATE, null/wrong DSI, passenger MAC, and unrelated SPP service must be ignored
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        dsi, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE,
+                        DSIBluetooth.RESULT_INTERMEDIATE, t0 + 50L);
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        null, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE,
+                        DSIBluetooth.RESULT_ERROR_GENERAL, t0 + 50L);
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        mockDsi(), "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE,
+                        DSIBluetooth.RESULT_ERROR_GENERAL, t0 + 50L);
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        dsi, "AA:BB:CC:DD:EE:FF", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE,
+                        DSIBluetooth.RESULT_ERROR_GENERAL, t0 + 50L);
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        dsi, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_SPP,
+                        DSIBluetooth.RESULT_ERROR_GENERAL, t0 + 50L);
+                    synchronized (btLock) {
+                        check(Boolean.FALSE.equals(fSerialized.get(null)),
+                            "intermediate/null/wrong-dsi/passenger/SPP responses must not enter serialized retry");
+                    }
+
+                    // 14c: Simulate btstack rejecting both via SERVICETYPE_ALL (-1) or per-bit errors
+                    //      Stamp error backoff relative to t0 - 2000 so backoff expires immediately when retry runs,
+                    //      first verifying unsolicited ATTR_TRUSTEDDEVICES inside the 2s backoff is suppressed!
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        dsi, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_ALL,
+                        DSIBluetooth.RESULT_ERROR_GENERAL, t0 + 100L);
+                    calls.clear();
+                    CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ cpBoth }, 1, t0 + 500L);
+                    check(calls.isEmpty(),
+                        "unsolicited ATTR_TRUSTEDDEVICES inside 2s error backoff must not storm disconnects, got " + calls);
+
+                    // Backdate error stamp by 2.5s so wall-clock retryTask1.run() is past the 2s backoff
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        dsi, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_ALL,
+                        DSIBluetooth.RESULT_ERROR_GENERAL, System.currentTimeMillis() - 2500L);
+                    java.util.TimerTask retryTask1;
+                    synchronized (btLock) {
+                        retryTask1 = (java.util.TimerTask) fPendDisc.get(null);
+                    }
+                    check(retryTask1 != null, "disconnect failure must schedule dedicated retry task");
+
+                    // Retry 1 sends ONLY ONE service at a time (A2DP first) to avoid BtJobStopService contention
+                    calls.clear();
+                    retryTask1.run();
+                    check(calls.size() == 1
+                            && calls.contains("disconnect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE),
+                        "retry pass must serialize one service at a time (A2DP first), got " + calls);
+
+                    // OK response for A2DP marks A2DP acked and schedules next-bit step for HFP
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        dsi, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE,
+                        DSIBluetooth.RESULT_OK, System.currentTimeMillis());
+                    java.util.TimerTask retryTask2;
+                    synchronized (btLock) {
+                        retryTask2 = (java.util.TimerTask) fPendDisc.get(null);
+                    }
+                    check(retryTask2 != null, "OK response with remaining unacked bit must schedule next-bit step");
+                    calls.clear();
+                    retryTask2.run();
+                    check(calls.size() == 1
+                            && calls.contains("disconnect:01:02:03:04:05:06:" + DSIBluetooth.SERVICETYPE_TELEPHONY_HFP),
+                        "second serialized step must disconnect remaining HFP service, got " + calls);
+
+                    // OK response for HFP leaves zero unacked bits -> cancels verify timer (no stale A2DP re-send!)
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        dsi, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP,
+                        DSIBluetooth.RESULT_OK, System.currentTimeMillis());
+                    synchronized (btLock) {
+                        check(fPendDisc.get(null) == null,
+                            "all blocked bits acked OK must cancel verify timer to prevent stale re-send");
+                    }
+
+                    // 14d: Stale async onCarPlayDeactivated() while CarPlay IS active must NOT wipe disconnect state
+                    CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                        dsi, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP,
+                        DSIBluetooth.RESULT_ERROR_GENERAL, System.currentTimeMillis());
+                    CarPlayBtProfileGuard.onCarPlayDeactivated();
+                    synchronized (btLock) {
+                        check(fPendDisc.get(null) != null,
+                            "stale onCarPlayDeactivated while CarPlay is active must not cancel pendingDisconnectTask");
+                    }
+
+                    // 14e: Live snapshot where active peer disappears (empty array) cancels retry & resets count
+                    CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[0], 1, System.currentTimeMillis() + 5000L);
+                    synchronized (btLock) {
+                        check(((Integer) fFailCount.get(null)).intValue() == 0 && fPendDisc.get(null) == null,
+                            "live snapshot without active peer must reset disconnect retry state");
+                    }
+
+                    // 14f: Backward wall-clock jump must NOT permanently block disconnects
+                    calls.clear();
+                    CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ cpBoth }, 1, t0 + 10000L);
+                    check(calls.size() == 2, "expected disconnects at t0+10s, got " + calls);
+                    calls.clear();
+                    CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ cpBoth }, 1, t0 + 1000L);
+                    check(calls.size() == 2, "backward wall-clock step must not block disconnect throttle, got " + calls);
+
+                    // 14g: Natural exhaustion of MAX_DISCONNECT_RETRIES stops scheduling further retries
+                    CarPlayBtProfileGuard.configurePathsForTest(
+                        policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+                    CarPlayBtProfileGuard.setActiveDsiForTest(dsi);
+                    CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+                    synchronized (btLock) {
+                        java.util.Timer prev = (java.util.Timer) fTimer.get(null);
+                        if (prev != null) prev.cancel();
+                        fTimer.set(null, holdTimer);
+                    }
+                    CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ cpBoth }, 1, System.currentTimeMillis() - 10000L);
+                    for (int r = 0; r < CarPlayBtProfileGuard.MAX_DISCONNECT_RETRIES; r++) {
+                        CarPlayBtProfileGuard.handleDisconnectServiceResponse(
+                            dsi, "01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP,
+                            DSIBluetooth.RESULT_ERROR_GENERAL, System.currentTimeMillis() - 5000L);
+                        java.util.TimerTask rt;
+                        synchronized (btLock) { rt = (java.util.TimerTask) fPendDisc.get(null); }
+                        check(rt != null, "expected disconnect retry task #" + r);
+                        rt.run();
+                    }
+                    synchronized (btLock) {
+                        check(((Integer) fFailCount.get(null)).intValue() == CarPlayBtProfileGuard.MAX_DISCONNECT_RETRIES,
+                            "natural retry loop must reach MAX_DISCONNECT_RETRIES");
+                        check(fPendDisc.get(null) == null,
+                            "must stop arming disconnect verify/retry once MAX_DISCONNECT_RETRIES reached");
+                    }
+                }
             } finally {
                 synchronized (btLock) {
                     java.util.Timer cur = (java.util.Timer) fTimer.get(null);

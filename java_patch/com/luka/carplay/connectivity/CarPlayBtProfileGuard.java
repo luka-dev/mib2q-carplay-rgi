@@ -76,6 +76,12 @@ public final class CarPlayBtProfileGuard {
     public static final String DEFAULT_BT_PROBE_PATH = "/tmp/carplay_bt_probe";
 
     public static final long DISCONNECT_THROTTLE_MS = 3000L;
+    public static final long DISCONNECT_RETRY_DELAY_MS = 2000L;
+    public static final long DISCONNECT_VERIFY_DELAY_MS = 3500L;
+    public static final long DISCONNECT_NEXT_BIT_DELAY_MS = 250L;
+    public static final int MAX_DISCONNECT_RETRIES = 6;
+    public static final int MAX_DISCONNECT_STEPS = 16;
+    public static final int MAX_RESTORE_DEFERRALS = 12;
     public static final long BT_WAKE_THROTTLE_MS = 15000L;
     public static final long NEW_PROBE_COOLDOWN_MS = 60000L;
     public static final long FORGOTTEN_UNSEEN_TTL_MS = 15000L;
@@ -264,12 +270,25 @@ public final class CarPlayBtProfileGuard {
     private static final Map forgottenBtMacs = new HashMap();
     private static final Map lastNewProbeMs = new HashMap();
     private static final Map disconnectedDevices = new HashMap();
+    private static final int TIMER_KIND_RESTORE = 0;
+    private static final int TIMER_KIND_RECHECK = 1;
+    private static final int TIMER_KIND_DISCONNECT = 2;
+
     private static Timer graceTimer;
     private static TimerTask pendingRecheckTask;
     private static TimerTask pendingRestoreTask;
+    private static TimerTask pendingDisconnectTask;
     private static long nextRecheckAtMs = 0L;
     private static long nextRestoreAtMs = 0L;
-    private static final long RESTORE_DEBOUNCE_MS = 2000L;
+    private static long nextDisconnectAtMs = 0L;
+    private static boolean pendingDisconnectIsStep = false;
+    private static int disconnectFailureCount = 0;
+    private static int disconnectStepCount = 0;
+    private static boolean disconnectSerialized = false;
+    private static String ackedDisconnectMac = null;
+    private static int ackedDisconnectMask = 0;
+    private static int restoreDeferralCount = 0;
+    private static final long RESTORE_DEBOUNCE_MS = 5000L;
     private static int lastPowerState = -1;
     private static boolean powerStandby = false;
     private static final Object STANDBY_PUBLISH_LOCK = new Object();
@@ -339,6 +358,8 @@ public final class CarPlayBtProfileGuard {
             wirelessDaemonReady = !requireReadyFile;
             nextRecheckAtMs = 0L;
             nextRestoreAtMs = 0L;
+            restoreDeferralCount = 0;
+            resetDisconnectRetryStateLocked();
             if (pendingRecheckTask != null) {
                 try { pendingRecheckTask.cancel(); } catch (Throwable t) { /* ignore */ }
                 pendingRecheckTask = null;
@@ -505,10 +526,13 @@ public final class CarPlayBtProfileGuard {
                 if (pendingRestoreTask != null) {
                     try { pendingRestoreTask.cancel(); } catch (Throwable t) { /* ignore */ }
                     pendingRestoreTask = null;
+                    nextRestoreAtMs = 0L;
                 }
+                restoreDeferralCount = 0;
                 policyMtime = Long.MIN_VALUE;
                 rfcommMtime = Long.MIN_VALUE;
                 lastDisconnectMs.clear();
+                resetDisconnectRetryStateLocked();
                 if (dsi != null && !disconnectedDevices.isEmpty()) {
                     restoreOps = new ArrayList();
                     collectRestoreOpsLocked(false, restoreOps);
@@ -533,11 +557,33 @@ public final class CarPlayBtProfileGuard {
         DSIBluetooth dsi;
         synchronized (LOCK) {
             dsi = activeDsi;
-            scheduleRestoreLocked();
+            if (!isCarPlaySessionActive()) {
+                resetDisconnectRetryStateLocked();
+                restoreDeferralCount = 0;
+                scheduleRestoreLocked();
+            }
         }
         if (dsi != null) {
             evaluateTrustedDevices(dsi, null, System.currentTimeMillis());
         }
+    }
+
+    private static void cancelDisconnectTaskLocked() {
+        if (pendingDisconnectTask != null) {
+            try { pendingDisconnectTask.cancel(); } catch (Throwable t) { /* ignore */ }
+            pendingDisconnectTask = null;
+        }
+        nextDisconnectAtMs = 0L;
+        pendingDisconnectIsStep = false;
+    }
+
+    private static void resetDisconnectRetryStateLocked() {
+        cancelDisconnectTaskLocked();
+        disconnectFailureCount = 0;
+        disconnectStepCount = 0;
+        disconnectSerialized = false;
+        ackedDisconnectMac = null;
+        ackedDisconnectMask = 0;
     }
 
     private static TimerTask newRestoreTask(final DSIBluetooth dsi) {
@@ -552,7 +598,17 @@ public final class CarPlayBtProfileGuard {
                         if (activeDsi != dsi) return;
                         if (!disconnectedDevices.isEmpty()) {
                             restoreOps = new ArrayList();
-                            collectRestoreOpsLocked(!isCarPlaySessionActive(), restoreOps);
+                            boolean cpActive = isCarPlaySessionActive();
+                            boolean deferredAny = collectRestoreOpsLocked(!cpActive, restoreOps);
+                            if (deferredAny && !disconnectedDevices.isEmpty()) {
+                                /* A peer was deferred while reconnecting (RFCOMM / ACTIVATING);
+                                 * re-arm up to MAX_RESTORE_DEFERRALS so aborted reconnects or
+                                 * stale RFCOMM markers still recover cleanly without spinning. */
+                                restoreDeferralCount++;
+                                scheduleRestoreLocked();
+                            } else if (disconnectedDevices.isEmpty()) {
+                                restoreDeferralCount = 0;
+                            }
                         }
                     }
                     executeRestoreOps(dsi, restoreOps);
@@ -563,18 +619,26 @@ public final class CarPlayBtProfileGuard {
         };
     }
 
-    /** Replace a broken/cancelled graceTimer while preserving any armed sibling job
-     *  (restore vs recheck) so replacing the shared timer never silently drops the other. */
+    /** Replace a broken/cancelled graceTimer while preserving any armed sibling jobs
+     *  (restore, general recheck, disconnect retry) so replacing the shared timer never
+     *  silently drops another pending timer. */
     private static boolean replaceGraceTimerLocked(DSIBluetooth dsi,
-                                                   boolean forRestore,
+                                                   int kind,
+                                                   boolean disconnectIsStep,
                                                    long delayMs,
                                                    long targetAtMs) {
         long now = System.currentTimeMillis();
-        boolean preserveSibling = forRestore
-            ? (pendingRecheckTask != null && nextRecheckAtMs > 0L)
-            : (pendingRestoreTask != null && !disconnectedDevices.isEmpty());
-        long siblingTargetAtMs = forRestore ? nextRecheckAtMs : nextRestoreAtMs;
-        long siblingDelayMs = Math.max(1L, siblingTargetAtMs - now);
+        boolean keepRestore = (kind != TIMER_KIND_RESTORE)
+            && pendingRestoreTask != null && !disconnectedDevices.isEmpty();
+        long savedRestoreAt = nextRestoreAtMs;
+        boolean keepRecheck = (kind != TIMER_KIND_RECHECK)
+            && pendingRecheckTask != null && nextRecheckAtMs > 0L;
+        long savedRecheckAt = nextRecheckAtMs;
+        boolean keepDisconnect = (kind != TIMER_KIND_DISCONNECT)
+            && pendingDisconnectTask != null && nextDisconnectAtMs > 0L
+            && isCarPlaySessionActive();
+        long savedDisconnectAt = nextDisconnectAtMs;
+        boolean savedDisconnectIsStep = pendingDisconnectIsStep;
 
         try { if (graceTimer != null) graceTimer.cancel(); } catch (Throwable ignored) { /* ignore */ }
         graceTimer = null;
@@ -582,18 +646,27 @@ public final class CarPlayBtProfileGuard {
         nextRestoreAtMs = 0L;
         pendingRecheckTask = null;
         nextRecheckAtMs = 0L;
+        pendingDisconnectTask = null;
+        nextDisconnectAtMs = 0L;
+        pendingDisconnectIsStep = false;
 
         try {
             graceTimer = new Timer(true);
-            if (forRestore) {
+            if (kind == TIMER_KIND_RESTORE) {
                 TimerTask retryTask = newRestoreTask(dsi);
                 pendingRestoreTask = retryTask;
                 nextRestoreAtMs = targetAtMs;
                 graceTimer.schedule(retryTask, delayMs);
-            } else {
+            } else if (kind == TIMER_KIND_RECHECK) {
                 TimerTask retryTask = newRecheckTask(dsi);
                 pendingRecheckTask = retryTask;
                 nextRecheckAtMs = targetAtMs;
+                graceTimer.schedule(retryTask, delayMs);
+            } else {
+                TimerTask retryTask = newDisconnectTask(dsi, disconnectIsStep);
+                pendingDisconnectTask = retryTask;
+                nextDisconnectAtMs = targetAtMs;
+                pendingDisconnectIsStep = disconnectIsStep;
                 graceTimer.schedule(retryTask, delayMs);
             }
         } catch (Throwable t2) {
@@ -603,32 +676,54 @@ public final class CarPlayBtProfileGuard {
             nextRestoreAtMs = 0L;
             pendingRecheckTask = null;
             nextRecheckAtMs = 0L;
-            Log.w(TAG, (forRestore ? "scheduleRestore" : "scheduleRecheck") + " failed: " + t2);
+            pendingDisconnectTask = null;
+            nextDisconnectAtMs = 0L;
+            pendingDisconnectIsStep = false;
+            Log.w(TAG, "replaceGraceTimer(" + kind + ") failed: " + t2);
             return false;
         }
 
-        if (preserveSibling && activeDsi == dsi) {
-            try {
-                if (forRestore) {
-                    TimerTask siblingTask = newRecheckTask(dsi);
-                    pendingRecheckTask = siblingTask;
-                    nextRecheckAtMs = siblingTargetAtMs;
-                    graceTimer.schedule(siblingTask, siblingDelayMs);
-                } else {
-                    TimerTask siblingTask = newRestoreTask(dsi);
-                    pendingRestoreTask = siblingTask;
-                    nextRestoreAtMs = siblingTargetAtMs > 0L ? siblingTargetAtMs : (now + siblingDelayMs);
-                    graceTimer.schedule(siblingTask, siblingDelayMs);
-                }
-            } catch (Throwable t3) {
-                if (forRestore) {
-                    pendingRecheckTask = null;
-                    nextRecheckAtMs = 0L;
-                } else {
+        if (activeDsi == dsi) {
+            if (keepRestore) {
+                long d = Math.max(1L, savedRestoreAt - now);
+                try {
+                    TimerTask t = newRestoreTask(dsi);
+                    pendingRestoreTask = t;
+                    nextRestoreAtMs = savedRestoreAt > 0L ? savedRestoreAt : (now + d);
+                    graceTimer.schedule(t, d);
+                } catch (Throwable t3) {
                     pendingRestoreTask = null;
                     nextRestoreAtMs = 0L;
+                    Log.w(TAG, "rearm sibling restore task failed: " + t3);
                 }
-                Log.w(TAG, "rearm sibling graceTimer task failed: " + t3);
+            }
+            if (keepRecheck) {
+                long d = Math.max(1L, savedRecheckAt - now);
+                try {
+                    TimerTask t = newRecheckTask(dsi);
+                    pendingRecheckTask = t;
+                    nextRecheckAtMs = savedRecheckAt;
+                    graceTimer.schedule(t, d);
+                } catch (Throwable t3) {
+                    pendingRecheckTask = null;
+                    nextRecheckAtMs = 0L;
+                    Log.w(TAG, "rearm sibling recheck task failed: " + t3);
+                }
+            }
+            if (keepDisconnect) {
+                long d = Math.max(1L, savedDisconnectAt - now);
+                try {
+                    TimerTask t = newDisconnectTask(dsi, savedDisconnectIsStep);
+                    pendingDisconnectTask = t;
+                    nextDisconnectAtMs = savedDisconnectAt;
+                    pendingDisconnectIsStep = savedDisconnectIsStep;
+                    graceTimer.schedule(t, d);
+                } catch (Throwable t3) {
+                    pendingDisconnectTask = null;
+                    nextDisconnectAtMs = 0L;
+                    pendingDisconnectIsStep = false;
+                    Log.w(TAG, "rearm sibling disconnect task failed: " + t3);
+                }
             }
         }
         return true;
@@ -650,7 +745,7 @@ public final class CarPlayBtProfileGuard {
             nextRestoreAtMs = targetAtMs;
             graceTimer.schedule(task, RESTORE_DEBOUNCE_MS);
         } catch (Throwable t) {
-            replaceGraceTimerLocked(dsi, true, RESTORE_DEBOUNCE_MS, targetAtMs);
+            replaceGraceTimerLocked(dsi, TIMER_KIND_RESTORE, false, RESTORE_DEBOUNCE_MS, targetAtMs);
         }
     }
 
@@ -676,9 +771,10 @@ public final class CarPlayBtProfileGuard {
         return false;
     }
 
-    private static void collectRestoreOpsLocked(boolean restoreAll, List out) {
-        if (disconnectedDevices.isEmpty()) return;
+    private static boolean collectRestoreOpsLocked(boolean restoreAll, List out) {
+        if (disconnectedDevices.isEmpty()) return false;
         refreshLocked();
+        boolean deferredAny = false;
         Iterator it = disconnectedDevices.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry e = (Map.Entry) it.next();
@@ -687,9 +783,20 @@ public final class CarPlayBtProfileGuard {
             if (!restoreAll && norm != null && isActiveCarPlayPeerLocked(norm)) {
                 continue;
             }
+            if (norm == null || saved == null || saved.rawAddr == null
+                    || deniedMacs.contains(norm) || !isTrustedDevicePresentLocked(norm)) {
+                it.remove();
+                continue;
+            }
+            /* Defer restore only for a peer that is still CarPlay-managed (wireless ON, not
+             * in bt_fallback, not denied) and actively reconnecting via RFCOMM / ACTIVATING.
+             * Cap deferrals so a stale RFCOMM marker can never spin or block BT indefinitely. */
+            if (isBlockedDeviceLocked(norm) && isPeerReconnectingLocked(norm)
+                    && restoreDeferralCount < MAX_RESTORE_DEFERRALS) {
+                deferredAny = true;
+                continue;
+            }
             it.remove();
-            if (norm == null || saved == null || saved.rawAddr == null || deniedMacs.contains(norm)) continue;
-            if (!isTrustedDevicePresentLocked(norm)) continue;
             int mask = saved.profileMask;
             int savedRole = saved.role;
             for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
@@ -706,6 +813,7 @@ public final class CarPlayBtProfileGuard {
                 }
             }
         }
+        return deferredAny;
     }
 
     private static void executeRestoreOps(DSIBluetooth dsi, List ops) {
@@ -823,6 +931,8 @@ public final class CarPlayBtProfileGuard {
         lastNewProbeMs.clear();
         nextRecheckAtMs = 0L;
         nextRestoreAtMs = 0L;
+        restoreDeferralCount = 0;
+        resetDisconnectRetryStateLocked();
         if (pendingRecheckTask != null) {
             try { pendingRecheckTask.cancel(); } catch (Throwable t) { /* ignore */ }
             pendingRecheckTask = null;
@@ -1188,7 +1298,9 @@ public final class CarPlayBtProfileGuard {
         long now = System.currentTimeMillis();
         long target = now + delayMs;
         /* Deduplicate pending timer callbacks so timers never multiply recursively. */
-        if (pendingRecheckTask != null && nextRecheckAtMs > now && nextRecheckAtMs <= target) return false;
+        if (pendingRecheckTask != null && nextRecheckAtMs > now && nextRecheckAtMs <= target) {
+            return false;
+        }
         if (pendingRecheckTask != null) {
             try { pendingRecheckTask.cancel(); } catch (Throwable t) { /* ignore */ }
             pendingRecheckTask = null;
@@ -1204,7 +1316,7 @@ public final class CarPlayBtProfileGuard {
             graceTimer.schedule(task, delayMs);
             return true;
         } catch (Throwable t) {
-            return replaceGraceTimerLocked(dsi, false, delayMs, target);
+            return replaceGraceTimerLocked(dsi, TIMER_KIND_RECHECK, false, delayMs, target);
         }
     }
 
@@ -1229,6 +1341,128 @@ public final class CarPlayBtProfileGuard {
                 }
             }
         };
+    }
+
+    private static boolean scheduleDisconnectTaskLocked(final DSIBluetooth dsi, long delayMs, boolean isStep) {
+        if (dsi == null || dsi != activeDsi || !isCarPlaySessionActive()) return false;
+        if (delayMs < 1L) delayMs = 1L;
+        long now = System.currentTimeMillis();
+        long target = now + delayMs;
+        if (pendingDisconnectTask != null && nextDisconnectAtMs > now && nextDisconnectAtMs <= target) {
+            return false;
+        }
+        cancelDisconnectTaskLocked();
+        try {
+            if (graceTimer == null) {
+                graceTimer = new Timer(true);
+            }
+            TimerTask task = newDisconnectTask(dsi, isStep);
+            nextDisconnectAtMs = target;
+            pendingDisconnectTask = task;
+            pendingDisconnectIsStep = isStep;
+            graceTimer.schedule(task, delayMs);
+            return true;
+        } catch (Throwable t) {
+            return replaceGraceTimerLocked(dsi, TIMER_KIND_DISCONNECT, isStep, delayMs, target);
+        }
+    }
+
+    private static TimerTask newDisconnectTask(final DSIBluetooth dsi, final boolean isStep) {
+        return new TimerTask() {
+            public void run() {
+                try {
+                    DSIBluetooth cur;
+                    synchronized (LOCK) {
+                        if (pendingDisconnectTask != this) return;
+                        nextDisconnectAtMs = 0L;
+                        pendingDisconnectTask = null;
+                        pendingDisconnectIsStep = false;
+                        cur = activeDsi;
+                        if (cur != dsi || !isCarPlaySessionActive()) return;
+                        if (isStep) {
+                            disconnectStepCount++;
+                        } else {
+                            disconnectFailureCount++;
+                            disconnectSerialized = true;
+                        }
+                    }
+                    evaluateTrustedDevices(cur, null, System.currentTimeMillis());
+                } catch (Throwable t) {
+                    Log.w(TAG, "disconnect retry timer failed: " + t);
+                }
+            }
+        };
+    }
+
+    private static int expandBlockedServiceMask(int svc) {
+        if (svc == DSIBluetooth.SERVICETYPE_ALL) return ALL_BLOCKED_MASK;
+        return svc & ALL_BLOCKED_MASK;
+    }
+
+    /** Public/testable handler for RP_RESPONSEDISCONNECTSERVICE.
+     *  btstack's BtJobManager rejects BtJobStopService when another job (e.g. connect/PBAP
+     *  or a concurrent disconnect) is running; without retrying on failure, A2DP/HFP stay
+     *  connected until a ~120s btstack/PBAP update fires ATTR_TRUSTEDDEVICES mid-playback,
+     *  causing iOS to pause music when A2DP finally drops. */
+    public static void handleDisconnectServiceResponse(DSIBluetooth dsi, String addr, int svc,
+                                                       int result, long nowMs) {
+        if (dsi == null || result == DSIBluetooth.RESULT_INTERMEDIATE) return;
+        String matchedNorm = null;
+        boolean ok = (result == DSIBluetooth.RESULT_OK);
+        synchronized (LOCK) {
+            if (activeDsi != dsi || !isCarPlaySessionActive()) return;
+            refreshLocked();
+            String norm = resolveAddressToMacLocked(addr);
+            if (norm == null || !isActiveCarPlayPeerLocked(norm)) return;
+            int mask = expandBlockedServiceMask(svc);
+            if (mask == 0 && svc != DSIBluetooth.SERVICETYPE_NONE) {
+                /* Unrelated non-blocked service (e.g. SPP) — do not touch blocked-bit retry state. */
+                return;
+            }
+            matchedNorm = norm;
+            if (ok) {
+                if (mask != 0) {
+                    if (!norm.equals(ackedDisconnectMac)) {
+                        ackedDisconnectMac = norm;
+                        ackedDisconnectMask = mask;
+                    } else {
+                        ackedDisconnectMask |= mask;
+                    }
+                }
+                if (!hasUnackedActiveBlockedBitLocked(norm)) {
+                    cancelDisconnectTaskLocked();
+                } else if (disconnectSerialized && disconnectStepCount < MAX_DISCONNECT_STEPS
+                        && disconnectFailureCount < MAX_DISCONNECT_RETRIES) {
+                    long delay = remainingDisconnectThrottleForUnackedBitsLocked(norm, nowMs);
+                    scheduleDisconnectTaskLocked(dsi, delay, true);
+                }
+            } else {
+                disconnectSerialized = true;
+                if (norm.equals(ackedDisconnectMac) && mask != 0) {
+                    ackedDisconnectMask &= ~mask;
+                }
+                /* Stamp a 2s backoff deadline rather than removing the throttle entry so
+                 * unsolicited ATTR_TRUSTEDDEVICES cannot immediately storm concurrent retries. */
+                int toBackoff = (mask != 0) ? mask : ALL_BLOCKED_MASK;
+                long backoffStamp = nowMs - DISCONNECT_THROTTLE_MS + DISCONNECT_RETRY_DELAY_MS;
+                for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
+                    int bit = ALL_BLOCKED_BITS[b];
+                    if ((toBackoff & bit) != 0) {
+                        lastDisconnectMs.put(norm + ":" + bit, new Long(backoffStamp));
+                    }
+                }
+                if (disconnectFailureCount < MAX_DISCONNECT_RETRIES) {
+                    scheduleDisconnectTaskLocked(dsi, DISCONNECT_RETRY_DELAY_MS, false);
+                }
+            }
+        }
+        if (matchedNorm != null) {
+            if (ok) {
+                Log.i(TAG, "disconnect BT service response OK type=" + svc + " for " + matchedNorm);
+            } else {
+                Log.w(TAG, "disconnect BT service FAILED type=" + svc + " result=" + result + " for " + matchedNorm);
+            }
+        }
     }
 
     /** Public/testable handler for ATTR_INCOMINGSERVICEREQUEST. */
@@ -1543,6 +1777,13 @@ public final class CarPlayBtProfileGuard {
                 Set seenForgotten = new HashSet();
                 boolean hasDeferredUnknown = false;
                 long deferredWakeDelayMs = 0L;
+                boolean sawActivePeerWithBlocked = false;
+                long deferredDisconnectDelayMs = 0L;
+                if (dsiDevices != null) {
+                    /* Fresh live snapshot from btstack supersedes optimistic RESULT_OK acks. */
+                    ackedDisconnectMac = null;
+                    ackedDisconnectMask = 0;
+                }
                 for (int i = 0; i < devices.length; i++) {
                     TrustedDevice d = devices[i];
                     if (d == null) continue;
@@ -1656,16 +1897,38 @@ public final class CarPlayBtProfileGuard {
                         continue;
                     }
                     int toDrop = active & ALL_BLOCKED_MASK;
+                    if (dsiDevices == null && norm.equals(ackedDisconnectMac)) {
+                        toDrop &= ~ackedDisconnectMask;
+                    }
                     if (toDrop != 0) {
+                        sawActivePeerWithBlocked = true;
                         int role = d.getDeviceRole();
+                        /* On retries after a busy/failed disconnect, send one service at a time
+                         * so btstack's BtJobManager never rejects concurrent BtJobStopService jobs. */
+                        boolean oneAtATime = disconnectSerialized;
+                        int addedForPeer = 0;
                         for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
                             int bit = ALL_BLOCKED_BITS[b];
                             if ((toDrop & bit) != 0 && shouldSendDisconnectLocked(norm, bit, nowMs)) {
                                 if (disconnectOps == null) disconnectOps = new ArrayList();
                                 disconnectOps.add(new PendingServiceOp(rawAddr, norm, bit, role));
+                                addedForPeer++;
+                                if (oneAtATime) break;
+                            }
+                        }
+                        if (addedForPeer == 0 && disconnectFailureCount < MAX_DISCONNECT_RETRIES
+                                && disconnectStepCount < MAX_DISCONNECT_STEPS) {
+                            long waitMs = remainingDisconnectThrottleForUnackedBitsLocked(norm, nowMs);
+                            if (deferredDisconnectDelayMs == 0L || waitMs < deferredDisconnectDelayMs) {
+                                deferredDisconnectDelayMs = waitMs;
                             }
                         }
                     }
+                }
+                if (dsiDevices != null && cpActive && !sawActivePeerWithBlocked) {
+                    resetDisconnectRetryStateLocked();
+                } else if (cpActive && disconnectOps == null && deferredDisconnectDelayMs > 0L) {
+                    scheduleDisconnectTaskLocked(dsi, deferredDisconnectDelayMs, disconnectSerialized);
                 }
                 if (seenTrusted != null) {
                     knownTrustedMacs.clear();
@@ -1735,9 +1998,7 @@ public final class CarPlayBtProfileGuard {
         syncBeaconMode(dsi, nowMs);
     }
 
-    private static String resolveActiveSessionMacLocked() {
-        if (carPlayActiveOverride >= 0) return null;
-        String addr = CarPlayApp.activeWirelessDeviceAddress();
+    private static String resolveAddressToMacLocked(String addr) {
         if (addr == null) return null;
         String trimmed = addr.trim();
         if (trimmed.length() == 0) return null;
@@ -1746,6 +2007,66 @@ public final class CarPlayBtProfileGuard {
         String fromSdk = normalizeSdkPeerKey(trimmed);
         if (fromSdk != null) return fromSdk;
         return normalizeCanonicalMac(trimmed);
+    }
+
+    private static String resolveActiveSessionMacLocked() {
+        if (carPlayActiveOverride >= 0) return null;
+        return resolveAddressToMacLocked(CarPlayApp.activeWirelessDeviceAddress());
+    }
+
+    private static boolean isPeerReconnectingLocked(String norm) {
+        if (norm == null) return false;
+        if (isRfcommActiveLocked(norm)) return true;
+        if (carPlayActiveOverride < 0) {
+            String activatingAddr = CarPlayApp.activeWirelessActivatingAddress();
+            if (activatingAddr != null) {
+                if (activatingAddr.length() > 0) {
+                    String connectingMac = resolveAddressToMacLocked(activatingAddr);
+                    return connectingMac != null && connectingMac.equals(norm);
+                }
+                return lastUsedMac != null && lastUsedMac.equals(norm);
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasUnackedActiveBlockedBitLocked(String norm) {
+        if (cachedDevices == null || norm == null) return false;
+        int acked = norm.equals(ackedDisconnectMac) ? ackedDisconnectMask : 0;
+        for (int i = 0; i < cachedDevices.length; i++) {
+            TrustedDevice d = cachedDevices[i];
+            if (d == null) continue;
+            if (!norm.equals(normalizeCanonicalMac(d.getDeviceAddress()))) continue;
+            int remaining = (d.getActiveServiceTypes() & ALL_BLOCKED_MASK) & ~acked;
+            if (remaining != 0) return true;
+        }
+        return false;
+    }
+
+    private static long remainingDisconnectThrottleForUnackedBitsLocked(String norm, long nowMs) {
+        long best = Long.MAX_VALUE;
+        if (cachedDevices == null || norm == null) return DISCONNECT_NEXT_BIT_DELAY_MS;
+        int acked = norm.equals(ackedDisconnectMac) ? ackedDisconnectMask : 0;
+        for (int i = 0; i < cachedDevices.length; i++) {
+            TrustedDevice d = cachedDevices[i];
+            if (d == null) continue;
+            if (!norm.equals(normalizeCanonicalMac(d.getDeviceAddress()))) continue;
+            int remaining = (d.getActiveServiceTypes() & ALL_BLOCKED_MASK) & ~acked;
+            for (int b = 0; b < ALL_BLOCKED_BITS.length; b++) {
+                int bit = ALL_BLOCKED_BITS[b];
+                if ((remaining & bit) == 0) continue;
+                Long prev = (Long) lastDisconnectMs.get(norm + ":" + bit);
+                if (prev == null || nowMs < prev.longValue()) return DISCONNECT_NEXT_BIT_DELAY_MS;
+                long rem = DISCONNECT_THROTTLE_MS - (nowMs - prev.longValue());
+                if (rem <= 0L) return DISCONNECT_NEXT_BIT_DELAY_MS;
+                long needed = rem + 50L;
+                if (needed < DISCONNECT_NEXT_BIT_DELAY_MS) needed = DISCONNECT_NEXT_BIT_DELAY_MS;
+                if (needed < best) {
+                    best = needed;
+                }
+            }
+        }
+        return best == Long.MAX_VALUE ? DISCONNECT_NEXT_BIT_DELAY_MS : best;
     }
 
     private static boolean isActiveCarPlayPeerLocked(String norm) {
@@ -1770,7 +2091,7 @@ public final class CarPlayBtProfileGuard {
     private static boolean shouldSendDisconnectLocked(String norm, int serviceBit, long nowMs) {
         String key = norm + ":" + serviceBit;
         Long prev = (Long) lastDisconnectMs.get(key);
-        if (prev != null && (nowMs - prev.longValue()) < DISCONNECT_THROTTLE_MS) {
+        if (prev != null && nowMs >= prev.longValue() && (nowMs - prev.longValue()) < DISCONNECT_THROTTLE_MS) {
             return false;
         }
         lastDisconnectMs.put(key, new Long(nowMs));
@@ -1783,7 +2104,7 @@ public final class CarPlayBtProfileGuard {
             while (it.hasNext()) {
                 Map.Entry e = (Map.Entry) it.next();
                 Long ts = (Long) e.getValue();
-                if (ts == null || (nowMs - ts.longValue()) > 60000L) {
+                if (ts == null || nowMs < ts.longValue() || (nowMs - ts.longValue()) > 60000L) {
                     it.remove();
                 }
             }
@@ -1793,7 +2114,7 @@ public final class CarPlayBtProfileGuard {
             while (it.hasNext()) {
                 Map.Entry e = (Map.Entry) it.next();
                 Long ts = (Long) e.getValue();
-                if (ts == null || (nowMs - ts.longValue()) > NEW_PROBE_COOLDOWN_MS) {
+                if (ts == null || nowMs < ts.longValue() || (nowMs - ts.longValue()) > NEW_PROBE_COOLDOWN_MS) {
                     it.remove();
                 }
             }
@@ -1852,15 +2173,26 @@ public final class CarPlayBtProfileGuard {
 
     private static void executeDisconnectOps(DSIBluetooth dsi, List ops) {
         if (dsi == null || ops == null || ops.isEmpty()) return;
+        boolean sentAny = false;
+        boolean hadThrow = false;
         for (int i = 0; i < ops.size(); i++) {
             PendingServiceOp op = (PendingServiceOp) ops.get(i);
             synchronized (LOCK) {
                 if (activeDsi != null && activeDsi != dsi) return;
-                if (!isCarPlaySessionActive() || !isActiveCarPlayPeerLocked(op.norm)) continue;
+                if (!isCarPlaySessionActive() || !isActiveCarPlayPeerLocked(op.norm)) {
+                    lastDisconnectMs.remove(op.norm + ":" + op.bit);
+                    continue;
+                }
             }
             try {
                 dsi.requestDisconnectService(op.rawAddr, op.bit);
+                sentAny = true;
             } catch (Throwable t) {
+                hadThrow = true;
+                synchronized (LOCK) {
+                    long backoffStamp = System.currentTimeMillis() - DISCONNECT_THROTTLE_MS + DISCONNECT_RETRY_DELAY_MS;
+                    lastDisconnectMs.put(op.norm + ":" + op.bit, new Long(backoffStamp));
+                }
                 Log.w(TAG, "requestDisconnectService failed: " + t);
                 continue;
             }
@@ -1888,6 +2220,27 @@ public final class CarPlayBtProfileGuard {
             Log.w(TAG, "disconnected BT service type=" + op.bit + " for CarPlay peer " + op.norm);
             executeRestoreOps(dsi, lateRestoreOps);
         }
+        if (sentAny || hadThrow) {
+            synchronized (LOCK) {
+                if (activeDsi == dsi && isCarPlaySessionActive()
+                        && disconnectFailureCount < MAX_DISCONNECT_RETRIES) {
+                    boolean needVerify = hadThrow;
+                    if (!needVerify) {
+                        for (int i = 0; i < ops.size(); i++) {
+                            PendingServiceOp op = (PendingServiceOp) ops.get(i);
+                            if (hasUnackedActiveBlockedBitLocked(op.norm)) {
+                                needVerify = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (needVerify) {
+                        long delay = hadThrow && !sentAny ? DISCONNECT_RETRY_DELAY_MS : DISCONNECT_VERIFY_DELAY_MS;
+                        scheduleDisconnectTaskLocked(dsi, delay, false);
+                    }
+                }
+            }
+        }
     }
 
     private static final class GuardListener implements DSIBluetoothListener {
@@ -1906,7 +2259,9 @@ public final class CarPlayBtProfileGuard {
         public void responseAcceptIncomingServiceRequest(int result) {}
         public void responseConnectService(String addr, String name, int svc, int inst, int result) {}
         public void responseConnectServiceToInstance(String addr, String name, int svc, int inst, int result) {}
-        public void responseDisconnectService(String addr, int svc, int result) {}
+        public void responseDisconnectService(String addr, int svc, int result) {
+            handleDisconnectServiceResponse(this.dsi, addr, svc, result, System.currentTimeMillis());
+        }
         public void responseGetServices(String addr, String name, int svcs, int result) {}
         public void responseInquiry(int result, int count) {}
         public void responsePasskeyResponse(String addr, String name, int result) {}

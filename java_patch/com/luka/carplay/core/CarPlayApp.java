@@ -40,13 +40,24 @@ public final class CarPlayApp {
         new DestinationSharingModule()
     };
 
+    private static final class WirelessState {
+        static final WirelessState NONE = new WirelessState(false, false, null);
+        final boolean wireless;
+        final boolean established;
+        final String address;
+
+        WirelessState(boolean wireless, boolean established, String address) {
+            this.wireless = wireless;
+            this.established = established;
+            this.address = wireless ? address : null;
+        }
+    }
+
     private static final Object lock = new Object();
     private static final Object lifecycleLock = new Object();
     private static final boolean[] started = new boolean[MODULES.length];
     private static volatile boolean active = false;
-    private static volatile boolean activeWireless = false;
-    private static volatile boolean activeEstablished = false;
-    private static volatile String activeWirelessAddress = null;
+    private static volatile WirelessState wirelessState = WirelessState.NONE;
     private static volatile FrameworkRef fwRef;
     private static Thread retryThread;
     private static int retryGeneration;
@@ -98,13 +109,37 @@ public final class CarPlayApp {
      *  Used by CarPlayBtProfileGuard so wired USB CarPlay never tears down another phone's BT
      *  profiles and wireless ACTIVATING never drops the Blue SDK ACL anchor prematurely. */
     public static boolean isWirelessEstablished() {
-        return active && activeWireless && activeEstablished;
+        if (!active) return false;
+        WirelessState s = wirelessState;
+        return s.wireless && s.established;
+    }
+
+    /** True while a Wireless CarPlay session is connecting/reconnecting (ACTIVATING) before
+     *  reaching ConnectionState.ACTIVE. Used by CarPlayBtProfileGuard so it does not restore
+     *  BT audio/HFP profiles for a phone that is actively reconnecting to Wireless CarPlay. */
+    public static boolean isWirelessActivating() {
+        if (!active) return false;
+        WirelessState s = wirelessState;
+        return s.wireless && !s.established;
     }
 
     /** Device address (raw bt: or SI MD5 uniqueId) of the currently established wireless CarPlay
      *  session, or null when inactive / wired / still ACTIVATING. */
     public static String activeWirelessDeviceAddress() {
-        return isWirelessEstablished() ? activeWirelessAddress : null;
+        if (!active) return null;
+        WirelessState s = wirelessState;
+        return (s.wireless && s.established) ? s.address : null;
+    }
+
+    /** Atomic snapshot for CarPlayBtProfileGuard: returns non-null only while a wireless session
+     *  is actively in ACTIVATING (not yet established). Returns the device address if known, or
+     *  "" when activating without a populated address; returns null when inactive, wired, or
+     *  already established. */
+    public static String activeWirelessActivatingAddress() {
+        if (!active) return null;
+        WirelessState s = wirelessState;
+        if (!s.wireless || s.established) return null;
+        return s.address != null ? s.address : "";
     }
 
     /** Bring the transport up ALWAYS-ON, independent of any CarPlay session.
@@ -148,29 +183,28 @@ public final class CarPlayApp {
         boolean triggerFuelSession = false;
         synchronized (lock) {
             ensureLifecycleWorkerLocked();
+            WirelessState prev = wirelessState;
             boolean deviceSwitched = active && deviceId != null && desiredDeviceId != null
                 && !deviceId.equals(desiredDeviceId);
             if (active && desiredContext == context && !deviceSwitched) {
-                boolean wasWirelessEst = activeWireless && activeEstablished;
-                activeWireless = wireless;
-                activeWirelessAddress = wireless ? deviceAddress : null;
-                if (established) activeEstablished = true;
-                boolean nowWirelessEst = activeWireless && activeEstablished;
+                boolean wasWirelessEst = prev.wireless && prev.established;
+                boolean nextEstablished = established || (prev.wireless == wireless && prev.established);
+                WirelessState next = new WirelessState(wireless, nextEstablished, deviceAddress);
+                wirelessState = next;
+                boolean nowWirelessEst = next.wireless && next.established;
                 if (!wasWirelessEst && nowWirelessEst) triggerBtGuardActivate = true;
                 else if (wasWirelessEst && !nowWirelessEst) triggerBtGuardDeactivate = true;
             } else {
-                boolean wasWirelessEst = active && activeWireless && activeEstablished;
+                boolean wasWirelessEst = active && prev.wireless && prev.established;
                 if (!active || deviceSwitched) triggerFuelSession = true;
+                wirelessState = new WirelessState(wireless, established, deviceAddress);
                 active = true;                           /* visible to stock HMI immediately */
                 desiredContext = (IContext) context;
                 desiredDeviceId = deviceId;
-                activeWireless = wireless;
-                activeWirelessAddress = wireless ? deviceAddress : null;
-                activeEstablished = established;
                 serviceChangeGeneration++;
                 lifecycleGeneration++;
                 lock.notifyAll();
-                if (wasWirelessEst && !(wireless && established)) {
+                if (wasWirelessEst && (!wireless || deviceSwitched)) {
                     triggerBtGuardDeactivate = true;
                 }
             }
@@ -215,9 +249,7 @@ public final class CarPlayApp {
             active = false;                          /* release stock HMI immediately */
             desiredContext = null;
             desiredDeviceId = null;
-            activeWireless = false;
-            activeWirelessAddress = null;
-            activeEstablished = false;
+            wirelessState = WirelessState.NONE;
             serviceChangeGeneration++;
             lifecycleGeneration++;
             gen = lifecycleGeneration;
@@ -350,7 +382,7 @@ public final class CarPlayApp {
                 if (isWirelessEstablished()) {
                     try { CarPlayBtProfileGuard.onCarPlayActivated(); }
                     catch (Throwable t) { Log.w(TAG, "bt profile guard activate: " + t); }
-                } else {
+                } else if (!isWirelessActivating()) {
                     try { CarPlayBtProfileGuard.onCarPlayDeactivated(); }
                     catch (Throwable t) { Log.w(TAG, "bt profile guard deactivate: " + t); }
                 }
