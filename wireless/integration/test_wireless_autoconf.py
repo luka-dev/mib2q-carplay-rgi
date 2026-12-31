@@ -414,6 +414,9 @@ def main() -> None:
             CP_WIFI_IDLE_SECONDS="0",
             CP_WIFI_WAIT_SECONDS="0",
             CP_AUTOCONF_RETRY_SECONDS="1",
+            CP_DHCP_LEASES=str(rt_dir / "unused.leases"),
+            CP_DHCP_SAVED=str(rt_dir / "unused.saved"),
+            CP_DHCP_PID_FILE=str(rt_dir / "unused.pid"),
         )
         r_off = subprocess.run(["/bin/sh", str(si_rt)], env=rt_env, capture_output=True, text=True)
         assert r_off.returncode == 76, r_off

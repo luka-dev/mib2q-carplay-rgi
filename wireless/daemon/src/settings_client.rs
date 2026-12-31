@@ -13,19 +13,24 @@ use crate::receiver_control::PolicySender;
 use crate::wifi_ie;
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_ADDR: &str = "127.0.0.1:19811";
 const RECONNECT_POLL_MS: u64 = 250;
 
-/// Latches true once the first settings snapshot arrives from Java
+/// Latches the moment the first settings snapshot arrives from Java
 /// `CarPlaySettingsServer` (`127.0.0.1:19811`, started inside
 /// `TerminalModeBapCombi.init()` after `DSISmartphoneIntegration` registers).
-static HMI_SETTINGS_CONNECTED: AtomicBool = AtomicBool::new(false);
+static HMI_SETTINGS_CONNECTED_AT: OnceLock<Instant> = OnceLock::new();
 
-pub fn is_hmi_connected() -> bool {
-    HMI_SETTINGS_CONNECTED.load(Ordering::Acquire)
+/// How long ago the first snapshot arrived. The bridge loop can start more than
+/// a second after it, so the cold-boot gate must not time its settle from its
+/// own first look.
+pub fn hmi_connected_age_ms() -> Option<u64> {
+    HMI_SETTINGS_CONNECTED_AT
+        .get()
+        .map(|at| at.elapsed().as_millis() as u64)
 }
 
 pub const SI_POL_WIRELESS: u8 = 0x01;
@@ -189,7 +194,7 @@ pub fn start(policy: PolicySender) {
                                 );
                             }
                             policy.set_policy(snap.policy_flags());
-                            HMI_SETTINGS_CONNECTED.store(true, Ordering::Release);
+                            let _ = HMI_SETTINGS_CONNECTED_AT.set(Instant::now());
                         }
                         SettingsEvent::ForgetPeer(key) => {
                             policy.forget_peer(key);

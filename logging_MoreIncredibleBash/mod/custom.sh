@@ -635,6 +635,11 @@ run si_env.txt pidin -p smartphone_integrator env
 run si_mem.txt pidin -p smartphone_integrator mem
 run btstack_mem.txt pidin -p btstack mem
 run wireless_daemon.txt pidin -p wireless-daemon arguments
+# DHCP server for uap0: its settings, and where the leases live (a cold phone waits ~4 s for an address)
+run dnsmasq_ls.txt ls -la /etc/dnsmasq.conf /ramdisk/dnsmasq.leases /var/lib/misc/dnsmasq.leases
+run dnsmasq_conf.txt cat /etc/dnsmasq.conf
+run dnsmasq_saved.txt cat /mnt/persist/carplay/dnsmasq.leases /ramdisk/dnsmasq.leases
+run dnsmasq_script.txt cat /etc/dhcp/lease_changed.sh
 # Wireless AP state (read-only queries only; never scan channels; redact PSK)
 {
     echo "=== sys_cfg_bss_status ==="
