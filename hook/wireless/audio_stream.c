@@ -6,6 +6,7 @@
 #include "media.h"
 #include "stock210_abi.h"
 #include "../audio/buffered_wireless.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -23,6 +24,12 @@ struct stream {
     unsigned input_frames;
     uint32_t input_timestamp;
     int16_t input_pcm[960];
+#if ENABLE_LOGGING
+    uint32_t aus, au_bytes;     /* what the phone sent: gives the real bitrate */
+    uint8_t toc;                /* first Opus TOC byte: codec mode, bandwidth, frame size */
+    uint8_t *trace;             /* Siri packets, verbose diagnostics only */
+    size_t trace_bytes;
+#endif
 };
 static struct stream streams[AUDIO_STREAMS];
 static struct {
@@ -53,6 +60,45 @@ static void resolve_jb(void)
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t tx_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t rx_lock=PTHREAD_MUTEX_INITIALIZER;
+#if ENABLE_LOGGING
+/* With the verbose marker present, keep the Opus packets of Siri's own voice so
+ * the sound can be judged off the car. Never calls, never the microphone.
+ * File: repeated {u32 rtp, u32 arrival_ms, u32 length, payload}, little endian. */
+#define SIRI_TRACE_MAX (256u*1024u) /* ~40 s at 48 kbps */
+#define SIRI_TRACE_FILES 4u
+#ifndef SIRI_TRACE_PATH
+#define SIRI_TRACE_PATH "/tmp/carplay_siri_%u.bin"
+#endif
+static unsigned siri_trace_next;
+static void trace_au(struct stream *s,uint32_t timestamp,const void *au,size_t length,uint64_t now)
+{
+    uint32_t head[3]={timestamp,(uint32_t)(now/1000000u),(uint32_t)length};
+    if(!s->aus && length && s->geometry.opus)s->toc=*(const uint8_t *)au;
+    ++s->aus;s->au_bytes+=(uint32_t)length;
+    if(!s->trace || length>SIRI_TRACE_MAX-sizeof(head) ||
+       s->trace_bytes>SIRI_TRACE_MAX-sizeof(head)-length)return;
+    memcpy(s->trace+s->trace_bytes,head,sizeof(head));
+    memcpy(s->trace+s->trace_bytes+sizeof(head),au,length);
+    s->trace_bytes+=sizeof(head)+length;
+}
+static void trace_save(uint8_t *trace,size_t bytes)
+{
+    char path[64];
+    FILE *f;
+    if(!trace)return;
+    if(bytes) {
+        unsigned n=__atomic_fetch_add(&siri_trace_next,1u,__ATOMIC_RELAXED)%SIRI_TRACE_FILES;
+        snprintf(path,sizeof(path),SIRI_TRACE_PATH,n);
+        f=fopen(path,"wb");
+        if(f) {
+            size_t written=fwrite(trace,1,bytes,f);
+            if(fclose(f) || written!=bytes)LOG_WARN(LOG_MODULE,"siri trace incomplete: %s",path);
+            else LOG_INFO(LOG_MODULE,"siri trace saved: %s bytes=%u",path,(unsigned)bytes);
+        }
+    }
+    free(trace);
+}
+#endif
 static uint64_t stream_generation;
 static void stream_mutation_lock(void)
 { pthread_mutex_lock(&tx_lock);pthread_mutex_lock(&rx_lock); }
@@ -112,7 +158,7 @@ static int stream_mutation_matches(void *jitter,struct stream_ticket t)
  * streams into zero-cushion stuttering. AUDIO_RT_BUFFER_MS=160..1200 can still
  * clamp it explicitly for tuning (applied after MainHigh platform-latency
  * subtraction, and values below 250 ms explicitly override the 250 ms floor);
- * 0 or unset leaves it uncapped, while speech/telephony (80 ms) stays untouched. */
+ * 0 or unset leaves it uncapped, while telephony (80 ms) stays untouched. */
 static unsigned wireless_rt_buffer_cap_ms(void)
 {
     const char *v=getenv("AUDIO_RT_BUFFER_MS");
@@ -144,8 +190,10 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     if(media_latency>eff_latency)eff_latency=media_latency;
     /* 2.4 GHz Wi-Fi RTT jitter can reach 80-120 ms; raise non-zero wireless
      * AltAudio (slot 101, e.g. 80 ms) floor to 160 ms so brief spikes never
-     * drop AUs, without adding 80 ms latency to bidirectional telephony (100). */
-    if(eff_latency>0u && eff_latency<160u && is_alt)eff_latency=160u;
+     * drop AUs, without adding 80 ms latency to bidirectional telephony (100).
+     * Siri shares slot 100 with calls but takes turns, so it gets the same
+     * floor: at 80 ms every such spike punched a hole into its voice. */
+    if(eff_latency>0u && eff_latency<160u && (is_alt || info.is_speech))eff_latency=160u;
     /* Arrival-relative pre-roll reduction for MainHigh (type 102), analogous to
      * SDK 280 minLatency - platformAudioLatency (without NTP/PTP clock sync):
      * subtract configured downstream QSA/CSD (+ SCENE) latency so the jitter
@@ -178,6 +226,9 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     struct stream *s=NULL;
     unsigned i;
     int err;
+#if ENABLE_LOGGING
+    uint8_t *new_trace=new_q && info.is_speech && log_verbose()?malloc(SIRI_TRACE_MAX):NULL;
+#endif
     stream_mutation_lock();
     pthread_mutex_lock(&lock);
     int duplicate=find(jitter)!=NULL;
@@ -185,12 +236,18 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     if(duplicate){
         stream_mutation_unlock();
         if(new_q)cp_audio_queue_destroy(new_q);
+#if ENABLE_LOGGING
+        free(new_trace);
+#endif
         return kStateErr;
     }
     err=real_jb.init?real_jb.init(jitter,rate,bpf,native_latency):kUnsupportedErr;
     if(err || !is_compressed) {
         stream_mutation_unlock();
         if(new_q)cp_audio_queue_destroy(new_q);
+#if ENABLE_LOGGING
+        free(new_trace);
+#endif
         if(!err && native_latency!=latency) {
             LOG_INFO(LOG_MODULE,"pcm stream rate=%d bpf=%d latency=%d eff=%d status=%d",
                      rate,bpf,latency,native_latency,err);
@@ -205,6 +262,9 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
         s->queue=new_q; new_q=NULL;
         s->format=format; s->eff_latency=eff_latency; s->geometry=geometry; s->instance_id=++stream_generation;
         s->generation=s->instance_id; s->jitter=jitter;
+#if ENABLE_LOGGING
+        s->trace=new_trace; new_trace=NULL;
+#endif
     }
     pthread_mutex_unlock(&lock);
     if(err) {
@@ -212,6 +272,9 @@ HOOK_EXPORT int RTPJitterBufferInit(void *jitter,int rate,int bpf,int latency)
     }
     stream_mutation_unlock();
     if(new_q)cp_audio_queue_destroy(new_q);
+#if ENABLE_LOGGING
+    free(new_trace);
+#endif
     LOG_INFO(LOG_MODULE,"compressed stream format=%#llx rate=%d bpf=%d latency=%d eff=%u plat=%u status=%d",
              (unsigned long long)format,rate,bpf,latency,eff_latency,plat_ms,err);
     return err;
@@ -257,7 +320,9 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
     cp_audio_codec *old_encoder=NULL;
 #if ENABLE_LOGGING
     uint64_t old_format=0;
-    unsigned old_rate=0;
+    unsigned old_rate=0, old_frames=0, old_aus=0, old_bytes=0, old_toc=0;
+    uint8_t *old_trace=NULL;
+    size_t old_trace_bytes=0;
 #endif
     int had_stream=0;
     stream_mutation_lock();
@@ -272,7 +337,9 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
         old_encoder=s->encoder;
 #if ENABLE_LOGGING
         old_format=s->format;
-        old_rate=s->geometry.rate;
+        old_rate=s->geometry.rate; old_frames=s->geometry.frames;
+        old_aus=s->aus; old_bytes=s->au_bytes; old_toc=s->toc;
+        old_trace=s->trace; old_trace_bytes=s->trace_bytes;
 #endif
         memset(s,0,sizeof(*s));
     }
@@ -290,6 +357,10 @@ HOOK_EXPORT void RTPJitterBufferFree(void *jitter)
                  (unsigned long long)old_format,st.resets,st.late_drops,st.reanchors,
                  st.gap_events,gap_ms,st.empty_events,st.max_lead_ms,
                  st.queued_ms,st.had_audio?(long long)st.tail_silence_ms:-1LL);
+        LOG_INFO(LOG_MODULE,"stream payload format=%#llx packets=%u bitrate=%u toc=%#x",
+                 (unsigned long long)old_format,old_aus,
+                 old_aus?(unsigned)((uint64_t)old_bytes*8u*old_rate/((uint64_t)old_aus*old_frames)):0u,old_toc);
+        trace_save(old_trace,old_trace_bytes);
 #endif
         cp_audio_queue_destroy(old_queue);
         cp_audio_codec_destroy(old_encoder);
@@ -321,7 +392,13 @@ int cp_wireless_audio_receive(void *jitter,uint32_t timestamp,const void *au,siz
 {
     int err=kStateErr;
     struct stream *s=stream_begin(stream_capture(jitter),&rx_lock);
-    if(s) err=cp_audio_queue_put(s->queue,timestamp,au,length,now_ns());
+    if(s) {
+        uint64_t now=now_ns();
+#if ENABLE_LOGGING
+        trace_au(s,timestamp,au,length,now);
+#endif
+        err=cp_audio_queue_put(s->queue,timestamp,au,length,now);
+    }
     if(s)pthread_mutex_unlock(&rx_lock);
     return err;
 }

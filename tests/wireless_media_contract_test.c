@@ -98,7 +98,12 @@ static void release(const void *p) { (void)p; }
 static uint32_t type(const void *p) { return ((const struct object *)p)->kind; }
 static uint32_t dict_type(void) { return 1; }
 static uint32_t array_type(void) { return 2; }
+static const char *audio_type_text;
+static uint8_t copy_text(const void *v,char *out,int size,unsigned enc) {
+    (void)enc;return snprintf(out,(size_t)size,"%s",(const char *)v)<size;
+}
 static void *get_value(const void *d,const void *k) {
+    if(d==&descriptions[0] && !strcmp(k,"audioType"))return (void *)audio_type_text;
     return d==&request && streams_present && !strcmp(k,"streams") ? &array : NULL;
 }
 static int count(const void *a) { (void)a;return stream_count; }
@@ -453,6 +458,18 @@ int run_media_contract_tests(void) {
         assert(cp_media_prepare((void *)1,(void *)2,&request,(void *)3)==expected);
         assert((sessions[0].owner!=NULL)==(expected==0));
     }
+    /* Only a main stream declared speechRecognition counts as Siri. */
+    cf.str_cstr=copy_text;
+    static const struct { int type; const char *text; int speech; } kinds[]={
+        {100,"speechRecognition",1},{100,"telephony",0},{100,NULL,0},{101,"speechRecognition",0}};
+    for(unsigned k=0;k<sizeof(kinds)/sizeof(kinds[0]);++k) {
+        struct cp_media_audio_info info;
+        reset();descriptions[0].type=kinds[k].type;audio_type_text=kinds[k].text;
+        assert(!cp_media_prepare((void *)1,(void *)2,&request,(void *)3));
+        assert(cp_media_audio_lookup((uint8_t *)2+(kinds[k].type==101?S_ALT:S_MAIN)+32,&info));
+        assert(info.is_speech==kinds[k].speech);
+    }
+    audio_type_text=NULL;
     reset();encrypted=0;
     assert(cp_media_prepare((void *)1,(void *)2,&request,(void *)3)==kStateErr);
     reset();derive_error=-6754;
