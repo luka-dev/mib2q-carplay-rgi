@@ -46,6 +46,7 @@ mkdir -p "$WORK/transport-tools"
     "$PROJECT_DIR/tools/java/AudioLatencyPatch.java" \
     "$PROJECT_DIR/tools/java/ThreeDModePatch.java" \
     "$PROJECT_DIR/tools/java/PresetPatch.java" \
+    "$PROJECT_DIR/tools/java/DomainStartPatch.java" \
     "$PROJECT_DIR/tools/java/SDSCombiPatch.java"
 
 # build_variant <name> <stock jar> <output jar> [patch dir]
@@ -96,6 +97,7 @@ printf '%s\n' "$GEN_APP" >> "$SOURCES_LIST"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" AudioLatencyPatch "$STOCK_JAR" "$OUTPUT_DIR"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" ThreeDModePatch "$STOCK_JAR" "$OUTPUT_DIR"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" PresetPatch "$STOCK_JAR" "$OUTPUT_DIR"
+"$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" DomainStartPatch "$STOCK_JAR" "$OUTPUT_DIR"
 "$JAVA_HOME/bin/java" -cp "$WORK/transport-tools:$ASM_CP" SDSCombiPatch "$STOCK_JAR" "$OUTPUT_DIR"
 # Compact generated metrics/Unicode tables live inside the hook JAR. Ordinary
 # builds never read firmware fonts or invoke the offline generator.
@@ -134,6 +136,7 @@ receipt = {
         "scripts/build_java.sh", "tools/java/TransportDevicePatch.java",
         "tools/java/TouchpadWidgetPatch.java", "tools/java/AudioLatencyPatch.java",
         "tools/java/ThreeDModePatch.java", "tools/java/PresetPatch.java",
+        "tools/java/DomainStartPatch.java",
         "tools/java/SDSCombiPatch.java"])),
     "transport_ui": {
         "stock_jar_sha256": digest(stock.read_bytes()), "classes": transport_classes,

@@ -161,6 +161,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
             ;;
         java)
             run_step "test_java_transports" bash scripts/test_java_transports.sh
+            run_step "test_startup_domain_retry" bash scripts/test_startup_domain_retry.sh
             run_step "test_pdc" bash scripts/test_pdc.sh
             run_step "test_partial360_preflight" bash scripts/test_partial360_preflight.sh
             run_step "test_touch_cursor" bash scripts/test_touch_cursor.sh

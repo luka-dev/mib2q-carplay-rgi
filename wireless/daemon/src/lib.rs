@@ -864,7 +864,6 @@ const UPLINK_ECM1_POLL_INTERVAL_MS: u64 = 500;
 struct HmiStartupGate {
     flag_path: std::path::PathBuf,
     started_ms: u64,
-    settings_seen_at: Option<u64>,
     ready: bool,
     logged_wait: bool,
 }
@@ -875,7 +874,6 @@ impl HmiStartupGate {
         Self {
             flag_path,
             started_ms,
-            settings_seen_at: None,
             ready: false,
             logged_wait: false,
         }
@@ -890,15 +888,18 @@ impl HmiStartupGate {
 
     #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
     fn is_waiting(&mut self, now_ms: u64) -> bool {
-        self.is_waiting_with(now_ms, settings_client::is_hmi_connected())
+        self.is_waiting_with(
+            now_ms,
+            settings_client::hmi_connected_age_ms().map(|age| now_ms.saturating_sub(age)),
+        )
     }
 
     #[cfg(test)]
     fn is_waiting(&mut self, now_ms: u64) -> bool {
-        self.is_waiting_with(now_ms, false)
+        self.is_waiting_with(now_ms, None)
     }
 
-    fn is_waiting_with(&mut self, now_ms: u64, settings_connected: bool) -> bool {
+    fn is_waiting_with(&mut self, now_ms: u64, settings_connected_at: Option<u64>) -> bool {
         if self.ready {
             return false;
         }
@@ -907,8 +908,7 @@ impl HmiStartupGate {
             crate::wlog!("[wireless-bt] HMI startupFinishedFlag seen; cold-boot connect enabled");
             return false;
         }
-        if settings_connected {
-            let seen_at = *self.settings_seen_at.get_or_insert(now_ms);
+        if let Some(seen_at) = settings_connected_at {
             if now_ms >= seen_at.saturating_add(HMI_SETTINGS_SETTLE_MS) {
                 self.ready = true;
                 crate::wlog!(
@@ -5031,11 +5031,21 @@ mod tests {
 
         // Java SettingsSrv (:19811) connected opens the gate after HMI_SETTINGS_SETTLE_MS (2s).
         let mut settings_gate = HmiStartupGate::new(flag.clone(), 10_000);
-        assert!(settings_gate.is_waiting_with(27_000, false));
-        assert!(settings_gate.is_waiting_with(28_000, true));
-        assert!(settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS - 1, true));
-        assert!(!settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS, true));
-        assert!(!settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS + 1, false));
+        assert!(settings_gate.is_waiting_with(27_000, None));
+        assert!(settings_gate.is_waiting_with(28_000, Some(28_000)));
+        assert!(settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS - 1, Some(28_000)));
+        assert!(!settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS, Some(28_000)));
+        assert!(!settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS + 1, None));
+
+        // The settle runs from the connect itself, not from the gate's first look.
+        let mut late_gate = HmiStartupGate::new(flag.clone(), 9_000);
+        assert!(late_gate.is_waiting_with(9_120, Some(7_975)));
+        assert!(late_gate.is_waiting_with(9_974, Some(7_975)));
+        assert!(!late_gate.is_waiting_with(9_975, Some(7_975)));
+
+        // A connect that settled before the first look opens at once.
+        let mut settled_gate = HmiStartupGate::new(flag.clone(), 9_000);
+        assert!(!settled_gate.is_waiting_with(12_000, Some(7_975)));
 
         // Explicit manual HMI tap opens the gate immediately.
         let mut manual_gate = HmiStartupGate::new(flag, 10_000);
