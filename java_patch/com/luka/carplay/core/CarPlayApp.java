@@ -58,6 +58,8 @@ public final class CarPlayApp {
     private static final boolean[] started = new boolean[MODULES.length];
     private static volatile boolean active = false;
     private static volatile WirelessState wirelessState = WirelessState.NONE;
+    /** Last edge of the session start (activate / established), or the last deactivate. */
+    private static volatile long sessionEdgeMs;
     private static volatile FrameworkRef fwRef;
     private static Thread retryThread;
     private static int retryGeneration;
@@ -104,6 +106,21 @@ public final class CarPlayApp {
      *  REPLACE mode gates roller/key capture on this (whole-session takeover),
      *  not on cluster-tab focus. */
     public static boolean isActive() { return active; }
+
+    /** How long after ConnectionState.ACTIVE the session still counts as starting. */
+    static final long START_SETTLE_MS = 10000L;
+
+    /** True while a CarPlay session is coming up: ACTIVATING, the first START_SETTLE_MS after
+     *  ACTIVE, or inside a transient deactivate bounce the lifecycle worker would coalesce. */
+    public static boolean isStarting() {
+        synchronized (lock) {
+            if (active && !wirelessState.established) return true;
+            if (sessionEdgeMs == 0L) return false;
+            long now = System.currentTimeMillis();
+            if (now < sessionEdgeMs) sessionEdgeMs = now;    /* MMI clock was set back */
+            return now - sessionEdgeMs < (active ? START_SETTLE_MS : DEACTIVATE_DEBOUNCE_MS);
+        }
+    }
 
     /** True only when a Wireless CarPlay session has actually reached ConnectionState.ACTIVE.
      *  Used by CarPlayBtProfileGuard so wired USB CarPlay never tears down another phone's BT
@@ -192,6 +209,7 @@ public final class CarPlayApp {
                 WirelessState next = new WirelessState(wireless, nextEstablished, deviceAddress);
                 wirelessState = next;
                 boolean nowWirelessEst = next.wireless && next.established;
+                if (nextEstablished && !prev.established) sessionEdgeMs = System.currentTimeMillis();
                 if (!wasWirelessEst && nowWirelessEst) triggerBtGuardActivate = true;
                 else if (wasWirelessEst && !nowWirelessEst) triggerBtGuardDeactivate = true;
             } else {
@@ -201,6 +219,7 @@ public final class CarPlayApp {
                 active = true;                           /* visible to stock HMI immediately */
                 desiredContext = (IContext) context;
                 desiredDeviceId = deviceId;
+                sessionEdgeMs = System.currentTimeMillis();
                 serviceChangeGeneration++;
                 lifecycleGeneration++;
                 lock.notifyAll();
@@ -250,6 +269,7 @@ public final class CarPlayApp {
             desiredContext = null;
             desiredDeviceId = null;
             wirelessState = WirelessState.NONE;
+            sessionEdgeMs = wasActive ? System.currentTimeMillis() : 0L;
             serviceChangeGeneration++;
             lifecycleGeneration++;
             gen = lifecycleGeneration;

@@ -31,6 +31,9 @@
  *      the worker is live for this session, loopback daemon is connected, >=1
  *      outbound iAPSendMessage completed with status=0, and >=1 inbound phone
  *      payload has been received. Otherwise suppresses so BT RFCOMM stays alive.
+ *      It is also held until IAP_DISABLE_BT_HOLD_MS after RECORD: the iPhone
+ *      starts the music 1-3 s after RECORD, and in a car it once paused itself
+ *      right after losing Bluetooth in that moment (a suspicion, not proven).
  */
 #define _POSIX_C_SOURCE 200809L
 #include "iap_channel.h"
@@ -61,6 +64,11 @@ DEFINE_LOG_MODULE(IAPCH);
 #define IAP_MAX_PLAIN_BUF    (IAP_MAX_PACKAGE + 1024u)
 #define IAP_RX_RING_CAP      32768u
 #define IAP_RECORD_SETTLE_MS 100u
+/* wireless-daemon drops the RFCOMM link later still (RFCOMM_DISCONNECT_HOLD_MS), so that a
+ * log tells the two apart when music stops after one of them. */
+#ifndef IAP_DISABLE_BT_HOLD_MS
+#define IAP_DISABLE_BT_HOLD_MS 8000u
+#endif
 
 static void erase_mem(void *p, size_t n)
 {
@@ -384,6 +392,14 @@ static size_t rx_ring_pop_locked(uint8_t *out, size_t cap)
     return n;
 }
 
+/* Caller holds g_lock. Milliseconds until disableBluetooth may reach the iPhone, 0 = now. */
+static uint32_t disable_bt_hold_left_locked(void)
+{
+    if (!g_ch.record_seen) return IAP_DISABLE_BT_HOLD_MS;
+    uint64_t elapsed = iap_monotonic_ms() - g_ch.record_at_ms;
+    return elapsed >= IAP_DISABLE_BT_HOLD_MS ? 0 : (uint32_t)(IAP_DISABLE_BT_HOLD_MS - elapsed);
+}
+
 struct replay_bt_job {
     uint32_t gen;
     uint32_t conn_gen;
@@ -449,7 +465,7 @@ static void iap_replay_disable_bt_on_queue(void *ctx)
     (void)rc;
     (void)bt_tx;
     (void)bt_rx;
-    LOG_INFO(LOG_MODULE,
+    LOG_WARN(LOG_MODULE,
              "replayed deferred disableBluetooth on http_queue (iAPChannel proven daemon=1 tx=%u rx=%u rc=%d)",
              bt_tx, bt_rx, rc);
 }
@@ -465,7 +481,7 @@ static void maybe_schedule_disable_bt_replay_locked(
     if (!g_ch.active || !g_ch.daemon_connected || !g_ch.session ||
         !g_ch.pending_disable_bt || g_ch.disable_bt_scheduled ||
         g_ch.tx_ok_count == 0 || g_ch.rx_from_phone_count == 0 ||
-        !g_async_http_fn) {
+        disable_bt_hold_left_locked() != 0 || !g_async_http_fn) {
         return;
     }
     struct replay_bt_job *job = (struct replay_bt_job *)malloc(sizeof(*job));
@@ -887,6 +903,18 @@ static void *iap_channel_worker(void *arg)
         }
 
         int timeout_ms = (daemon_fd < 0) ? 100 : 1000;
+        /* The proof usually completes during the hold, with nothing left to trigger the replay. */
+        int (*hold_fn)(void (*)(void *), void *) = NULL;
+        struct replay_bt_job *hold_job = NULL;
+        pthread_mutex_lock(&g_lock);
+        if (g_ch.active && g_ch.generation == gen && g_ch.pending_disable_bt &&
+            !g_ch.disable_bt_scheduled) {
+            uint32_t left = disable_bt_hold_left_locked();
+            if (left == 0) maybe_schedule_disable_bt_replay_locked(&hold_fn, &hold_job);
+            else if (left < (uint32_t)timeout_ms) timeout_ms = (int)left;
+        }
+        pthread_mutex_unlock(&g_lock);
+        dispatch_disable_bt_replay(hold_fn, hold_job);
         int pr = poll(pfds, nfds, timeout_ms);
         if (pr < 0) {
             if (errno == EINTR) continue;
@@ -1318,7 +1346,7 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
     if (strcmp(cmd, "disableBluetooth") == 0) {
         int ready = 0;
         int active = 0, dconn = 0;
-        uint32_t tx_ok = 0, rx_cnt = 0;
+        uint32_t tx_ok = 0, rx_cnt = 0, hold = 0;
         void *new_qual = control->qualifier ? icf.retain(control->qualifier) : NULL;
         void *new_params = control->params ? icf.retain(control->params) : NULL;
         void *drop_qual = NULL, *drop_params = NULL;
@@ -1328,7 +1356,8 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
         dconn = g_ch.daemon_connected;
         tx_ok = g_ch.tx_ok_count;
         rx_cnt = g_ch.rx_from_phone_count;
-        ready = active && dconn && tx_ok > 0 && rx_cnt > 0;
+        hold = active ? disable_bt_hold_left_locked() : 0;
+        ready = active && dconn && tx_ok > 0 && rx_cnt > 0 && hold == 0;
         if (!ready && active) {
             drop_qual = g_ch.disable_bt_qual;
             drop_params = g_ch.disable_bt_params;
@@ -1359,13 +1388,13 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
 
         if (!ready) {
             LOG_WARN(LOG_MODULE,
-                     "%s disableBluetooth (iAPChannel not proven active=%d daemon=%d tx=%u rx=%u; keeping BT RFCOMM)",
+                     "%s disableBluetooth (active=%d daemon=%d tx=%u rx=%u hold=%ums; keeping BT RFCOMM)",
                      active ? "deferring" : "suppressing",
-                     active, dconn, tx_ok, rx_cnt);
+                     active, dconn, tx_ok, rx_cnt, hold);
             control->handled = 1;
             control->result = 0;
         } else {
-            LOG_INFO(LOG_MODULE,
+            LOG_WARN(LOG_MODULE,
                      "allowing disableBluetooth (iAPChannel proven over Wi-Fi daemon=1 tx=%u rx=%u)",
                      tx_ok, rx_cnt);
         }

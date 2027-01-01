@@ -1878,6 +1878,39 @@ pub fn serve_stream_with_tunnel_and_bss<S: Read + Write, A: control::AuthProvide
 }
 
 const RFCOMM_DISCONNECT_RETRY_MS: u64 = 5_000;
+/// How long AirPlay streams before the phone's RFCOMM link is dropped. The iPhone starts the
+/// music around the moment streaming begins, and in a car it once paused itself half a second
+/// after the link was dropped (a suspicion, not proven). Later than the hook's
+/// `IAP_DISABLE_BT_HOLD_MS`, so that a log tells the two apart.
+#[cfg(not(test))]
+const RFCOMM_DISCONNECT_HOLD_MS: u64 = 12_000;
+#[cfg(test)]
+const RFCOMM_DISCONNECT_HOLD_MS: u64 = 300;
+
+/// Starts or keeps the hold for `generation`; true once it is over. A gap in `ready` restarts it.
+fn rfcomm_hold_over(
+    hold: &mut Option<(u32, u64)>,
+    ready: bool,
+    generation: u32,
+    now_ms: u64,
+) -> bool {
+    if !ready {
+        *hold = None;
+        return false;
+    }
+    match *hold {
+        Some((held_gen, since)) if held_gen == generation => {
+            now_ms.saturating_sub(since) >= RFCOMM_DISCONNECT_HOLD_MS
+        }
+        _ => {
+            crate::wlog!(
+                "[bridge] holding BT RFCOMM gen={generation} for {RFCOMM_DISCONNECT_HOLD_MS} ms while the music starts"
+            );
+            *hold = Some((generation, now_ms));
+            false
+        }
+    }
+}
 
 fn rfcomm_disconnect_due(sent: Option<(u32, u64)>, generation: u32, now_ms: u64) -> bool {
     match sent {
@@ -1965,6 +1998,7 @@ fn serve_stream_inner_with_runtime<
     let mut pending_connects = PendingConnectSlots::default();
     let mut rfcomm_disconnect_sent: Option<(u32, u64)> = None;
     let mut rfcomm_handshake = RfcommHandshakeWatchdog::default();
+    let mut rfcomm_hold: Option<(u32, u64)> = None;
     let cold_peers = recovery::read_eligible_peers(&policy_path);
     if !cold_peers.is_empty() {
         lost_link.arm_cold_start_peers(cold_peers, time_ms());
@@ -2935,7 +2969,8 @@ fn serve_stream_inner_with_runtime<
             }
             stream.write_all(&frame.encode()?)?;
         }
-        /* Once Wi-Fi iAPChannel is authenticated AND AirPlay is Streaming, tear down
+        /* Once Wi-Fi iAPChannel is authenticated AND AirPlay has been Streaming for
+         * RFCOMM_DISCONNECT_HOLD_MS, tear down
          * the active CarPlay peer's BT RFCOMM + CMGR ACL hold so the shared 2.4 GHz
          * SD8787 radio (and iPhone 2.4 GHz radio) leave BT-coex mode. Never drop a
          * different passenger phone's BT RFCOMM link. Check this before flushing
@@ -2947,9 +2982,9 @@ fn serve_stream_inner_with_runtime<
                 (current_peer.as_ref(), active_media_peer.as_deref()),
                 (Some(rfcomm), Some(owner)) if rfcomm.key == owner
             );
-            if tunnel.is_authenticated()
-                && receiver.is_streaming()
-                && rfcomm_matches_media
+            let ready =
+                tunnel.is_authenticated() && receiver.is_streaming() && rfcomm_matches_media;
+            if rfcomm_hold_over(&mut rfcomm_hold, ready, rfcomm_gen, now_ms)
                 && rfcomm_disconnect_due(rfcomm_disconnect_sent, rfcomm_gen, now_ms)
             {
                 crate::wlog!(
@@ -5278,6 +5313,16 @@ mod tests {
         assert!(!rfcomm_disconnect_due(Some((3, 100)), 3, 4_999));
         assert!(rfcomm_disconnect_due(Some((3, 100)), 3, 5_100));
         assert!(rfcomm_disconnect_due(Some((3, 100)), 5, 101));
+
+        // The link stays up while the music starts; a gap or a new link starts over.
+        let mut hold = None;
+        assert!(!rfcomm_hold_over(&mut hold, true, 3, 1_000));
+        assert!(!rfcomm_hold_over(&mut hold, true, 3, 1_299));
+        assert!(rfcomm_hold_over(&mut hold, true, 3, 1_300));
+        assert!(!rfcomm_hold_over(&mut hold, false, 3, 1_301));
+        assert!(!rfcomm_hold_over(&mut hold, true, 3, 1_400));
+        assert!(!rfcomm_hold_over(&mut hold, true, 5, 1_800));
+        assert!(rfcomm_hold_over(&mut hold, true, 5, 2_100));
 
         let policy_path = std::env::temp_dir().join(format!(
             "cp_wifi_disconnect_rfcomm_{}.conf",

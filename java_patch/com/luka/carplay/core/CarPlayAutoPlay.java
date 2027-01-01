@@ -1,0 +1,237 @@
+/*
+ * CarPlayAutoPlay - "Auto-Play Music": make sure music runs after CarPlay connects.
+ *
+ * Normally the iPhone alone decides whether it resumes.  With the option on, every new session,
+ * whatever the car played last, gets a Play button press when
+ *   - the iPhone has not started playing GRACE_MS after the session became active, or
+ *     QUIET_MS after it took main audio and reported that it is not playing, or
+ *   - it started but stopped again within SETTLED_MS, without any driver input just before
+ *     (seen in a car: the iPhone resumes and pauses itself about a second later, while it still
+ *     owns main audio and no key was sent; a car source taking the focus late does it too), or
+ *   - it stopped later, but within WATCH_MS of starting, with no driver input, call, Siri or mute
+ *     to explain it; only once, so a second stop from the phone itself stands, or
+ *   - it stopped within OPEN_MS of a console key opening a CarPlay screen: the key asks for
+ *     the player, not for a pause.
+ * At most MAX_PRESSES per session and only within WINDOW_MS, or the watch time.  Presses
+ * without effect are spaced further and further apart: a slow connection may not take them yet.
+ * Any other stop of music that has run for SETTLED_MS is the driver's.  Calls, Siri, mute and a
+ * paused or restricted media channel only postpone it.  A MEDIA or RADIO press that goes to the
+ * car ends it: the driver wants that source.  Once the iPhone had main audio and the car took it
+ * back, nothing is pressed until the iPhone has it again: the driver picked a car source on the
+ * screen, and the iPhone does not react to Play then anyway (seen in a car).  Decisions are logged as warnings, so a normal
+ * start records them without the verbose marker.
+ *
+ * Pure state machine: the caller supplies the clock and presses the button.
+ * Java 1.4 / Foundation 1.1.
+ */
+package com.luka.carplay.core;
+
+import com.luka.carplay.framework.Log;
+
+public final class CarPlayAutoPlay {
+    private static final String TAG = "AutoPlay";
+
+    public static final int DONE = 0;
+    public static final int WAIT = 1;
+    public static final int PLAY = 2;
+
+    public static final long POLL_MS = 200L;
+    static final long ACTIVATE_LIMIT_MS = 90000L;
+    static final long GRACE_MS = 4000L;
+    /** The iPhone said it is not playing and has reported nothing since for this long. */
+    static final long QUIET_MS = 1000L;
+    static final long SETTLED_MS = 3000L;
+    static final long STOP_DELAY_MS = 200L;
+    static final long REPRESS_MS = 1500L;
+    static final long WINDOW_MS = 15000L;
+    static final long INPUT_MS = 1000L;
+    static final long OPEN_MS = 1500L;
+    static final long OPEN_WINDOW_MS = 5000L;
+    static final int MAX_PRESSES = 5;
+    /** Music that starts is watched this long, as the iPhone can also pause itself later on. */
+    static final long WATCH_MS = 15000L;
+    /** A call, Siri or mute this shortly before a later stop explains it. */
+    static final long EXPLAINED_MS = 3000L;
+
+    private static volatile long lastInputMs;
+    private static volatile boolean carSourceKey;
+
+    private int generation;
+    private boolean armed;
+    private boolean reported;
+    private boolean everBlocked;
+    private boolean playing;
+    private boolean stopped;
+    private long armedMs;
+    private long activeMs;
+    private long playingMs;
+    private long stoppedMs;
+    private long reportedMs;
+    private long pressedMs;
+    private long openedMs;
+    private long untilMs;
+    private int presses;
+    private int tries;                /* presses since music last ran */
+    private boolean audioOwned;
+    private boolean everOwned;
+    private long audioOwnedMs;
+    private long blockedMs;
+    private boolean everPlayed;
+    private boolean lateStop;
+    private boolean lateStopUsed;
+
+    /** The driver touched, turned or pressed something that goes to CarPlay. */
+    public static void noteUserInput() { lastInputMs = System.currentTimeMillis(); }
+
+    /** MEDIA or RADIO went to the car; ends the running session's auto-play. */
+    public static void noteCarSourceKey() { carSourceKey = true; }
+
+    static void setLastInputForTest(long ms) { lastInputMs = ms; }
+
+    /** A new session; returns its generation for poll(). */
+    public synchronized int arm(long now) {
+        this.generation++;
+        this.armed = true;
+        carSourceKey = false;
+        this.reported = false;
+        this.everBlocked = false;
+        this.playing = false;
+        this.stopped = false;
+        this.armedMs = now;
+        this.activeMs = 0L;
+        this.playingMs = 0L;
+        this.stoppedMs = 0L;
+        this.pressedMs = 0L;
+        this.openedMs = 0L;
+        this.untilMs = 0L;
+        this.presses = 0;
+        this.tries = 0;
+        this.audioOwned = false;
+        this.everOwned = false;
+        this.audioOwnedMs = 0L;
+        this.blockedMs = 0L;
+        this.everPlayed = false;
+        this.lateStop = false;
+        this.lateStopUsed = false;
+        return this.generation;
+    }
+
+    public synchronized void cancel(String reason) {
+        if (this.armed) finish(reason);
+    }
+
+    /** A console key, preset or pending request opened a CarPlay screen. */
+    public synchronized void onScreenOpened(long now) {
+        if (!this.armed) return;
+        this.openedMs = now;
+        if (this.activeMs != 0L) this.untilMs = Math.max(this.untilMs, now + OPEN_WINDOW_MS);
+    }
+
+    /** Main audio owner as the iPhone reports it. */
+    public synchronized void onAudioOwner(boolean phone, long now) {
+        if (!this.armed || phone == this.audioOwned) return;
+        this.audioOwned = phone;
+        if (phone) this.everOwned = true;
+        this.audioOwnedMs = now;
+        Log.w(TAG, "main audio is with the " + (phone ? "iPhone" : "car"));
+    }
+
+    /** Playback state reported by the iPhone; seeking counts as playing. */
+    public synchronized void onPlayback(boolean nowPlaying, long now) {
+        if (!this.armed) return;
+        this.reported = true;
+        this.reportedMs = now;
+        if (nowPlaying == this.playing) return;
+        this.playing = nowPlaying;
+        if (nowPlaying) {
+            this.playingMs = now;
+            this.tries = 0;
+            this.lateStop = false;
+            if (!this.everPlayed) {
+                this.everPlayed = true;
+                if (this.activeMs != 0L) this.untilMs = Math.max(this.untilMs, now + WATCH_MS);
+            }
+            return;
+        }
+        if (this.activeMs == 0L) return;             /* stopped before CarPlay was up */
+        long ran = now - Math.max(this.playingMs, this.activeMs);
+        boolean opened = this.openedMs != 0L && now - this.openedMs < OPEN_MS;
+        if (now - lastInputMs >= 0L && now - lastInputMs < INPUT_MS) {
+            finish("stopped by the driver");
+        } else if (ran >= SETTLED_MS && !opened) {
+            if (this.blockedMs != 0L && now - this.blockedMs < EXPLAINED_MS) {
+                finish("music stopped after " + ran + " ms by a call, Siri or mute");
+                return;
+            }
+            this.lateStop = true;
+            stoppedByItself(ran, opened, now);
+        } else {
+            stoppedByItself(ran, opened, now);
+        }
+    }
+
+    private void stoppedByItself(long ran, boolean opened, long now) {
+        this.stopped = true;
+        this.stoppedMs = now;
+        this.untilMs = Math.max(this.untilMs, now + OPEN_WINDOW_MS);
+        Log.w(TAG, "music stopped after " + ran + " ms, screen opened=" + opened
+            + ", iPhone has main audio=" + this.audioOwned);
+    }
+
+    /** What to do now; PLAY is returned at most MAX_PRESSES times per session. */
+    public synchronized int poll(int gen, long now, boolean active, boolean blocked) {
+        if (!this.armed || gen != this.generation) return DONE;
+        if (carSourceKey) return finish("driver chose a car source");
+        if (!active) {
+            if (now - this.armedMs > ACTIVATE_LIMIT_MS) return finish("session never became active");
+            return WAIT;
+        }
+        if (this.activeMs == 0L) {
+            this.activeMs = now;
+            this.untilMs = now + WINDOW_MS;
+        }
+        if (blocked) this.blockedMs = now;
+        if (now > this.untilMs) return finish(this.playing ? "music is running"
+            : "window over" + (this.everBlocked ? ", held back by a call, Siri, mute or paused/restricted audio" : ""));
+        if (this.playing) return WAIT;
+        if (blocked) {
+            this.everBlocked = true;
+            return WAIT;
+        }
+        if (this.everOwned && !this.audioOwned) return WAIT;
+        long due;
+        if (this.stopped) {
+            due = this.stoppedMs + STOP_DELAY_MS;
+        } else {
+            due = this.activeMs + GRACE_MS;
+            if (this.reported && this.audioOwned) {
+                due = Math.min(due, Math.max(this.activeMs,
+                    Math.max(this.reportedMs, this.audioOwnedMs)) + QUIET_MS);
+            }
+        }
+        if (this.presses > 0) {
+            due = Math.max(due, this.pressedMs + REPRESS_MS * Math.max(1, this.tries));
+        }
+        if (now < due) return WAIT;
+        if (this.presses >= MAX_PRESSES) return finish("the iPhone did not keep playing");
+        if (this.lateStop) {
+            /* Counted here, not in onPlayback(): a track change reports a stop for some ms. */
+            if (this.lateStopUsed) return finish("music stopped again later, taken as the driver's");
+            this.lateStop = false;
+            this.lateStopUsed = true;
+        }
+        this.presses++;
+        this.tries++;
+        this.pressedMs = now;
+        Log.w(TAG, "pressing Play (" + this.presses + ") "
+            + (this.stopped ? "after a short stop" : "nothing playing")
+            + ", iPhone reported a state=" + this.reported);
+        return PLAY;
+    }
+
+    private int finish(String reason) {
+        this.armed = false;
+        Log.w(TAG, "done: " + reason);
+        return DONE;
+    }
+}

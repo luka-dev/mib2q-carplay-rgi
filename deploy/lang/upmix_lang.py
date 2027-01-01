@@ -2090,6 +2090,8 @@ CM_TEXTS = {
 # 104: TEXT_START_SCREEN               (2501604)
 # 105: TEXT_START_SCREEN_AUTO          (2501605)
 # 106: TEXT_START_SCREEN_HINT          (2501606)
+# 107: TEXT_AUTO_PLAY                  (2501607)
+# 108: TEXT_AUTO_PLAY_HINT             (2501608)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2175,6 +2177,8 @@ CM_TEXTS_EXTRA = {
         "Start Screen",
         "iPhone decides",
         "First CarPlay screen after connecting",
+        "Auto-Play Music",
+        "Play music when CarPlay connects",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2258,6 +2262,8 @@ CM_TEXTS_EXTRA = {
         "Startbildschirm",
         "iPhone entscheidet",
         "Erster CarPlay-Bildschirm nach dem Verbinden",
+        "Musik automatisch starten",
+        "Musik abspielen, sobald CarPlay verbunden ist",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2341,6 +2347,8 @@ CM_TEXTS_EXTRA = {
         "\u041d\u0430\u0447\u0430\u043b\u044c\u043d\u044b\u0439 \u044d\u043a\u0440\u0430\u043d",
         "\u0412\u044b\u0431\u0438\u0440\u0430\u0435\u0442 iPhone",
         "\u041f\u0435\u0440\u0432\u044b\u0439 \u044d\u043a\u0440\u0430\u043d CarPlay \u043f\u043e\u0441\u043b\u0435 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f",
+        "\u0410\u0432\u0442\u043e\u0437\u0430\u043f\u0443\u0441\u043a \u043c\u0443\u0437\u044b\u043a\u0438",
+        "\u0412\u043a\u043b\u044e\u0447\u0430\u0442\u044c \u043c\u0443\u0437\u044b\u043a\u0443 \u043f\u0440\u0438 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0438 CarPlay",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2424,6 +2432,8 @@ CM_TEXTS_EXTRA = {
         "\u041f\u043e\u0447\u0430\u0442\u043a\u043e\u0432\u0438\u0439 \u0435\u043a\u0440\u0430\u043d",
         "\u041e\u0431\u0438\u0440\u0430\u0454 iPhone",
         "\u041f\u0435\u0440\u0448\u0438\u0439 \u0435\u043a\u0440\u0430\u043d CarPlay \u043f\u0456\u0441\u043b\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f",
+        "\u0410\u0432\u0442\u043e\u0437\u0430\u043f\u0443\u0441\u043a \u043c\u0443\u0437\u0438\u043a\u0438",
+        "\u0412\u043c\u0438\u043a\u0430\u0442\u0438 \u043c\u0443\u0437\u0438\u043a\u0443 \u043f\u0440\u0438 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u0456 CarPlay",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2507,6 +2517,8 @@ CM_TEXTS_EXTRA = {
         "\u0634\u0627\u0634\u0629 \u0627\u0644\u0628\u062f\u0621",
         "\u064a\u062d\u062f\u062f\u0647\u0627 iPhone",
         "\u0623\u0648\u0644 \u0634\u0627\u0634\u0629 CarPlay \u0628\u0639\u062f \u0627\u0644\u0627\u062a\u0635\u0627\u0644",
+        "\u062a\u0634\u063a\u064a\u0644 \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u0649 \u062a\u0644\u0642\u0627\u0626\u064a\u064b\u0627",
+        "\u062a\u0634\u063a\u064a\u0644 \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u0649 \u0639\u0646\u062f \u0627\u062a\u0635\u0627\u0644 CarPlay",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2590,6 +2602,8 @@ CM_TEXTS_EXTRA = {
         "\u00davodn\u00ed obrazovka",
         "Ur\u010d\u00ed iPhone",
         "Prvn\u00ed obrazovka CarPlay po p\u0159ipojen\u00ed",
+        "Automaticky p\u0159ehr\u00e1t hudbu",
+        "P\u0159ehr\u00e1t hudbu po p\u0159ipojen\u00ed CarPlay",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2673,6 +2687,8 @@ CM_TEXTS_EXTRA = {
         "Startsk\u00e6rm",
         "iPhone v\u00e6lger",
         "F\u00f8rste CarPlay-sk\u00e6rm efter tilslutning",
+        "Afspil musik automatisk",
+        "Afspil musik, n\u00e5r CarPlay tilsluttes",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2756,6 +2772,8 @@ CM_TEXTS_EXTRA = {
         "\u0391\u03c1\u03c7\u03b9\u03ba\u03ae \u03bf\u03b8\u03cc\u03bd\u03b7",
         "\u0395\u03c0\u03b9\u03bb\u03bf\u03b3\u03ae \u03c4\u03bf\u03c5 iPhone",
         "\u03a0\u03c1\u03ce\u03c4\u03b7 \u03bf\u03b8\u03cc\u03bd\u03b7 CarPlay \u03bc\u03b5\u03c4\u03ac \u03c4\u03b7 \u03c3\u03cd\u03bd\u03b4\u03b5\u03c3\u03b7",
+        "\u0391\u03c5\u03c4\u03cc\u03bc\u03b1\u03c4\u03b7 \u03b1\u03bd\u03b1\u03c0\u03b1\u03c1\u03b1\u03b3\u03c9\u03b3\u03ae",
+        "\u0391\u03bd\u03b1\u03c0\u03b1\u03c1\u03b1\u03b3\u03c9\u03b3\u03ae \u03bc\u03bf\u03c5\u03c3\u03b9\u03ba\u03ae\u03c2 \u03ba\u03b1\u03c4\u03ac \u03c4\u03b7 \u03c3\u03cd\u03bd\u03b4\u03b5\u03c3\u03b7 CarPlay",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2839,6 +2857,8 @@ CM_TEXTS_EXTRA = {
         "Pantalla inicial",
         "Decide el iPhone",
         "Primera pantalla de CarPlay al conectar",
+        "Reproducci\u00f3n autom\u00e1tica",
+        "Reproducir m\u00fasica al conectar CarPlay",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2922,6 +2942,8 @@ CM_TEXTS_EXTRA = {
         "Aloitusn\u00e4ytt\u00f6",
         "iPhone valitsee",
         "Ensimm\u00e4inen CarPlay-n\u00e4ytt\u00f6 yhdist\u00e4misen j\u00e4lkeen",
+        "Toista musiikki automaattisesti",
+        "Toista musiikkia, kun CarPlay yhdistyy",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -3005,6 +3027,8 @@ CM_TEXTS_EXTRA = {
         "\u00c9cran de d\u00e9marrage",
         "Choix de l'iPhone",
         "Premier \u00e9cran CarPlay apr\u00e8s la connexion",
+        "Lecture automatique",
+        "Lancer la musique \u00e0 la connexion de CarPlay",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -3088,6 +3112,8 @@ CM_TEXTS_EXTRA = {
         "Kezd\u0151k\u00e9perny\u0151",
         "Az iPhone d\u00f6nt",
         "Az els\u0151 CarPlay-k\u00e9perny\u0151 csatlakoz\u00e1s ut\u00e1n",
+        "Zene automatikus ind\u00edt\u00e1sa",
+        "Zene lej\u00e1tsz\u00e1sa a CarPlay csatlakoz\u00e1sakor",
     ],
     "it": [
         "CarPlay wireless",
@@ -3171,6 +3197,8 @@ CM_TEXTS_EXTRA = {
         "Schermata iniziale",
         "Decide l'iPhone",
         "Prima schermata CarPlay dopo la connessione",
+        "Riproduzione automatica",
+        "Riproduci musica alla connessione di CarPlay",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -3254,6 +3282,8 @@ CM_TEXTS_EXTRA = {
         "\u958b\u59cb\u753b\u9762",
         "iPhone\u304c\u9078\u629e",
         "\u63a5\u7d9a\u5f8c\u306b\u6700\u521d\u306b\u8868\u793a\u3059\u308bCarPlay\u753b\u9762",
+        "\u97f3\u697d\u3092\u81ea\u52d5\u518d\u751f",
+        "CarPlay\u63a5\u7d9a\u6642\u306b\u97f3\u697d\u3092\u518d\u751f",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3337,6 +3367,8 @@ CM_TEXTS_EXTRA = {
         "Skrin Mula",
         "iPhone tentukan",
         "Skrin CarPlay pertama selepas sambungan",
+        "Main Muzik Automatik",
+        "Mainkan muzik apabila CarPlay disambung",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3420,6 +3452,8 @@ CM_TEXTS_EXTRA = {
         "Startskjerm",
         "iPhone velger",
         "F\u00f8rste CarPlay-skjerm etter tilkobling",
+        "Spill musikk automatisk",
+        "Spill musikk n\u00e5r CarPlay kobles til",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3503,6 +3537,8 @@ CM_TEXTS_EXTRA = {
         "Startscherm",
         "iPhone bepaalt",
         "Eerste CarPlay-scherm na het verbinden",
+        "Muziek automatisch afspelen",
+        "Muziek afspelen zodra CarPlay verbindt",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3586,6 +3622,8 @@ CM_TEXTS_EXTRA = {
         "Ekran startowy",
         "Decyduje iPhone",
         "Pierwszy ekran CarPlay po po\u0142\u0105czeniu",
+        "Autoodtwarzanie muzyki",
+        "Odtwarzaj muzyk\u0119 po po\u0142\u0105czeniu CarPlay",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3669,6 +3707,8 @@ CM_TEXTS_EXTRA = {
         "Ecr\u00e3 inicial",
         "O iPhone decide",
         "Primeiro ecr\u00e3 do CarPlay ap\u00f3s a liga\u00e7\u00e3o",
+        "Reprodu\u00e7\u00e3o autom\u00e1tica",
+        "Reproduzir m\u00fasica ao ligar o CarPlay",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3752,6 +3792,8 @@ CM_TEXTS_EXTRA = {
         "Ecran de pornire",
         "Decide iPhone-ul",
         "Primul ecran CarPlay dup\u0103 conectare",
+        "Redare automat\u0103",
+        "Red\u0103 muzica la conectarea CarPlay",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3835,6 +3877,8 @@ CM_TEXTS_EXTRA = {
         "Za\u010detni zaslon",
         "Dolo\u010di iPhone",
         "Prvi zaslon CarPlay po povezavi",
+        "Samodejno predvajaj glasbo",
+        "Predvajaj glasbo ob povezavi CarPlay",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3918,6 +3962,8 @@ CM_TEXTS_EXTRA = {
         "Startsk\u00e4rm",
         "iPhone v\u00e4ljer",
         "F\u00f6rsta CarPlay-sk\u00e4rmen efter anslutning",
+        "Spela musik automatiskt",
+        "Spela musik n\u00e4r CarPlay ansluts",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -4001,6 +4047,8 @@ CM_TEXTS_EXTRA = {
         "Ba\u015flang\u0131\u00e7 Ekran\u0131",
         "iPhone belirler",
         "Ba\u011flant\u0131dan sonraki ilk CarPlay ekran\u0131",
+        "M\u00fczi\u011fi Otomatik \u00c7al",
+        "CarPlay ba\u011fland\u0131\u011f\u0131nda m\u00fczik \u00e7al",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -4084,6 +4132,8 @@ CM_TEXTS_EXTRA = {
         "\u8d77\u59cb\u753b\u9762",
         "\u7531 iPhone \u51b3\u5b9a",
         "\u8fde\u63a5\u540e\u9996\u5148\u663e\u793a\u7684 CarPlay \u753b\u9762",
+        "\u81ea\u52a8\u64ad\u653e\u97f3\u4e50",
+        "\u8fde\u63a5 CarPlay \u65f6\u64ad\u653e\u97f3\u4e50",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -4167,12 +4217,14 @@ CM_TEXTS_EXTRA = {
         "\u8d77\u59cb\u756b\u9762",
         "\u7531 iPhone \u6c7a\u5b9a",
         "\u9023\u63a5\u5f8c\u9996\u5148\u986f\u793a\u7684 CarPlay \u756b\u9762",
+        "\u81ea\u52d5\u64ad\u653e\u97f3\u6a02",
+        "\u9023\u63a5 CarPlay \u6642\u64ad\u653e\u97f3\u6a02",
     ],
 }
 
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
 CM_ADDED_OUR_SLOTS = tuple(
-    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-11, 0)
+    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-13, 0)
 )
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
@@ -4237,8 +4289,8 @@ def _tone_added_foreign(have):
     return bad
 
 def _cm_added_foreign(have):
-    # Slots 96..106 (1596..1606) were added for "Wired Phone Reminder Only",
-    # cursor click options, hidden-SSID warning, and Start Screen; older installs never
+    # Slots 96..108 (1596..1608) were added for "Wired Phone Reminder Only",
+    # cursor click options, hidden-SSID warning, Start Screen and Auto-Play; older installs never
     # owned them, so any text that does not match that exact slot belongs to another mod.
     # Exception: a retired build of ours kept its Touchpad Type texts at 1604..1608.  Slot
     # 103 holding our own text proves that build (or a current one) wrote this table.

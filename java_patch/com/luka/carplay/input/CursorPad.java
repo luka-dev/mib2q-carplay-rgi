@@ -600,6 +600,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
 
     private void singleTouch(int count, int x, int y) {
         org.dsi.ifc.carplay.TouchEvent a = new org.dsi.ifc.carplay.TouchEvent(x, y);
+        com.luka.carplay.core.CarPlayAutoPlay.noteUserInput();
         destination.postTouchEvent(1, count, new org.dsi.ifc.carplay.TouchEvent[]{a});
     }
 

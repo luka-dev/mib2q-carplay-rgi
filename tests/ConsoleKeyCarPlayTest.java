@@ -26,6 +26,14 @@ public final class ConsoleKeyCarPlayTest {
     private static int lastUi;
     private static String stockLog = "";
 
+    /** CarPlayApp.WirelessState of a wireless session. */
+    private static Object wirelessState(Boolean established) throws Exception {
+        java.lang.reflect.Constructor c = Class.forName("com.luka.carplay.core.CarPlayApp$WirelessState")
+            .getDeclaredConstructor(new Class[]{ boolean.class, boolean.class, String.class });
+        c.setAccessible(true);
+        return c.newInstance(new Object[]{ Boolean.TRUE, established, null });
+    }
+
     private static void check(boolean ok, String what) {
         if (!ok) throw new AssertionError(what);
     }
@@ -79,6 +87,72 @@ public final class ConsoleKeyCarPlayTest {
                     return null;
                 }
             });
+    }
+
+    /** One press whose release the HMI delivers only after the hold time. */
+    private static void lateTap(ButtonListener key, int model) throws Exception {
+        lastUrl = null; stockLog = "";
+        key.keyPressed(model, 20, 0); key.keyTyped(model, 20, 0);
+        Thread.sleep(ConsoleKeyCarPlay.HOLD_MS + 80L);
+        key.keyReleased(model, 20, 0);
+    }
+
+    private static void session(boolean active, boolean established, long edgeAgeMs) throws Exception {
+        set(CarPlayApp.class, "active", Boolean.valueOf(active));
+        set(CarPlayApp.class, "wirelessState", wirelessState(Boolean.valueOf(established)));
+        set(CarPlayApp.class, "sessionEdgeMs", Long.valueOf(System.currentTimeMillis() - edgeAgeMs));
+    }
+
+    /** While CarPlay starts, a MEDIA / RADIO tap must never reach the stock listener's keyTyped:
+     *  it opens MMI Media / Radio, which takes audio focus and pauses the iPhone. */
+    private static void testStartingSession(Constructor make, ButtonListener stock) throws Exception {
+        set(CarPlaySettingsUi.class, "currentKeyActions", new int[]{ HOME, MAPS, MAPS, PLAYER, PHONE, NOWPLAYING });
+        ButtonListener media = (ButtonListener) make.newInstance(new Object[]{ stock, Integer.valueOf(MEDIA), null });
+        ButtonListener radio = (ButtonListener) make.newInstance(new Object[]{ stock, Integer.valueOf(RADIO), null });
+        ButtonListener nav = (ButtonListener) make.newInstance(new Object[]{ stock, Integer.valueOf(NAV), null });
+
+        session(true, false, 60000L);
+        lateTap(media, 114);
+        check("PR".equals(stockLog) && "media:".equals(lastUrl), "late MEDIA release while ACTIVATING: " + stockLog);
+        session(true, true, 1000L);
+        lateTap(media, 114);
+        check("PR".equals(stockLog) && "media:".equals(lastUrl), "late MEDIA release just after ACTIVE: " + stockLog);
+        lateTap(radio, 119);
+        check("PR".equals(stockLog) && "nowplaying:".equals(lastUrl), "late RADIO release just after ACTIVE: " + stockLog);
+        lateTap(nav, 116);
+        check("PTR".equals(stockLog) && lastUrl == null, "NAV keeps its hold function while starting: " + stockLog);
+
+        session(false, false, 50L);
+        lastUrl = null; stockLog = "";
+        media.keyPressed(114, 20, 0); media.keyTyped(114, 20, 0); media.keyReleased(114, 20, 0);
+        check("PR".equals(stockLog) && "media:".equals(lastUrl), "MEDIA inside a device-state bounce: " + stockLog);
+        session(false, false, 2000L);
+        lastUrl = null; stockLog = "";
+        media.keyPressed(114, 20, 0); media.keyTyped(114, 20, 0); media.keyReleased(114, 20, 0);
+        check("PTR".equals(stockLog) && lastUrl == null, "MEDIA is stock once CarPlay is gone: " + stockLog);
+
+        session(true, true, 60000L);
+        lateTap(media, 114);
+        check("PTR".equals(stockLog) && lastUrl == null, "held MEDIA is stock again after the start: " + stockLog);
+        session(true, true, -3600000L);
+        check(CarPlayApp.isStarting(), "clock set back keeps the start window");
+
+        set(CarPlaySettingsUi.class, "currentKeyActions", new int[]{ HOME, MAPS, MAPS, OFF, PHONE, NOWPLAYING });
+        session(true, true, 1000L);
+        lastUrl = null; stockLog = "";
+        media.keyPressed(114, 20, 0); media.keyTyped(114, 20, 0); media.keyReleased(114, 20, 0);
+        check("PTR".equals(stockLog) && lastUrl == null, "MEDIA set to Off stays stock while starting");
+        /* A car source key ends Auto-Play Music; a key that CarPlay takes does not. */
+        com.luka.carplay.core.CarPlayAutoPlay auto = new com.luka.carplay.core.CarPlayAutoPlay();
+        final int wait = com.luka.carplay.core.CarPlayAutoPlay.WAIT, done = com.luka.carplay.core.CarPlayAutoPlay.DONE;
+        int gen = auto.arm(1000L);
+        lateTap(radio, 119);
+        check(auto.poll(gen, 1000L, true, false) == wait, "RADIO mapped to CarPlay keeps auto-play");
+        lateTap(nav, 116);
+        check(auto.poll(gen, 1000L, true, false) == wait, "stock NAV keeps auto-play");
+        lateTap(media, 114);
+        check(auto.poll(gen, 1000L, true, false) == done, "stock MEDIA ends auto-play");
+        session(true, true, 60000L);
     }
 
     public static void main(String[] args) throws Exception {
@@ -202,6 +276,8 @@ public final class ConsoleKeyCarPlayTest {
         check("PT".equals(stockLog) && lastUrl == null, "held MENU fires stock typed at HOLD_MS before release");
         menu.keyReleased(115, 33, 0);
         check("PTR".equals(stockLog) && lastUrl == null, "release after hold timer does not double-fire");
+
+        testStartingSession(make, stock);
 
         /* MENU only remaps while CarPlay owns the screen; off-screen it stays stock MMI MENU. */
         final boolean[] onScreen = { false };

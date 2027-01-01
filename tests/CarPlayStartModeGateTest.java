@@ -1,3 +1,4 @@
+import com.luka.carplay.core.CarPlayAudioFocusPolicy;
 import com.luka.carplay.core.CarPlayStartModeGate;
 import com.luka.carplay.core.CarPlayStartModeGate.AppSnap;
 import com.luka.carplay.core.CarPlayStartModeGate.LiveState;
@@ -12,6 +13,7 @@ import de.audi.app.terminalmode.INightDayModeHandler;
 import de.audi.app.terminalmode.ITerminalLogger;
 import de.audi.app.terminalmode.ITerminalModeConfiguration;
 import de.audi.app.terminalmode.SmartphoneManager;
+import de.audi.app.terminalmode.audio.IAudioManager;
 import de.audi.app.terminalmode.device.IActiveDeviceStateListener;
 import de.audi.app.terminalmode.device.IDeviceManager;
 import de.audi.app.terminalmode.device.TMDevice;
@@ -32,6 +34,7 @@ import de.audi.app.terminalmode.osgi.IServiceManager;
 import de.audi.app.terminalmode.smartphone.IDSISmartphoneManager;
 import de.audi.app.terminalmode.smartphone.carplay.CarPlayDSIManager;
 import de.audi.app.terminalmode.smartphone.carplay.CarplaySmartphoneProperties;
+import de.audi.app.terminalmode.statemachine.IRequestor;
 import de.audi.app.terminalmode.statemachine.IStateHandler;
 import de.audi.app.terminalmode.statemachine.Resource;
 import de.audi.app.terminalmode.statemachine.ResourceOwner;
@@ -197,6 +200,11 @@ public final class CarPlayStartModeGateTest {
     private static final class QueueDispatcher extends DispatcherBase {
         ArrayDeque<Runnable> q;
         QueueDispatcher() { super("tm", null, null, null); }
+        List<Runnable> delayed;      /* set by Harness: the constructor never runs */
+        public Job execute(Object o, long ms) {
+            synchronized (q) { delayed.add((Runnable)o); }
+            return null;
+        }
         public Job execute(Object o) {
             synchronized (q) {
                 if (o instanceof Runnable) q.add((Runnable)o);
@@ -280,6 +288,7 @@ public final class CarPlayStartModeGateTest {
 
             QueueDispatcher qd = (QueueDispatcher)U.allocateInstance(QueueDispatcher.class);
             qd.q = this.tmQueue;
+            qd.delayed = new ArrayList<Runnable>();
             this.tmDisp = qd;
 
             this.serviceStartedProp = LoggingPropertyFactory.create().createProperty("serviceStarted", Boolean.FALSE);
@@ -2725,6 +2734,82 @@ public final class CarPlayStartModeGateTest {
         passed++;
     }
 
+    /** Why a MEDIA press that reaches stock pauses the iPhone: losing audio focus while CarPlay is
+     *  active makes stock TAKE main audio with constraint 2 (user initiated), so iOS may not
+     *  resume by itself.  Real StateHandlerImpl -> CarPlayDSIManager -> controller chain. */
+    private static void testFocusLossTakesMainAudio() throws Exception {
+        final Harness h = new Harness();
+        final StateHandlerImpl realSh = new StateHandlerImpl(h.ctx);
+        realSh.init();
+        h.overrideStateHandler = realSh;
+        h.initController();
+        /* activate() also wires device properties the harness has no source for; take only its
+         * owner-change actions. */
+        final CarPlayDSIManager mgr = createStockManager(h, realSh);
+        Method hooks = null;
+        for (Method m : CarPlayDSIManager.class.getDeclaredMethods()) {
+            if (m.getName().equals("addRequestModeChanges")) hooks = m;
+        }
+        check(hooks != null, "stock addRequestModeChanges present");
+        hooks.setAccessible(true);
+        final Object actions = Class.forName("de.audi.atip.utils.generics.Generics")
+            .getMethod("newHashMap").invoke(null);
+        hooks.invoke(mgr, actions);
+        StateHandlerImpl.class.getMethod("addStateChangeActions", hooks.getParameterTypes()[0])
+            .invoke(realSh, actions);
+        Field ml = mgr.getClass().getSuperclass().getDeclaredField("smartphoneManagerListener");
+        ml.setAccessible(true);
+        ml.set(mgr, noop(ml.getType()));
+        realSh.addStateListener(mgr);            /* as stock init() does */
+        final TMDevice dev = makeDevice("AA:7F", SmartphoneManager.SmartphoneType.CARPLAY, true,
+            TMDevice.ConnectionState.ACTIVATING);
+        h.activeDevice = dev;
+        h.ctrl.startService(new IDSIAppState[0], new IDSIResource[]{
+            stockCarPlayRes(1, 2, 0), stockCarPlayRes(3, 2, 0)
+        });
+        realSh.setServiceStatus(true);
+        setConn(dev, TMDevice.ConnectionState.ACTIVE);
+        h.dioState = Harness.DIO_READY;
+        h.fireDeviceActivated(dev);
+        h.drainTm();
+        realSh.setOwnerForResource(Resource.AUDIO_MEDIA, ResourceOwner.DEVICE);
+
+        /* A MEDIA press mapped to CarPlay only enters the CarPlay screen (what stock
+         * commands.HMIActivated does): it must ask for the screen and leave main audio alone,
+         * whether or not the phone's media audio has been handed over yet. */
+        for (ResourceOwner audio : new ResourceOwner[]{ResourceOwner.MAINUNIT, ResourceOwner.DEVICE}) {
+            realSh.setOwnerForResource(Resource.SCREEN, ResourceOwner.MAINUNIT);
+            realSh.setOwnerForResource(Resource.AUDIO_MEDIA, audio);
+            h.sentModes.clear();
+            h.sentUi.clear();
+            TMState enter = realSh.getCurrentState();
+            enter.setOwnerForResource(Resource.SCREEN, ResourceOwner.DEVICE);
+            for (Object o : realSh.changeState(enter, IRequestor.MAINUNIT, -1L).getCommands()) {
+                if (o.getClass().getSimpleName().equals("RequestModeChangeCarPlay")) ((Command)o).execute();
+            }
+            check(h.sentUi.equals(Collections.singletonList(Integer.valueOf(0)))
+                    && audioTransfers(h.sentModes).isEmpty(),
+                "entering CarPlay with audio " + audio + " sent " + h.sentModes + " ui " + h.sentUi);
+        }
+        realSh.setOwnerForResource(Resource.SCREEN, ResourceOwner.DEVICE);
+        h.sentModes.clear();
+
+        /* What stock commands.AudioFocusChanged(false) does. */
+        TMState lost = realSh.getCurrentState();
+        lost.setOwnerForResource(Resource.AUDIO_MEDIA, ResourceOwner.MAINUNIT);
+        List<String> names = new ArrayList<String>();
+        for (Object o : realSh.changeState(lost, IRequestor.MAINUNIT, -1L).getCommands()) {
+            names.add(o.getClass().getSimpleName());
+            if (o.getClass().getSimpleName().equals("RequestModeChangeCarPlay")) ((Command)o).execute();
+        }
+        check(audioTransfers(h.sentModes).equals(Collections.singletonList(Integer.valueOf(1))),
+            "focus loss must TAKE main audio, commands " + names + " sent " + h.sentModes);
+        for (ResourceRequest r : h.sentModes.get(0).res) {
+            if (r.resourceID == 1) check(r.takeConstraint == 2, "take constraint " + r.takeConstraint);
+        }
+        h.deinitController();
+    }
+
     private static void testRoundFiveStockChainAndFindings() throws Exception {
         /* 1. Codex H1a: double RVC cycle during second getCurrentState via real CarPlayDSIManager
          *    must emit screen [3, 4] AND preserve the newest valid paired UI(0). */
@@ -4608,7 +4693,123 @@ public final class CarPlayStartModeGateTest {
         System.out.println("PASS testStartScreen");
     }
 
+    /** Runs one startService and returns the initial MAIN_AUDIO request the phone would see. */
+    private static ResourceRequest startWithFocus(Boolean focus, int owner, int type,
+                                                  boolean restricted, boolean paused) throws Exception {
+        CarPlayAudioFocusPolicy.resetForTest();
+        final Boolean f = focus;
+        if (f != null) {
+            IAudioManager mgr = (IAudioManager)Proxy.newProxyInstance(
+                IAudioManager.class.getClassLoader(), new Class<?>[]{IAudioManager.class},
+                (p, m, a) -> "hasAudioFocus".equals(m.getName()) ? f : defaultVal(m.getReturnType()));
+            CarPlayAudioFocusPolicy.onAudioManagerInit(null, mgr);
+        }
+        try {
+            Harness h = new Harness();
+            h.initController();
+            h.activeDevice = makeDevice("AA:BB:CC", SmartphoneManager.SmartphoneType.CARPLAY, true,
+                TMDevice.ConnectionState.ACTIVATING);
+            h.tmState.allowAccessTo(Resource.SCREEN);
+            if (restricted) h.tmState.restrictAccessTo(Resource.AUDIO_MEDIA);
+            else h.tmState.allowAccessTo(Resource.AUDIO_MEDIA);
+            if (paused) h.tmState.setStateForResource(Resource.AUDIO_MEDIA, ResourceState.PAUSED);
+            h.ctrl.startService(new IDSIAppState[0], new IDSIResource[]{
+                dsiRes(2, 1, 1, 2, 1, 1, 0), dsiRes(1, owner, type, 2, 1, 1, 0)});
+            check(h.startCount.get() == 1, "service started");
+            check(h.bufScreen.transferType == 1, "screen request untouched");
+            check(h.tmState.isResourceOwnerMainUnit(Resource.AUDIO_MEDIA),
+                "TMState owner untouched, media connection edge preserved");
+            return h.bufAudio;
+        } finally {
+            CarPlayAudioFocusPolicy.resetForTest();
+        }
+    }
+
+    private static void testStartOffersHeldAudio() throws Exception {
+        final String ui = "com.luka.carplay.connectivity.CarPlaySettingsUi";
+        autoPlayField(ui, "currentAutoPlay", Integer.valueOf(0));
+        try {
+            startOffersHeldAudio();
+        } finally {
+            autoPlayField(ui, "currentAutoPlay", Integer.valueOf(1));
+        }
+        /* Auto-Play Music on: offered whatever the car plays, except in a call or while muted. */
+        check(startWithFocus(Boolean.FALSE, 1, 1, false, false).transferType == 2, "auto-play over a car source: UNTAKE");
+        check(startWithFocus(Boolean.FALSE, 1, 3, false, false).transferType == 3, "auto-play: call/speech BORROW kept");
+        check(startWithFocus(Boolean.FALSE, 1, 1, true, false).transferType == 1, "auto-play: restricted audio stays TAKE");
+        check(startWithFocus(Boolean.FALSE, 1, 1, false, true).transferType == 1, "auto-play: paused audio stays TAKE");
+    }
+
+    private static void startOffersHeldAudio() throws Exception {
+        ResourceRequest stock = startWithFocus(Boolean.FALSE, 1, 1, false, false);
+        check(stock.transferType == 1, "car source playing: still TAKE");
+        ResourceRequest held = startWithFocus(Boolean.TRUE, 1, 1, false, false);
+        check(held.transferType == 2, "focus held for phone: UNTAKE");
+        check(held.transferPriority == stock.transferPriority
+            && held.takeConstraint == stock.takeConstraint
+            && held.borrowConstraint == stock.borrowConstraint
+            && held.unborrowConstraint == stock.unborrowConstraint, "priority and constraints unchanged");
+        check(startWithFocus(null, 1, 1, false, false).transferType == 1, "no audio manager: stock TAKE");
+        check(startWithFocus(Boolean.TRUE, 1, 3, false, false).transferType == 3, "call/speech BORROW kept");
+        check(startWithFocus(Boolean.TRUE, 2, 1, false, false).transferType == 2, "DEVICE owner stays UNTAKE");
+        check(startWithFocus(Boolean.TRUE, 1, 1, true, false).transferType == 1, "restricted audio: stock TAKE");
+        check(startWithFocus(Boolean.TRUE, 1, 1, false, true).transferType == 1, "paused audio: stock TAKE");
+        passed++;
+    }
+
+    private static void autoPlayField(String cls, String name, Object v) throws Exception {
+        Field f = Class.forName(cls).getDeclaredField(name);
+        f.setAccessible(true);
+        f.set(null, v);
+    }
+
+    /** Option on: a session that stays silent gets one discrete Play press, whatever source
+     *  the car had; option off never does. */
+    private static void testAutoPlayWiring() throws Exception {
+        final String ui = "com.luka.carplay.connectivity.CarPlaySettingsUi";
+        final int[][] cases = {{0, 0}, {1, 1}};   /* option, presses */
+        try {
+            for (int c = 0; c < cases.length; c++) {
+                CarPlayAudioFocusPolicy.resetForTest();
+                autoPlayField(ui, "currentAutoPlay", Integer.valueOf(cases[c][0]));
+                TMDevice dev = startScreenDevice("AP:0" + c);
+                Harness h = startScreenSession(dev);
+                List<Runnable> delayed = ((QueueDispatcher)h.tmDisp).delayed;
+                List<Runnable> polls = new ArrayList<Runnable>();
+                h.activate(dev);
+                /* The clean-up of an earlier wired session may run this late. */
+                Method late = DSICarplayListenerImpl.class.getDeclaredMethod("resetScreenOwnership");
+                late.setAccessible(true);
+                late.invoke(h.listener);
+                for (int n = 0; n < 2; n++) {
+                    polls.clear(); polls.addAll(delayed); delayed.clear();
+                    for (Runnable r : polls) r.run();
+                    if (n == 0 && !delayed.isEmpty()) {
+                        /* Age the session past the grace time instead of sleeping. */
+                        Field ap = DSICarplayListenerImpl.class.getDeclaredField("autoPlay");
+                        ap.setAccessible(true);
+                        Field ms = ap.get(h.listener).getClass().getDeclaredField("activeMs");
+                        ms.setAccessible(true);
+                        ms.setLong(ap.get(h.listener), System.currentTimeMillis() - 5000L);
+                    }
+                }
+                int play = 0;
+                for (String b : h.logEvents) if (b.equals("BUTTON:19:0")) play++;
+                check(play == cases[c][1], "auto-play case " + c + " presses " + h.logEvents);
+                h.deinitController();
+            }
+        } finally {
+            autoPlayField(ui, "currentAutoPlay", Integer.valueOf(1));
+            CarPlayAudioFocusPolicy.resetForTest();
+        }
+        passed++;
+    }
+
     public static void main(String[] args) throws Exception {
+        testStartOffersHeldAudio();
+        testAutoPlayWiring();
+        /* From here on the stock start: Auto-Play Music offers the car's main audio instead. */
+        autoPlayField("com.luka.carplay.connectivity.CarPlaySettingsUi", "currentAutoPlay", Integer.valueOf(0));
         testDump002AndT4Lifecycle();
         testAppOnlyAndCallerMutation();
         testCoalescingMatrix();
@@ -4620,6 +4821,7 @@ public final class CarPlayStartModeGateTest {
         testCodexDiffReviewFindingsD1ToD7();
         testRoundTwoFindingsR1ToR7();
         testRoundThreeInterleavings();
+        testFocusLossTakesMainAudio();
         testRoundFiveStockChainAndFindings();
         testRoundSixFindings();
         testRoundSevenFindings();

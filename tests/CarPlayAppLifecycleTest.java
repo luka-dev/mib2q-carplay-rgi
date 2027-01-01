@@ -104,8 +104,18 @@ public final class CarPlayAppLifecycleTest {
             CarPlayApp.onActivate(context); settled();
             check(LifecycleTestModule.count(1) == 1, "worker failed to recover after exception");
         } else if (scenario.equals("bounce")) {
-            CarPlayApp.onActivate(context); settled();
-            CarPlayApp.onDeactivate(); Thread.sleep(25); CarPlayApp.onActivate(context); settled();
+            check(!CarPlayApp.isStarting(), "no session is not starting");
+            CarPlayApp.onActivate(context, null, null, false, false); settled();
+            set("sessionEdgeMs", Long.valueOf(1L));
+            check(CarPlayApp.isStarting(), "ACTIVATING counts as starting however long it takes");
+            CarPlayApp.onActivate(context, null, null, false, true);
+            check(CarPlayApp.isStarting(), "ACTIVE opens the settle window");
+            set("sessionEdgeMs", Long.valueOf(1L));
+            CarPlayApp.onActivate(context, null, null, false, true);
+            check(!CarPlayApp.isStarting(), "a repeated ACTIVE must not reopen the settle window");
+            CarPlayApp.onDeactivate();
+            check(!CarPlayApp.isActive() && CarPlayApp.isStarting(), "fresh deactivate may be a bounce");
+            Thread.sleep(25); CarPlayApp.onActivate(context); settled();
             for (int i = 0; i < LifecycleTestModule.starts.length; ++i)
                 check(LifecycleTestModule.count(i) == 2, "existing debounce restart behavior changed");
         } else throw new AssertionError("unknown scenario");

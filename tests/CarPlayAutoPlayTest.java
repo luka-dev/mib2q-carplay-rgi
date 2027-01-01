@@ -1,0 +1,195 @@
+package com.luka.carplay.core;
+
+/** Scenarios for the Auto-Play Music state machine on a simulated clock. */
+public final class CarPlayAutoPlayTest {
+    private static final long T0 = 1000000L;
+    private static CarPlayAutoPlay p;
+    private static int gen;
+
+    private static void check(boolean ok, String msg) {
+        if (!ok) throw new AssertionError("FAIL: " + msg);
+    }
+
+    private static void start() {
+        CarPlayAutoPlay.setLastInputForTest(0L);
+        p = new CarPlayAutoPlay();
+        gen = p.arm(T0);
+    }
+
+    /** Polls over [from, to] ms after T0; returns the presses as "ms " and "D" when finished. */
+    private static String run(long from, long to, boolean active, boolean blocked) {
+        StringBuffer out = new StringBuffer();
+        for (long t = from; t <= to; t += CarPlayAutoPlay.POLL_MS) {
+            int r = p.poll(gen, T0 + t, active, blocked);
+            if (r == CarPlayAutoPlay.PLAY) out.append(t).append(' ');
+            if (r == CarPlayAutoPlay.DONE) { out.append('D'); break; }
+        }
+        return out.toString();
+    }
+
+    public static void main(String[] args) {
+        start();
+        check("".equals(run(0, 9500, false, false)), "nothing before the session is active");
+        check("14000 ".equals(run(10000, 15400, true, false)), "one press after the grace time");
+        p.onPlayback(true, T0 + 16600);
+        check("D".equals(run(17000, 60000, true, false)), "running music ends the job");
+
+        start();
+        run(0, 0, true, false);
+        p.onPlayback(true, T0 + 1000);
+        check("D".equals(run(1000, 60000, true, false)), "iPhone resumed by itself: no press");
+
+        /* Seen in a car: music starts and stops by itself after about 1 s. */
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        p.onPlayback(false, T0 + 2000);
+        check("2200 ".equals(run(2200, 3600, true, false)), "pressed again after a short stop");
+        p.onPlayback(true, T0 + 4100);
+        check("D".equals(run(4500, 60000, true, false)), "and then left alone");
+
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        CarPlayAutoPlay.setLastInputForTest(T0 + 1500);
+        p.onPlayback(false, T0 + 2000);
+        check("D".equals(run(2500, 60000, true, false)), "driver's own pause stands");
+
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        run(1200, 4200, true, false);
+        p.onPlayback(false, T0 + 4200);
+        check("4400 ".equals(run(4400, 5400, true, false)), "music that stops by itself later is restarted");
+        p.onPlayback(true, T0 + 5500);
+        run(5600, 10000, true, false);
+        p.onPlayback(false, T0 + 10000);
+        check("D".equals(run(10200, 60000, true, false)), "a second later stop stands");
+
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        run(1200, 6000, true, false);
+        CarPlayAutoPlay.setLastInputForTest(T0 + 6100);
+        p.onPlayback(false, T0 + 6300);
+        check("D".equals(run(6400, 60000, true, false)), "driver's pause of settled music stands");
+
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        run(1200, 6000, true, false);
+        run(6200, 7000, true, true);
+        p.onPlayback(false, T0 + 7500);
+        check("D".equals(run(7600, 60000, true, false)), "a pause through Siri, a call or mute stands");
+
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        run(1200, 5000, true, false);
+        p.onPlayback(false, T0 + 5005);
+        p.onPlayback(true, T0 + 5020);
+        run(5200, 9000, true, false);
+        p.onPlayback(false, T0 + 9050);
+        check("9400 ".equals(run(9200, 10000, true, false)), "a track change is not the one later stop");
+
+        start();
+        run(0, 14000, true, true);
+        p.onPlayback(true, T0 + 14100);
+        run(14200, 28000, true, false);
+        p.onPlayback(false, T0 + 28100);
+        check("28400 ".equals(run(28200, 29000, true, false)), "the watch time counts from the music's start");
+
+        /* The MEDIA key opens the player and the music stops with it, even after it had settled. */
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        run(1500, 9000, true, false);
+        p.onScreenOpened(T0 + 9100);
+        p.onPlayback(false, T0 + 9600);
+        check("9800 ".equals(run(9600, 11000, true, false)), "stop caused by opening the player");
+        p.onPlayback(true, T0 + 11100);
+        check("D".equals(run(11500, 60000, true, false)), "resumed after opening the player");
+
+        start();
+        run(0, 0, true, false);
+        p.onPlayback(true, T0 + 100);
+        p.onScreenOpened(T0 + 5000);
+        CarPlayAutoPlay.setLastInputForTest(T0 + 5800);
+        p.onPlayback(false, T0 + 6000);
+        check("D".equals(run(6500, 60000, true, false)), "driver paused in the opened player");
+
+        start();
+        run(0, 1000, true, false);
+        CarPlayAutoPlay.noteCarSourceKey();
+        check("D".equals(run(1500, 60000, true, false)), "MEDIA or RADIO pressed before any music");
+
+        start();
+        check("4000 ".equals(run(0, 5000, true, false)), "a press for the last session does not carry over");
+
+        start();
+        check("".equals(run(0, 8000, true, true)), "call, Siri or mute postpones");
+        check("8500 ".equals(run(8500, 9000, true, false)), "and it is pressed afterwards");
+
+        start();
+        check("4000 5600 8600 13200 D".equals(run(0, 60000, true, false)),
+            "presses without effect are spaced apart until the window ends");
+
+        /* From a car log: active, the state arrives in bursts, the last one 1.8 s in. */
+        start();
+        p.onPlayback(false, T0 - 600);
+        run(0, 1200, true, false);
+        p.onAudioOwner(true, T0 + 600);
+        p.onPlayback(false, T0 + 1300);
+        p.onPlayback(false, T0 + 1800);
+        check("2800 ".equals(run(1400, 3000, true, false)), "reported pause needs no full grace time");
+        p.onPlayback(false, T0 + 3010);
+        p.onPlayback(true, T0 + 3020);
+        check("D".equals(run(3200, 60000, true, false)), "a stop report just before playing is no stop");
+
+        start();
+        p.onPlayback(false, T0 - 5000);
+        p.onAudioOwner(true, T0 - 4000);
+        check("1000 ".equals(run(0, 2000, true, false)), "an old report counts from the session's start");
+
+        start();
+        p.onPlayback(false, T0 + 100);
+        check("".equals(run(0, 3000, true, false)), "no early press before the iPhone has main audio");
+        p.onAudioOwner(true, T0 + 3100);
+        check("4000 ".equals(run(3200, 5000, true, false)), "nor later than the grace time");
+
+        /* From a car log: USB picked on the MMI screen 7 s after the music started. */
+        start();
+        run(0, 1000, true, false);
+        p.onAudioOwner(true, T0 + 1000);
+        p.onPlayback(true, T0 + 1100);
+        run(1200, 8600, true, false);
+        p.onAudioOwner(false, T0 + 8700);
+        p.onPlayback(false, T0 + 9300);
+        check("D".equals(run(9400, 60000, true, false)), "a car source picked on the screen stands");
+
+        start();
+        run(0, 1000, true, false);
+        p.onAudioOwner(true, T0 + 1000);
+        p.onPlayback(true, T0 + 1100);
+        p.onAudioOwner(false, T0 + 2000);
+        p.onPlayback(false, T0 + 2100);
+        check("".equals(run(2200, 4000, true, false)), "no press while the car has the audio");
+        p.onAudioOwner(true, T0 + 4100);
+        check("4200 ".equals(run(4200, 5000, true, false)), "pressed once the iPhone has it back");
+
+        /* Already playing over Bluetooth before CarPlay is up, then stopped by the switch. */
+        start();
+        p.onPlayback(true, T0 + 100);
+        run(500, 5000, false, false);
+        run(5500, 5500, true, false);
+        p.onPlayback(false, T0 + 6000);
+        check("6200 ".equals(run(6200, 7500, true, false)), "stop caused by the switch to CarPlay");
+
+        start();
+        p.arm(T0);
+        check("D".equals(run(0, 5000, true, false)), "polls of an older session end");
+        start();
+        check("D".equals(run(0, 200000, false, false)), "a session that never activates ends");
+        System.out.println("PASS: CarPlayAutoPlayTest");
+    }
+}

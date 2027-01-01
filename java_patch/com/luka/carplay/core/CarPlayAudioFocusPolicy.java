@@ -12,7 +12,9 @@
  *      the marker or LastmodeHandler reports CarPlay was the last audio source;
  *   3. Clearing the marker immediately on an explicit manual switch to a
  *      non-CarPlay audio source (Radio/Media), or after a 5 s grace following a
- *      genuine mid-drive disconnect so ignition-off teardown preserves CarPlay.
+ *      genuine mid-drive disconnect so ignition-off teardown preserves CarPlay;
+ *   4. Reporting that hold to CarplayDSILifecycleController.startService, so the
+ *      initial MAIN_AUDIO mode offers the slot to the phone instead of claiming it.
  *
  * Copyright (c) 2026 LuKa (@LuKa_dev)
  */
@@ -139,6 +141,7 @@ public final class CarPlayAudioFocusPolicy {
     /** Called at the end of AudioManager$AudioFocusClient$1.run() for terminal 0. */
     public static void onAudioFocusChanged(int appId, boolean isTerminalMode, IAudioManager mgr) {
         boolean isCpAudio = isTerminalMode || appId == APP_TERMINALMODE_UI || appId == APP_TERMINALMODE_AUDIO;
+        Log.i(TAG, "entertainment focus appId=" + appId + " carplay=" + isCpAudio);
         try {
             com.luka.carplay.tone.SoundProcessingProfiles.onAudioFocusSourceChanged(isCpAudio);
         } catch (Throwable ignored) { }
@@ -199,6 +202,27 @@ public final class CarPlayAudioFocusPolicy {
                 com.luka.carplay.tone.SoundProcessingProfiles.onAudioFocusSourceChanged(true);
             }
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * True while the MMI entertainment source is TerminalMode, or our own boot claim for it is
+     * still in flight: nothing on the car side is playing, the slot is being kept for the phone.
+     */
+    public static boolean isHoldingFocusForPhone() {
+        IAudioManager mgr;
+        synchronized (LOCK) {
+            if (bootHoldPending
+                    || (awaitingBootFocusAck && System.currentTimeMillis() < bootAckDeadlineMs)) {
+                return true;
+            }
+            mgr = audioManager;
+        }
+        if (mgr == null) return false;
+        try {
+            return mgr.hasAudioFocus();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     /** Called by ReleaseAudioFocus immediately before releasing to lastAudioContext on real disconnect. */
