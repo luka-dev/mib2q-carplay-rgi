@@ -203,7 +203,7 @@ public final class CarPlaySettingsUi {
     public static final int START_SCREEN_HOME       = 1;
     public static final int START_SCREEN_MAPS       = 2;
     public static final int START_SCREEN_NOWPLAYING = 3;
-    public static final int START_SCREEN_DEFAULT    = START_SCREEN_AUTO;
+    public static final int START_SCREEN_DEFAULT    = START_SCREEN_NOWPLAYING;
     private static final int[] START_SCREEN_ACTIONS = new int[]{
         ConsoleKeyCarPlay.ACTION_OFF, ConsoleKeyCarPlay.ACTION_HOME,
         ConsoleKeyCarPlay.ACTION_MAPS, ConsoleKeyCarPlay.ACTION_NOWPLAYING };

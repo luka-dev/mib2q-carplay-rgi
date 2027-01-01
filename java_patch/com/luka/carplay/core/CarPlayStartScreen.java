@@ -11,7 +11,7 @@
  * there, and the request waits until CarPlay is first shown.
  *
  * Anything the driver opens first wins (console key, preset, dial), and so does a call or
- * Siri.  With the default "iPhone decides" the shot is spent without sending anything.
+ * Siri.  With "iPhone decides" the shot is spent without sending anything.
  * Java 1.4 / Foundation 1.1.
  */
 package com.luka.carplay.core;

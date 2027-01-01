@@ -4605,13 +4605,13 @@ public final class CarPlayStartModeGateTest {
         final AppState[] none = new AppState[0];
         final List<String> nowPlaying = Collections.singletonList("nowplaying:");
         try {
-            /* 1. Default: nothing is sent that was not sent before. */
+            /* 1. iPhone decides: nothing is sent that was not sent before. */
             setStartScreen(0);
             TMDevice dev = startScreenDevice("SS:01");
             Harness h = startScreenSession(dev);
             h.activate(dev);
             phoneReports(h, 2, none);
-            check(h.sentUi2.isEmpty() && h.sentUi.isEmpty(), "start screen default sends nothing: " + h.logEvents);
+            check(h.sentUi2.isEmpty() && h.sentUi.isEmpty(), "iPhone decides sends nothing: " + h.logEvents);
 
             /* 2. Hand-over after activation: once, and not again on a later return to CarPlay. */
             setStartScreen(3);

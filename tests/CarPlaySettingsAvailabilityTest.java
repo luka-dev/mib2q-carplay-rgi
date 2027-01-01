@@ -184,8 +184,8 @@ public final class CarPlaySettingsAvailabilityTest {
             check(autoRow.getType()==MenuItemController.TYPE_CHECKBOX,"auto-play must be a checkbox");
             check(menu.getChild(6)==autoRow,"auto-play must sit right after start screen");
             check(CarPlaySettingsUi.isAutoPlayEnabled(),"auto-play must default on");
-            check(CarPlaySettingsUi.getStartScreenAction()==com.luka.carplay.input.ConsoleKeyCarPlay.ACTION_OFF,
-                "start screen must default to iPhone decides");
+            check(CarPlaySettingsUi.getStartScreenAction()==com.luka.carplay.input.ConsoleKeyCarPlay.ACTION_NOWPLAYING,
+                "start screen must default to Now Playing");
             HMIView[] destViews=screen.findViews(CarPlaySettingsUi.MODEL_DEST_SHARING);
             check(destViews!=null && destViews.length==1,"missing destination sharing row");
             MenuItemController destRow=(MenuItemController)destViews[0];
