@@ -80,6 +80,8 @@ public final class CarPlayAutoPlay {
     /** Bluetooth services took up to 8 s after ACTIVE to close. */
     static final long BLUETOOTH_MS = 10000L;
     static final long BLUETOOTH_SETTLE_MS = 300L;
+    /** At a cold start the phone's Bluetooth audio came up 0.05 to 0.2 s after ACTIVE. */
+    static final long BLUETOOTH_APPEAR_MS = 1000L;
 
     private static volatile long lastInputMs;
     private static volatile boolean carSourceKey;
@@ -115,6 +117,7 @@ public final class CarPlayAutoPlay {
     private boolean reclaimed;
     private boolean bluetooth;
     private long bluetoothEndMs;
+    private boolean bluetoothSeen;
 
     /** The driver touched, turned or pressed something that goes to CarPlay. */
     public static void noteUserInput() {
@@ -167,6 +170,7 @@ public final class CarPlayAutoPlay {
         this.reclaimed = false;
         this.bluetooth = false;
         this.bluetoothEndMs = 0L;
+        this.bluetoothSeen = false;
         return this.generation;
     }
 
@@ -266,12 +270,15 @@ public final class CarPlayAutoPlay {
             + ", iPhone has main audio=" + this.audioOwned);
     }
 
-    /** Before poll(): the phone's Bluetooth services are still closing.  True = the music waits. */
-    public synchronized boolean waitForBluetooth(boolean closing, boolean active, long now) {
+    /** Before poll(): the phone's Bluetooth services are still closing, or in a wireless session may
+     *  still be about to connect.  True = the music waits. */
+    public synchronized boolean waitForBluetooth(boolean closing, boolean wireless, boolean active, long now) {
         if (!this.armed) return false;
+        if (closing) this.bluetoothSeen = true;
         if (!active) return closing;
         long since = this.activeMs == 0L ? now : this.activeMs;
-        boolean wait = closing && now - since < BLUETOOTH_MS && lastInputMs < this.armedMs;
+        boolean toCome = wireless && !this.bluetoothSeen && now - since < BLUETOOTH_APPEAR_MS;
+        boolean wait = (closing || toCome) && now - since < BLUETOOTH_MS && lastInputMs < this.armedMs;
         if (wait && !this.bluetooth) {
             Log.w(TAG, "music waits for the phone's Bluetooth services to close");
         } else if (!wait && this.bluetooth) {

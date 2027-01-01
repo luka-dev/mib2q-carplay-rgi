@@ -125,19 +125,35 @@ public final class CarPlayAutoPlayTest {
         start();
         p.onPlayback(false, T0);
         for (long t = 0; t < 8000; t += 200) {
-            check(p.waitForBluetooth(true, true, T0 + t), "must wait at " + t);
+            check(p.waitForBluetooth(true, true, true, T0 + t), "must wait at " + t);
             check("".equals(run(t, t, true, false)), "no Play while Bluetooth closes, at " + t);
         }
-        check(!p.waitForBluetooth(false, true, T0 + 8000), "closed");
+        check(!p.waitForBluetooth(false, true, true, T0 + 8000), "closed");
         check(run(8000, 10000, true, false).startsWith("8400 "), "Play right after it closed");
         start();
         run(0, 0, true, false);
-        check(p.waitForBluetooth(true, true, T0 + 9900), "still in time");
-        check(!p.waitForBluetooth(true, true, T0 + 10000), "never longer than 10 s");
+        check(p.waitForBluetooth(true, true, true, T0 + 9900), "still in time");
+        check(!p.waitForBluetooth(true, true, true, T0 + 10000), "never longer than 10 s");
         check(run(10000, 11000, true, false).startsWith("10400 "), "Play although it never closed");
         start();
         CarPlayAutoPlay.setLastInputForTest(T0 + 100);
-        check(!p.waitForBluetooth(true, true, T0 + 200), "the driver does something: no waiting");
+        check(!p.waitForBluetooth(true, true, true, T0 + 200), "the driver does something: no waiting");
+        /* Build 18 car log: Bluetooth audio connects 0.2 s after ACTIVE. */
+        start();
+        check(p.waitForBluetooth(false, true, true, T0), "it may still connect");
+        run(0, 0, true, false);
+        check(p.waitForBluetooth(true, true, true, T0 + 200), "it did");
+        check(p.waitForBluetooth(true, true, true, T0 + 2200), "still open");
+        check(!p.waitForBluetooth(false, true, true, T0 + 2400), "closed");
+        start();
+        run(0, 0, true, false);
+        check(p.waitForBluetooth(false, true, true, T0 + 800), "it may still connect");
+        check(!p.waitForBluetooth(false, true, true, T0 + 1000), "it does not");
+        start();
+        check(!p.waitForBluetooth(false, false, true, T0), "a cable does not wait");
+        start();
+        check(p.waitForBluetooth(true, true, false, T0), "open while CarPlay starts");
+        check(!p.waitForBluetooth(false, true, true, T0 + 3000), "closed before ACTIVE: no waiting");
 
         start();
         run(0, 1000, true, false);

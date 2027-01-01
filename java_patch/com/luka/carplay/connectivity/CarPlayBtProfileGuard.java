@@ -84,6 +84,9 @@ public final class CarPlayBtProfileGuard {
     public static final long DISCONNECT_THROTTLE_MS = 3000L;
     public static final long DISCONNECT_RETRY_DELAY_MS = 2000L;
     public static final long DISCONNECT_VERIFY_DELAY_MS = 3500L;
+    /** The first request often comes while the service is still connecting and does nothing, without
+     *  an answer (car log): ask again sooner, once. */
+    public static final long DISCONNECT_FIRST_VERIFY_DELAY_MS = 1500L;
     public static final long DISCONNECT_NEXT_BIT_DELAY_MS = 250L;
     public static final int MAX_DISCONNECT_RETRIES = 6;
     public static final int MAX_DISCONNECT_STEPS = 16;
@@ -2359,6 +2362,18 @@ public final class CarPlayBtProfileGuard {
                     }
                     if (needVerify) {
                         long delay = hadThrow && !sentAny ? DISCONNECT_RETRY_DELAY_MS : DISCONNECT_VERIFY_DELAY_MS;
+                        if (!hadThrow && disconnectFailureCount == 0 && !disconnectSerialized) {
+                            delay = DISCONNECT_FIRST_VERIFY_DELAY_MS;
+                            for (int i = 0; i < ops.size(); i++) {
+                                PendingServiceOp op = (PendingServiceOp) ops.get(i);
+                                String key = op.norm + ":" + op.bit;
+                                Long sent = (Long) lastDisconnectMs.get(key);
+                                if (sent != null) {
+                                    lastDisconnectMs.put(key,
+                                        new Long(sent.longValue() - DISCONNECT_THROTTLE_MS + delay - 100L));
+                                }
+                            }
+                        }
                         scheduleDisconnectTaskLocked(dsi, delay, false);
                     }
                 }

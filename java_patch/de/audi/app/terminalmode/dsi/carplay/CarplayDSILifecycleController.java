@@ -55,6 +55,7 @@ import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.core.CarPlayAudioFocusPolicy;
 import com.luka.carplay.core.CarPlayAutoPlay;
+import com.luka.carplay.core.TransportDevicePolicy;
 import com.luka.carplay.core.CarPlayMusicApp;
 import com.luka.carplay.core.CarPlayMusicReturn;
 import com.luka.carplay.core.CarPlayStartModeGate;
@@ -477,7 +478,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(7), 1);
                 }
                 boolean bluetooth = this.this$0.dsiCarPlayListener.autoPlay.waitForBluetooth(
-                    CarPlayBtProfileGuard.areServicesLeaving(), active, System.currentTimeMillis());
+                    CarPlayBtProfileGuard.areServicesLeaving(), this.isWirelessDevice(), active, System.currentTimeMillis());
                 int what = this.this$0.dsiCarPlayListener.autoPlay.poll(gen, System.currentTimeMillis(),
                     active, blocked);
                 if (what == CarPlayAutoPlay.DONE) return;
@@ -981,8 +982,9 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
          * endStartLoan()); that hands main audio to the iPhone whether it wants to play or not.
          * The car's source keeps playing until then.  True: started with that BORROW.
          *
-         * The same BORROW, with the focus held, keeps an iPhone that resumes by itself quiet while its
-         * Bluetooth services are still closing: it would pause again when they do (car log).
+         * The same BORROW, with the focus held, keeps an iPhone that resumes by itself quiet until its
+         * Bluetooth services have closed: it would pause again when they do (car log).  Every wireless
+         * session starts so: at a cold start they only connect once CarPlay is ACTIVE.
          */
         private boolean offerHeldAudioToPhone(ResourceRequest[] requests, int[] owners) {
             boolean lent = false;
@@ -995,7 +997,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 boolean autoPlay = CarPlaySettingsUi.isAutoPlayEnabled();
                 boolean offer = (held || autoPlay) && owners[i] == 1 && type == CarPlayStartModeGate.TRANSFER_TAKE
                     && live.seeded && !live.audioRestricted && !live.audioPausedOrMuted;
-                boolean bluetooth = CarPlayBtProfileGuard.areServicesLeaving();
+                boolean bluetooth = this.isWirelessDevice() || CarPlayBtProfileGuard.areServicesLeaving();
                 if (offer && autoPlay && (!held || bluetooth) && !live.screenRestricted) {
                     /* Unborrow constraint 1: the iPhone may also take it any time before that. */
                     requests[i] = this.this$0.transferObjectFactory.createResourceRequest(
@@ -1015,9 +1017,22 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 Log.w("StartAudio", "initial MAIN_AUDIO type=" + type + "->" + requests[i].getTransferType()
                     + " focusHeld=" + held + " autoPlay=" + autoPlay + " seeded=" + live.seeded
                     + " restricted=" + live.audioRestricted + " paused=" + live.audioPausedOrMuted
-                    + " bluetooth=" + bluetooth);
+                    + " wireless=" + bluetooth);
             }
             return lent;
+        }
+
+        /** CarPlayApp learns of a new session only after startService. */
+        private boolean isWirelessDevice() {
+            IDeviceManager dm = this.getDeviceManagerSafe();
+            if (dm == null) return false;
+            try {
+                TMDevice dev = dm.getActiveDevice();
+                return dev != null && dev.isValid() && dev.isCarplayDevice()
+                    && !TransportDevicePolicy.isWiredCarPlayDevice(dev);
+            } catch (Throwable t) {
+                return false;
+            }
         }
 
         /** The session runs: give the iPhone the main audio that the start only borrowed. */

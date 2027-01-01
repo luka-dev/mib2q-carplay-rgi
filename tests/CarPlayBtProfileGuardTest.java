@@ -198,7 +198,7 @@ public final class CarPlayBtProfileGuardTest {
         check(calls.size() == 2, "both must go in the session, got " + calls);
         check(CarPlayBtProfileGuard.areServicesLeaving(), "the music must wait for them");
         calls.clear();
-        Thread.sleep(CarPlayBtProfileGuard.DISCONNECT_VERIFY_DELAY_MS + 400L);
+        Thread.sleep(CarPlayBtProfileGuard.DISCONNECT_FIRST_VERIFY_DELAY_MS + 400L);
         check(calls.contains("disconnect:" + me + ":" + a2dp), "a request without effect is repeated, got " + calls);
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device(me, 0),
             device("AA:BB:CC:DD:EE:FF", a2dp) }, 1, System.currentTimeMillis());
@@ -840,8 +840,8 @@ public final class CarPlayBtProfileGuardTest {
                         verifyTask = (java.util.TimerTask) fPendDisc.get(null);
                     }
                     check(verifyTask != null, "initial disconnect must arm dedicated pendingDisconnectTask");
-                    check(lastDelay[0] == CarPlayBtProfileGuard.DISCONNECT_VERIFY_DELAY_MS,
-                        "expected verify delay " + CarPlayBtProfileGuard.DISCONNECT_VERIFY_DELAY_MS + ", got " + lastDelay[0]);
+                    check(lastDelay[0] == CarPlayBtProfileGuard.DISCONNECT_FIRST_VERIFY_DELAY_MS,
+                        "expected verify delay " + CarPlayBtProfileGuard.DISCONNECT_FIRST_VERIFY_DELAY_MS + ", got " + lastDelay[0]);
 
                     // 14a: General recheck (e.g. beacon/wake) must NOT clobber pendingDisconnectTask!
                     synchronized (btLock) {
