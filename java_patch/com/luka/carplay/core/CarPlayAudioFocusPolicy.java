@@ -51,6 +51,7 @@ public final class CarPlayAudioFocusPolicy {
     private static long suppressDisconnectClearUntilMs;
     private static int disconnectClearGen;
     private static boolean triggeredFirstAudio;
+    private static volatile int focusApp = -1;
 
     private CarPlayAudioFocusPolicy() { }
 
@@ -67,6 +68,7 @@ public final class CarPlayAudioFocusPolicy {
             suppressDisconnectClearUntilMs = 0L;
             disconnectClearGen++;
             triggeredFirstAudio = false;
+            focusApp = -1;
         }
     }
 
@@ -141,6 +143,7 @@ public final class CarPlayAudioFocusPolicy {
     /** Called at the end of AudioManager$AudioFocusClient$1.run() for terminal 0. */
     public static void onAudioFocusChanged(int appId, boolean isTerminalMode, IAudioManager mgr) {
         boolean isCpAudio = isTerminalMode || appId == APP_TERMINALMODE_UI || appId == APP_TERMINALMODE_AUDIO;
+        focusApp = isCpAudio ? -1 : appId;
         Log.i(TAG, "entertainment focus appId=" + appId + " carplay=" + isCpAudio);
         try {
             com.luka.carplay.tone.SoundProcessingProfiles.onAudioFocusSourceChanged(isCpAudio);
@@ -189,6 +192,10 @@ public final class CarPlayAudioFocusPolicy {
             Log.i(TAG, "persisted lastAudioCarPlay=" + persistTarget + " (appId=" + appId + ")");
         }
     }
+
+    /** The car's application that has the entertainment audio focus (1 Radio, 2 Media, 38 TV),
+     *  -1 while it is CarPlay's or not known. */
+    public static int carAudioApp() { return isHoldingFocusForPhone() ? -1 : focusApp; }
 
     /** Re-sync current entertainment audio focus into SoundProcessingProfiles on CarPlay activate. */
     public static void syncCurrentFocusToSoundProfiles() {
@@ -256,6 +263,7 @@ public final class CarPlayAudioFocusPolicy {
 
     /** Called at the start of stock AudioManager.deinit(). */
     public static void onAudioManagerDeinit() {
+        focusApp = -1;
         synchronized (LOCK) {
             bootHoldPending = false;
             awaitingBootFocusAck = false;

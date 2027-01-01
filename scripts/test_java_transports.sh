@@ -151,15 +151,20 @@ JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar" -d "$TEST_DIR" \
     "$PROJECT_DIR/tests/RendererServerTransportTest.java" \
     "$PROJECT_DIR/tests/RendererRerouteTransportTest.java" \
     "$PROJECT_DIR/tests/TouchpadControllerTest.java" \
-    "$PROJECT_DIR/tests/CarPlayAutoPlayTest.java"
+    "$PROJECT_DIR/tests/CarPlayAutoPlayTest.java" \
+    "$PROJECT_DIR/tests/CarPlayMusicReturnTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" TouchpadControllerTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
     com.luka.carplay.core.CarPlayAutoPlayTest
+JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
+    com.luka.carplay.core.CarPlayMusicReturnTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.bus.CarplayBusTransportTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.rgd.RendererServerTransportTest
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/ConsoleKeyCarPlayTest.java" \
     "$PROJECT_DIR/tests/StartupKeyFilterTest.java" \
+    "$PROJECT_DIR/tests/MediaSourceCarPlayTest.java" \
+    "$PROJECT_DIR/tests/SourceSelectionAudioTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsSocketTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     ConsoleKeyCarPlayTest
@@ -197,6 +202,10 @@ for variant in us eu cn cn1301 cn1404; do
     esac
     JAVA -Xverify:none -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
         com.luka.carplay.input.StartupKeyFilterTest
+    JAVA -Xverify:none -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        com.luka.carplay.input.MediaSourceCarPlayTest
+    JAVA -Xverify:none -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        com.luka.carplay.input.SourceSelectionAudioTest
     echo "Renderer reroute transport: $variant"
     JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock" \
         com.luka.carplay.rgd.RendererRerouteTransportTest

@@ -2807,6 +2807,21 @@ public final class CarPlayStartModeGateTest {
         for (ResourceRequest r : h.sentModes.get(0).res) {
             if (r.resourceID == 1) check(r.takeConstraint == 2, "take constraint " + r.takeConstraint);
         }
+
+        /* A held MEDIA key: Audi's Media has the screen and the audio.  A report the iPhone sent
+         * before it heard of that still names itself as screen owner, and stock
+         * commands.UpdateMode then switches back to CarPlay: silent music, no Media screen.
+         * ConsoleKeyCarPlay.keepCarScreen() is there for this. */
+        realSh.setOwnerForResource(Resource.SCREEN, ResourceOwner.MAINUNIT);
+        realSh.setOwnerForResource(Resource.AUDIO_MEDIA, ResourceOwner.MAINUNIT);
+        TMState stale = realSh.getCurrentState();
+        stale.setOwnerForResource(Resource.SCREEN, ResourceOwner.DEVICE);
+        names.clear();
+        for (Object o : realSh.changeState(stale, IRequestor.DEVICE, -1L).getCommands()) {
+            names.add(o.getClass().getSimpleName());
+        }
+        check(names.contains("ScreenChange") && !names.contains("RequestAudioFocus"),
+            "late report after a hold: " + names);
         h.deinitController();
     }
 
@@ -4805,7 +4820,140 @@ public final class CarPlayStartModeGateTest {
         passed++;
     }
 
+    private static Object unborrow(int dsiId, int id) {
+        return new de.audi.app.terminalmode.dsi.DSIResource.Builder().setpOwner(1).setpResourceId(id)
+            .setDsiResourceId(dsiId).setDsiResourceOwner(1).setDsiTakeType(4).setDsiBorrowConstraint(0)
+            .setDsiTakeConstraint(0).setDsiUnborrowConstraint(0).build();
+    }
+
+    /** A car source borrows main audio with Auto-Play on, and opening the player gives it back. */
+    private static void testMainAudioLoan() throws Exception {
+        final String ui = "com.luka.carplay.connectivity.CarPlaySettingsUi";
+        TMDevice dev = startScreenDevice("ML:00");
+        Harness h = startScreenSession(dev);
+        h.activate(dev);
+        List<Runnable> delayed = ((QueueDispatcher)h.tmDisp).delayed;
+        Method open = h.ctrl.getClass().getDeclaredMethod("returnMusic");
+        open.setAccessible(true);
+        Method change = null;
+        for (Method m : h.ctrl.getClass().getMethods()) if (m.getName().equals("requestModeChange")) change = m;
+        change.setAccessible(true);
+        org.dsi.ifc.carplay.AppState[] noApps = new org.dsi.ifc.carplay.AppState[0];
+        Object noStates = java.lang.reflect.Array.newInstance(change.getParameterTypes()[0].getComponentType(), 0);
+        Object car = java.lang.reflect.Array.newInstance(change.getParameterTypes()[1].getComponentType(), 1);
+        java.lang.reflect.Array.set(car, 0, new de.audi.app.terminalmode.dsi.carplay.CarPlayResource(3, 1, 0));
+
+        try {
+            for (int on = 0; on < 2; on++) {
+                autoPlayField(ui, "currentAutoPlay", Integer.valueOf(on));
+                h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{ new org.dsi.ifc.carplay.Resource(1, 2) }, noApps, 1);
+                h.sentModes.clear();
+                change.invoke(h.ctrl, noStates, car, "user action");
+                ResourceRequest r = h.sentModes.get(0).res[0];
+                check(on == 0 ? r.transferType == 1 && r.takeConstraint == 2
+                    : r.transferType == 3 && r.transferPriority == 1 && r.takeConstraint == 0
+                        && r.borrowConstraint == 0 && r.unborrowConstraint == 2,
+                    "car source, Auto-Play=" + on + ": " + h.sentModes);
+            }
+            h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{ new org.dsi.ifc.carplay.Resource(1, 1) }, noApps, 1);
+            /* A call in the car ends while USB plays on: the screen goes back, main audio does not. */
+            Object both = java.lang.reflect.Array.newInstance(change.getParameterTypes()[1].getComponentType(), 2);
+            java.lang.reflect.Array.set(both, 0, unborrow(2, 1));
+            java.lang.reflect.Array.set(both, 1, unborrow(1, 3));
+            h.sentModes.clear();
+            change.invoke(h.ctrl, noStates, both, "mainunit call inactive");
+            check(h.sentModes.size() == 1 && h.sentModes.get(0).res.length == 1
+                && h.sentModes.get(0).res[0].resourceID == 2, "call end, screen only " + h.sentModes);
+            delayed.clear();
+            h.sentModes.clear();
+            open.invoke(h.ctrl);
+            runOnePoll(delayed);
+            check(h.sentModes.size() == 1, "one release " + h.sentModes);
+            ResourceRequest r = h.sentModes.get(0).res[0];
+            check(r.resourceID == 1 && r.transferType == 4 && r.transferPriority == 1 && r.takeConstraint == 0
+                && r.borrowConstraint == 1 && r.unborrowConstraint == 1, "as stock's audio play: " + r);
+        } finally {
+            autoPlayField(ui, "currentAutoPlay", Integer.valueOf(1));
+        }
+        h.deinitController();
+        passed++;
+    }
+
+    private static void runOnePoll(List<Runnable> delayed) {
+        List<Runnable> polls = new ArrayList<Runnable>(delayed);
+        delayed.clear();
+        check(polls.size() == 1, "one poll pending, got " + polls.size());
+        polls.get(0).run();
+    }
+
+    /** The CarPlay player opened by a key while the car has main audio: TAKE on open terms, then
+     *  Play, UNTAKE if that does nothing; no Play with Auto-Play Music off. */
+    private static void testMusicReturnWiring() throws Exception {
+        TMDevice dev = startScreenDevice("MR:00");
+        Harness h = startScreenSession(dev);
+        h.activate(dev);
+        List<Runnable> delayed = ((QueueDispatcher)h.tmDisp).delayed;
+        Field mr = DSICarplayListenerImpl.class.getDeclaredField("musicReturn");
+        mr.setAccessible(true);
+        Method open = h.ctrl.getClass().getDeclaredMethod("returnMusic");
+        open.setAccessible(true);
+        org.dsi.ifc.carplay.AppState[] noApps = new org.dsi.ifc.carplay.AppState[0];
+
+        h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{ new org.dsi.ifc.carplay.Resource(1, 2) }, noApps, 1);
+        delayed.clear();
+        open.invoke(h.ctrl);
+        check(delayed.isEmpty(), "iPhone has the audio: nothing scheduled");
+
+        h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{ new org.dsi.ifc.carplay.Resource(1, 1) }, noApps, 1);
+        delayed.clear();
+        h.sentModes.clear();
+        h.logEvents.clear();
+        open.invoke(h.ctrl);
+        Object ret = mr.get(h.listener);
+        Field sent = ret.getClass().getDeclaredField("sentMs"), pressed = ret.getClass().getDeclaredField("pressMs");
+        sent.setAccessible(true);
+        pressed.setAccessible(true);
+        for (int n = 0; n < 5; n++) {
+            runOnePoll(delayed);
+            if (n == 0) {
+                ResourceRequest offer = h.sentModes.get(0).res[0];
+                check(audioTransfers(h.sentModes).equals(Collections.singletonList(Integer.valueOf(1)))
+                    && offer.transferPriority == 1 && offer.takeConstraint == 1 && offer.borrowConstraint == 1,
+                    "the iPhone may take the audio any time, sent " + h.sentModes);
+                check(!h.logEvents.contains("BUTTON:19:0"), "no Play yet");
+            } else {
+                check(h.logEvents.contains("BUTTON:19:0"), "then Play " + h.logEvents);
+            }
+            sent.setLong(ret, System.currentTimeMillis() - 2000L);
+            pressed.setLong(ret, System.currentTimeMillis() - 2000L);
+        }
+        check(audioTransfers(h.sentModes).equals(java.util.Arrays.asList(
+            Integer.valueOf(1), Integer.valueOf(2), Integer.valueOf(1))), "TAKE, UNTAKE, TAKE, sent " + h.sentModes);
+        ResourceRequest untake = h.sentModes.get(1).res[0];
+        check(untake.transferType == 2 && untake.transferPriority == 0 && untake.takeConstraint == 0
+            && untake.borrowConstraint == 0 && untake.unborrowConstraint == 0, "UNTAKE has no terms");
+
+        String ui = "com.luka.carplay.connectivity.CarPlaySettingsUi";
+        try {
+            autoPlayField(ui, "currentAutoPlay", Integer.valueOf(0));
+            delayed.clear();
+            h.sentModes.clear();
+            h.logEvents.clear();
+            open.invoke(h.ctrl);
+            runOnePoll(delayed);
+            runOnePoll(delayed);
+            check(h.sentModes.size() == 1 && delayed.isEmpty() && !h.logEvents.contains("BUTTON:19:0"),
+                "Auto-Play off: no Play " + h.logEvents);
+        } finally {
+            autoPlayField(ui, "currentAutoPlay", Integer.valueOf(1));
+        }
+        h.deinitController();
+        passed++;
+    }
+
     public static void main(String[] args) throws Exception {
+        testMusicReturnWiring();
+        testMainAudioLoan();
         testStartOffersHeldAudio();
         testAutoPlayWiring();
         /* From here on the stock start: Auto-Play Music offers the car's main audio instead. */

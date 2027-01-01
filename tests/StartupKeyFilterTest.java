@@ -187,14 +187,18 @@ public final class StartupKeyFilterTest {
         check("2".equals(lastmodes) && "PTR".equals(stockLog) && "".equals(urls), "held MEDIA");
         check(auto.poll(gen, 1000L, true, false) == CarPlayAutoPlay.DONE, "held MEDIA ends auto-play");
         reset(); press(MED, 0L); dispatch();
+        check("2".equals(lastmodes) && "PTR".equals(stockLog) && "".equals(urls), "tap while the car's Media opens");
+        Thread.sleep(1600L);
+        reset(); press(MED, 0L); dispatch();
         check("".equals(lastmodes) && "media:".equals(urls), "tap after a hold");
 
-        /* CarPlay itself starting: on the press, however late the release is. */
+        /* CarPlay itself starting: the same, timed by when the key went down and up. */
         session(true, 1000L);
-        reset(); key(P, MED); dispatch();
-        check("media:".equals(urls), "acts on the press while CarPlay starts");
-        Thread.sleep(HELD); key(R, MED); dispatch();
-        check("media:".equals(urls) && "".equals(lastmodes) && "".equals(stockLog), "late release is no hold");
+        reset(); press(MED, 0L); Thread.sleep(HELD); dispatch();
+        check("media:".equals(urls) && "".equals(lastmodes) && "".equals(stockLog), "tap handed out late is no hold");
+        reset(); press(MED, HELD); dispatch();
+        check("2".equals(lastmodes) && "PTR".equals(stockLog) && "".equals(urls), "held MEDIA while CarPlay starts");
+        Thread.sleep(1600L);
         session(true, 60000L);
 
         reset(); key(R, MED); dispatch();
@@ -214,6 +218,8 @@ public final class StartupKeyFilterTest {
         check("media:".equals(urls) && "".equals(stockLog), "startup completes during the tap");
         reset(); press(MED, 0L); dispatch();
         check("media:".equals(urls) && "PR".equals(stockLog), "after startup the wrapper decides as before");
+        reset(); press(MED, 0L); Thread.sleep(HELD); dispatch();
+        check("media:".equals(urls) && "PR".equals(stockLog), "after startup a tap handed out late is no hold");
         reset(); press(MED, 0L); key(P, NAV);
         dispatch();
         check(stockLog.endsWith("n"), "other events pass");

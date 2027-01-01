@@ -55,6 +55,8 @@ public final class CarPlayAutoPlay {
 
     private static volatile long lastInputMs;
     private static volatile boolean carSourceKey;
+    /** Armed and nothing has played yet: the car's audio is about to go to the iPhone. */
+    private static volatile boolean pending;
 
     private int generation;
     private boolean armed;
@@ -84,7 +86,13 @@ public final class CarPlayAutoPlay {
     public static void noteUserInput() { lastInputMs = System.currentTimeMillis(); }
 
     /** MEDIA or RADIO went to the car; ends the running session's auto-play. */
-    public static void noteCarSourceKey() { carSourceKey = true; }
+    public static void noteCarSourceKey() {
+        carSourceKey = true;
+        CarPlayMusicReturn.noteCarSourceKey();
+    }
+
+    /** True from a new session until its music plays or auto-play is over. */
+    public static boolean isPending() { return pending; }
 
     static void setLastInputForTest(long ms) { lastInputMs = ms; }
 
@@ -92,6 +100,7 @@ public final class CarPlayAutoPlay {
     public synchronized int arm(long now) {
         this.generation++;
         this.armed = true;
+        pending = true;
         carSourceKey = false;
         this.reported = false;
         this.everBlocked = false;
@@ -144,6 +153,7 @@ public final class CarPlayAutoPlay {
         if (nowPlaying == this.playing) return;
         this.playing = nowPlaying;
         if (nowPlaying) {
+            pending = false;
             this.playingMs = now;
             this.tries = 0;
             this.lateStop = false;
@@ -231,6 +241,7 @@ public final class CarPlayAutoPlay {
 
     private int finish(String reason) {
         this.armed = false;
+        pending = false;
         Log.w(TAG, "done: " + reason);
         return DONE;
     }

@@ -232,6 +232,7 @@ cp "$PROJECT_DIR/deploy/hmi/HMIEarlyAppsEvoHigh/2199999.png" "$ROOT/mnt/app/eso/
 cp "$PROJECT_DIR/deploy/hmi/carplay_dolby_atmos.png" \
    "$PROJECT_DIR/deploy/hmi/carplay_badge_20.png" \
    "$PROJECT_DIR/deploy/hmi/carplay_badge_51.png" \
+   "$PROJECT_DIR/deploy/hmi/carplay_source.png" \
    "$ROOT/mnt/app/eso/hmi/lsd/images/"
 
 # custom.sh sets the on-unit modes; make the card copy match anyway.

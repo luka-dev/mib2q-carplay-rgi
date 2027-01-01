@@ -55,6 +55,7 @@ import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.core.CarPlayAudioFocusPolicy;
 import com.luka.carplay.core.CarPlayAutoPlay;
+import com.luka.carplay.core.CarPlayMusicReturn;
 import com.luka.carplay.core.CarPlayStartModeGate;
 import com.luka.carplay.core.CarPlayStartScreen;
 import com.luka.carplay.framework.Log;
@@ -216,6 +217,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setScreenChecker(null);
         ConsoleKeyCarPlay.setScreenResetter(null);
+        ConsoleKeyCarPlay.setMusicReturner(null);
         GatedPhoneService.setCommands(null);
         this.dsiCarPlayListener.resetPlaybackState();
         super.deinit();
@@ -447,6 +449,61 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 return;
             }
             this.scheduleAutoPlay(gen);
+        }
+
+        private static final String AUDIO_OFFER = "console key opened the player";
+        private static final String AUDIO_RELEASE = "console key opened the player, end of borrow";
+        private static final String AUDIO_UNTAKE = "console key opened the player, no answer to Play";
+
+        /** A console key opened the CarPlay player; see CarPlayMusicReturn. */
+        void returnMusic() {
+            int gen = this.this$0.dsiCarPlayListener.musicReturn.start(System.currentTimeMillis(),
+                CarPlayAudioFocusPolicy.carAudioApp() >= 0, CarPlaySettingsUi.isAutoPlayEnabled());
+            if (gen != 0) this.scheduleMusicReturn(gen);
+        }
+
+        private void scheduleMusicReturn(final int gen) {
+            DispatcherBase d = this.getDispatcherSafe();
+            if (d == null) return;
+            try {
+                d.execute(new AbstractDispatcherRunnable("CarPlayMusicReturn.poll") {
+                    public void run() {
+                        CarplayDSIController.this.pollMusicReturn(gen);
+                    }
+                }, CarPlayMusicReturn.POLL_MS);
+            } catch (Throwable t) {
+                Log.w("MusicReturn", "schedule failed", t);
+            }
+        }
+
+        private void pollMusicReturn(int gen) {
+            try {
+                CarPlayStartModeGate.LiveState live = this.readLiveState();
+                boolean blocked = !live.seeded || live.audioRestricted || live.audioPausedOrMuted
+                    || appStatePhoneOrSpeech || mainAudioPhoneOrSpeech || GatedPhoneService.hasActiveCalls()
+                    || this.startModeGate.getState() != CarPlayStartModeGate.STATE_ACTIVE;
+                int what = this.this$0.dsiCarPlayListener.musicReturn.poll(gen, System.currentTimeMillis(), blocked);
+                if (what == CarPlayMusicReturn.DONE) return;
+                if (what == CarPlayMusicReturn.RELEASE) {
+                    this.requestModeChange(new IDSIAppState[0],
+                        new IDSIResource[]{new CarPlayResource(3, 2, 0)}, AUDIO_RELEASE);
+                } else if (what == CarPlayMusicReturn.OFFER || what == CarPlayMusicReturn.UNTAKE) {
+                    /* Media audio (3); requestModeChange() puts in the transfer and its terms.
+                     * Only the phone is told; TMState follows its report, and that edge requests
+                     * the audio focus as usual. */
+                    boolean offer = what == CarPlayMusicReturn.OFFER;
+                    this.requestModeChange(new IDSIAppState[0],
+                        new IDSIResource[]{new CarPlayResource(3, offer ? 1 : 2, 0)},
+                        offer ? AUDIO_OFFER : AUDIO_UNTAKE);
+                } else if (what == CarPlayMusicReturn.PLAY) {
+                    this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(6), 0);
+                    this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(6), 1);
+                }
+            } catch (Throwable t) {
+                Log.w("MusicReturn", "poll failed", t);
+                return;
+            }
+            this.scheduleMusicReturn(gen);
         }
 
         void executeBind(boolean isAdd, String reason, Runnable physicalAction) {
@@ -1133,6 +1190,39 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     TerminalModeUtils.logResources(aidsiresource)
                 );
             ResourceRequest[] aresourcerequest = this.convertResource2DSIResourceRequest(aidsiresource, false);
+            if (AUDIO_RELEASE.equals(s)) {
+                aresourcerequest[0] = this.endOfLoan(aresourcerequest[0].getResourceID());
+            } else if (this.lendMainAudio(aresourcerequest, aidsiresource, s)) {
+                /* The car's source keeps main audio; the rest of the request goes out. */
+                int keep = 0;
+                for (int i = 0; i < aresourcerequest.length; i++) {
+                    if (!isMainAudio(aresourcerequest[i])) keep++;
+                }
+                if (keep == 0 && (aidsiappstate == null || aidsiappstate.length == 0)) return;
+                ResourceRequest[] requests = new ResourceRequest[keep];
+                IDSIResource[] resources = new IDSIResource[keep];
+                for (int i = 0, n = 0; i < aresourcerequest.length; i++) {
+                    if (isMainAudio(aresourcerequest[i])) continue;
+                    requests[n] = aresourcerequest[i];
+                    resources[n++] = aidsiresource[i];
+                }
+                aresourcerequest = requests;
+                aidsiresource = resources;
+            }
+            if (AUDIO_OFFER.equals(s) || AUDIO_UNTAKE.equals(s)) {
+                /* TAKE on user priority (1), with the constraints of the session start (1, 1): the iPhone
+                 * may take or borrow any time, not only on a user action (2).
+                 * UNTAKE has neither priority nor constraints. */
+                boolean offer = AUDIO_OFFER.equals(s);
+                for (int i = 0; i < aresourcerequest.length; i++) {
+                    int id = aresourcerequest[i].getResourceID();
+                    aresourcerequest[i] = offer
+                        ? this.this$0.transferObjectFactory.createResourceRequest(
+                            id, CarPlayStartModeGate.TRANSFER_TAKE, 1, 1, 1, 0)
+                        : this.this$0.transferObjectFactory.createResourceRequest(
+                            id, CarPlayStartModeGate.TRANSFER_UNTAKE, 0, 0, 0, 0);
+                }
+            }
             AppStateRequest[] aappstaterequest = this.convertAppState2DSIAppStateRequest(aidsiappstate);
             long ownerRev = this.this$0.dsiCarPlayListener.getScreenOwnerRevision();
             CarPlayStartModeGate.ResourceSnap[] resSnaps = CarPlayStartModeGate.snapshotResources(
@@ -1161,6 +1251,58 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                         CarplayUtils.logModeRequest(aresourcerequest, aappstaterequest)
                     );
             }
+        }
+
+        private boolean isMainAudio(ResourceRequest r) {
+            return r != null && r.getResourceID() == CarPlayStartModeGate.RES_MAIN_AUDIO;
+        }
+
+        /** As stock ends a pause ("audio play"). */
+        private ResourceRequest endOfLoan(int id) {
+            return this.this$0.transferObjectFactory.createResourceRequest(
+                id, CarPlayStartModeGate.TRANSFER_UNBORROW, 1, 0, 1, 1);
+        }
+
+        /**
+         * With Auto-Play Music on, a source of the car borrows main audio instead of taking it for
+         * good, so that the iPhone plays on afterwards; see CarPlayMusicReturn.  Changes the requests
+         * in place.  True: a call or a pause ends, but the car's source still plays, so main audio
+         * must not go to the iPhone.
+         */
+        private boolean lendMainAudio(ResourceRequest[] requests, IDSIResource[] resources, String reason) {
+            if (AUDIO_OFFER.equals(reason) || AUDIO_UNTAKE.equals(reason)) return false;
+            CarPlayMusicReturn audio = this.this$0.dsiCarPlayListener.musicReturn;
+            boolean keep = false;
+            for (int i = 0; i < requests.length; i++) {
+                if (!isMainAudio(requests[i])) continue;
+                int id = requests[i].getResourceID();
+                switch (requests[i].getTransferType()) {
+                    case CarPlayStartModeGate.TRANSFER_TAKE:
+                        if (audio.borrowInstead("user action".equals(reason)
+                                && CarPlaySettingsUi.isAutoPlayEnabled()
+                                && this.startModeGate.getState() == CarPlayStartModeGate.STATE_ACTIVE)) {
+                            /* The terms of "audio paused": the iPhone gets it back on a user action. */
+                            requests[i] = this.this$0.transferObjectFactory.createResourceRequest(
+                                id, CarPlayStartModeGate.TRANSFER_BORROW, 1, 0, 0, 2);
+                        }
+                        break;
+                    case CarPlayStartModeGate.TRANSFER_UNTAKE:
+                        if (audio.endBorrow()) requests[i] = this.endOfLoan(id);
+                        break;
+                    case CarPlayStartModeGate.TRANSFER_BORROW:
+                        audio.onOtherBorrow();
+                        break;
+                    case CarPlayStartModeGate.TRANSFER_UNBORROW:
+                        if (audio.keepBorrow()) {
+                            keep = true;
+                            Log.w("StartAudio", "the car's source keeps main audio after: " + reason);
+                        }
+                        break;
+                    default:
+                        break;
+                }
+            }
+            return keep;
         }
 
         public void responseUpdateMode(IDSIResource[] aidsiresource, IDSIAppState[] aidsiappstate) {
@@ -1352,6 +1494,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private final PlayPositionLogger playPositionLogger;
         final CarPlayStartScreen startScreen = new CarPlayStartScreen();
         final CarPlayAutoPlay autoPlay = new CarPlayAutoPlay();
+        final CarPlayMusicReturn musicReturn = new CarPlayMusicReturn();
         private volatile Runnable startScreenCheck;
 
         void setStartScreenCheck(Runnable check) {
@@ -1559,8 +1702,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     }
                 } else if (r != null && r.getResourceID() == 1 && r.getOwner() == 2) {
                     this.autoPlay.onAudioOwner(true, System.currentTimeMillis());
+                    this.musicReturn.onAudioOwner(r.getOwner());
                 } else if (r != null && r.getResourceID() == 1) {
                     this.autoPlay.onAudioOwner(false, System.currentTimeMillis());
+                    this.musicReturn.onAudioOwner(r.getOwner());
                     synchronized (this.mainAudioLock) {
                         this.lastForwardedAudioType = 0;
                         this.mainAudioRevision++;
@@ -1649,8 +1794,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         void feedAutoPlay(PlaybackInfoChangedEvent.PlaybackState state) {
-            this.autoPlay.onPlayback(state != PlaybackInfoChangedEvent.PlaybackState.PAUSED
-                && state != PlaybackInfoChangedEvent.PlaybackState.STOPPED, System.currentTimeMillis());
+            boolean playing = state != PlaybackInfoChangedEvent.PlaybackState.PAUSED
+                && state != PlaybackInfoChangedEvent.PlaybackState.STOPPED;
+            this.autoPlay.onPlayback(playing, System.currentTimeMillis());
+            this.musicReturn.onPlayback(playing);
         }
 
         void resetScreenOwnership() {
@@ -1671,6 +1818,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             /* Not in resetScreenOwnership(): the late clean-up of a wired session calls that too,
              * and must not end the job of the wireless session that replaced it. */
             this.autoPlay.cancel("session reset");
+            this.musicReturn.reset();
             this.resetScreenOwnership();
             synchronized (this.mainAudioLock) {
                 this.lastForwardedAudioType = 0;
@@ -2135,6 +2283,11 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             ConsoleKeyCarPlay.setScreenChecker(new ConsoleKeyCarPlay.ScreenChecker() {
                 public boolean isCarPlayOnScreen() {
                     return outer.dsiCarPlayListener.isScreenOwnedByDevice();
+                }
+            });
+            ConsoleKeyCarPlay.setMusicReturner(new ConsoleKeyCarPlay.MusicReturner() {
+                public void returnMusic() {
+                    if (outer.carPlayDsiController != null) outer.carPlayDsiController.returnMusic();
                 }
             });
             ConsoleKeyCarPlay.setScreenResetter(new ConsoleKeyCarPlay.ScreenResetter() {

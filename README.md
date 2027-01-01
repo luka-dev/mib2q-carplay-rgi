@@ -236,7 +236,7 @@ Choose a shortcut for each console key in **CarPlay settings → Buttons**. A sh
 | **Now Playing** | Playback controls for the current track | **RADIO** |
 | **Phone** | The **Phone** app, or the active in-call screen | **TEL** |
 
-- **Hold Key for Car Function** is on by default. Hold a remapped button for its Audi function or release it after a short press for CarPlay. Turn this option off to open CarPlay on press.
+- **Hold Key for Car Function** is on by default. Hold a remapped button for its Audi function or release it after a short press for CarPlay. Turn this option off to open CarPlay on press. **MEDIA** and **RADIO** go further with the option on: a hold always brings up Audi's own Media or Radio. While that is showing, a short press works as the factory key (it steps through the sources in Media) and another hold goes back to CarPlay. The sources that **MEDIA** steps through include CarPlay, right after the current one: stop there and CarPlay opens. Anywhere else, a short press opens what is playing: Audi's Media while a USB stick or another car source plays, CarPlay otherwise. If the car had the audio, opening the CarPlay player gives it back to the iPhone and resumes the music.
 - **Listen to FM or DAB during CarPlay.** Set **RADIO Key** to **Off** and optionally **MEDIA Key** to **Now Playing**. Upgrades preserve earlier **Console Keys Open CarPlay** and **RADIO Key Opens Radio** preferences until you change them.
 
 <a id="installation"></a>

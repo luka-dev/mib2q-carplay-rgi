@@ -12,7 +12,12 @@
  * This filter sits in front of the stock one while a CarPlay session has the console keys.  A tap
  * on a key that is mapped to CarPlay never reaches the stock filter; the CarPlay action is queued
  * for the HMI thread instead.  A key held for its car function gets the full stock treatment.
+ * On the car's own Media / Radio screen it is the other way round, and a tap goes to the car while
+ * its source is playing, as in ConsoleKeyCarPlay.
  * Without a stock startup filter in the queue every event passes untouched.
+ *
+ * It also notes when MEDIA and RADIO really went down and up, at any time: the HMI thread can be
+ * busy and hand out the release so late that a tap would look like a hold.
  * Java 1.4 / Foundation 1.1.
  */
 package com.luka.carplay.input;
@@ -60,6 +65,7 @@ final class StartupKeyFilter extends BaseJobFilter {
         if (key < 0) return false;
         boolean released = e.getID() == KeyEvent.KEY_RELEASED;
         boolean pending = pendingCode == e.getKeyCode();
+        if (released || e.getID() == KeyEvent.KEY_PRESSED) ConsoleKeyCarPlay.noteKeyTime(key, !released);
 
         if (released && pending) {
             Job press = pendingPress;
@@ -68,13 +74,15 @@ final class StartupKeyFilter extends BaseJobFilter {
             pendingCode = 0;
             pendingPress = null;
             if (acted) return true;
-            if (ConsoleKeyCarPlay.onRelease(held) == ConsoleKeyCarPlay.DO_ACTION) {
+            boolean isHold = ConsoleKeyCarPlay.onRelease(held) == ConsoleKeyCarPlay.DO_STOCK;
+            if (!ConsoleKeyCarPlay.isForCar(key, isHold, ConsoleKeyCarPlay.isOnCarScreen(key))) {
                 queueAction(key, position);
                 return true;
             }
-            /* Held for the car: the stock filter gets both and passes them on as a tap. */
+            /* For the car: the stock filter gets both and passes them on as a tap. */
             ConsoleKeyCarPlay.noteHeldInStartup(key);
-            Log.w(TAG, ConsoleKeyCarPlay.keyName(key) + " held during MMI startup -> car");
+            Log.w(TAG, ConsoleKeyCarPlay.keyName(key) + (isHold ? " held" : " tapped")
+                + " during MMI startup -> car");
             super.enqueue(press, position);
             return false;
         }
@@ -105,7 +113,7 @@ final class StartupKeyFilter extends BaseJobFilter {
     }
 
     private void queueAction(final int key, int position) {
-        Log.w(TAG, ConsoleKeyCarPlay.keyName(key) + " tapped during MMI startup -> CarPlay, audio stays with the iPhone");
+        Log.w(TAG, ConsoleKeyCarPlay.keyName(key) + " during MMI startup -> CarPlay, audio stays with the iPhone");
         /* true: also passes the stock filter before the first screen is up */
         super.enqueue(new Job(new RunnableEvent(true, new Runnable() {
             public void run() {

@@ -31,7 +31,9 @@ public final class CarPlayAutoPlayTest {
         start();
         check("".equals(run(0, 9500, false, false)), "nothing before the session is active");
         check("14000 ".equals(run(10000, 15400, true, false)), "one press after the grace time");
+        check(CarPlayAutoPlay.isPending(), "music is still to come");
         p.onPlayback(true, T0 + 16600);
+        check(!CarPlayAutoPlay.isPending(), "music plays");
         check("D".equals(run(17000, 60000, true, false)), "running music ends the job");
 
         start();
