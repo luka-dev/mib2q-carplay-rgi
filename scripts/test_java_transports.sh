@@ -31,6 +31,7 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/CockpitContactNameTest.java" \
     "$PROJECT_DIR/tests/CarPlayBtProfileGuardTest.java" \
     "$PROJECT_DIR/tests/CarPlayWlanGuardTest.java" \
+    "$PROJECT_DIR/tests/SeekHoldTest.java" \
     "$PROJECT_DIR/tests/ObexAuthSuppressionTest.java"
 for variant in us eu cn cn1301 cn1404; do
     extra_stock=""
@@ -101,6 +102,9 @@ for variant in us eu cn cn1301 cn1404; do
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         ObexAuthSuppressionTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
+        SeekHoldTest
 done
 mkdir -p "$TEST_DIR/mode-gate-stock" "$TEST_DIR/mode-gate"
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \

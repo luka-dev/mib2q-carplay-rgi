@@ -91,6 +91,8 @@ valid queued state. See [Input commands](../altscreen-and-video/ALTSCREEN_INPUT_
 
 **Destination sharing rides it too.** `EVT_DESTINATION 0x004A` (hook → Java, non-sticky text: `uid`, `name`, `lat`, `lon`) forwards Apple Maps destinations received via iAP2 `DestinationInformation` (`0x10DB`) to `DestinationSharingModule`, which presents the native MMI confirmation popup (`3300001`) before invoking `NaviADBService.setDestination()`. See [Destination Sharing](../cluster-and-rgi/DESTINATION_SHARING.md). **[code]**
 
+**A playback position rides it too.** `CMD_SEEK_TO 0x0121` (Java → hook, `[u32 BE ms]`) becomes iAP2 `0x5003` `SetNowPlayingInformation` with ElapsedTime. `EVT_SEEK_READY 0x004B` (hook → Java, sticky, `[u8]`) says whether the phone takes it: the Identification lists `0x5003` (wireless daemon only; it asks again without it if a phone rejects the list) and `0x5001` attribute 13 `SetElapsedTimeAvailable` is set. `SeekHold` uses it for a held PREV or NEXT in the last 110 s of a track, between a pause and a play: once the iPhone has sent the rest of the track it takes the next one for the current one, and seeks and jumps show that instead (car log, build of 2026-12-29: 5 of 5 such holds failed, holds before that point scrubbed). `[code]`; the pause is not verified in a car yet.
+
 **CarPlay settings and Sound processing profiles are persisted by Java.** `CarPlaySettingsUi` and `SoundProcessingProfiles` share `IStorageAccess`, namespace `1009` (registered in `FlushValuesDict`). `CarPlaySettingsUi` also writes `/tmp/carplay_settings` at HMI start and after changes, and pushes live snapshots to the wireless daemon on `127.0.0.1:19811` (`CarPlaySettingsServer`).
 
 | Key | Persisted field | Values / delivery |

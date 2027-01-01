@@ -58,6 +58,7 @@ public final class CarplayBus {
     public static final int EVT_APPLINKS_ICON      = 0x0048; /* text: bundle, hash, path */
     public static final int EVT_AUDIO_FORMAT       = 0x0049; /* sticky binary: [u8 fmt 0=none 1=2.0 2=5.1 3=5.1.2] */
     public static final int EVT_DESTINATION        = 0x004A; /* non-sticky text: uid, name, lat, lon */
+    public static final int EVT_SEEK_READY         = 0x004B; /* sticky binary: [u8 1=the phone takes CMD_SEEK_TO] */
 
     /* commands Java -> hook (mirror bus_protocol.h) */
     public static final int CMD_SYNC_REQ       = 0x0100;   /* replay all sticky state       */
@@ -75,6 +76,7 @@ public final class CarplayBus {
     public static final int CMD_AUDIO_CFG      = 0x011E;   /* binary: [u8 h20 0/1][u8 h51 0/1][u8 hbm512 0/1][s8 c20 r20 c51 r51 c512 r512 dB][u8 cm51][u8 cm512] */
     public static final int CMD_APPLINKS_REFRESH = 0x011F; /* [u8 1] or ASCII bundleID */
     public static final int CMD_AUDIO_TYPE_ACK   = 0x0120; /* [u8 audioType] responseUpdateMainAudioType ACK */
+    public static final int CMD_SEEK_TO          = 0x0121; /* [u32 BE ms] play the track from there */
 
     public interface Listener {
         void onFrame(int type, int flags, byte[] payload, int len);

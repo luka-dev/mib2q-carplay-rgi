@@ -179,6 +179,41 @@ public final class CarPlayAutoPlayTest {
         p.onAudioOwner(true, T0 + 4100);
         check("4200 ".equals(run(4200, 5000, true, false)), "pressed once the iPhone has it back");
 
+        /* From a car log: fast forward held 1.7 s after the music started, the iPhone pauses
+         * in the hold and stays paused. */
+        start();
+        run(0, 1000, true, false);
+        p.onAudioOwner(true, T0 + 1000);
+        p.onPlayback(true, T0 + 1100);
+        run(1200, 2600, true, false);
+        CarPlayAutoPlay.setLastInputForTest(T0 + 2700);
+        p.onSeek(true, T0 + 2700);
+        p.onPlayback(false, T0 + 6200);
+        check("".equals(run(6400, 30400, true, false)), "nothing is pressed into the hold, however long");
+        CarPlayAutoPlay.setLastInputForTest(T0 + 30500);
+        p.onSeek(false, T0 + 30500);
+        check("31600 ".equals(run(30600, 32000, true, false)), "music left paused is started after the hold");
+        p.onPlayback(true, T0 + 32100);
+        check("D".equals(run(32200, 90000, true, false)), "and that ends the job");
+
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        p.onSeek(true, T0 + 2000);
+        p.onPlayback(false, T0 + 3000);
+        p.onPlayback(true, T0 + 3700);
+        p.onSeek(false, T0 + 5000);
+        check("D".equals(run(5200, 90000, true, false)), "music that plays on needs no press");
+
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1100);
+        p.onSeek(true, T0 + 2000);
+        p.onSeek(false, T0 + 3000);
+        CarPlayAutoPlay.setLastInputForTest(T0 + 5000);
+        p.onPlayback(false, T0 + 5200);
+        check("D".equals(run(5400, 90000, true, false)), "the driver's pause after a hold stands");
+
         /* Already playing over Bluetooth before CarPlay is up, then stopped by the switch. */
         start();
         p.onPlayback(true, T0 + 100);

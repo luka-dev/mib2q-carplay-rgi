@@ -15,7 +15,9 @@
  * At most MAX_PRESSES per session and only within WINDOW_MS, or the watch time.  Presses
  * without effect are spaced further and further apart: a slow connection may not take them yet.
  * Any other stop of music that has run for SETTLED_MS is the driver's.  Calls, Siri, mute and a
- * paused or restricted media channel only postpone it.  A MEDIA or RADIO press that goes to the
+ * paused or restricted media channel only postpone it.  So does a held track key: a Play press
+ * would end the hold, but music that the hold leaves paused is started once the key is up (seen in
+ * a car: the iPhone paused in a hold 2 s after connecting and stayed paused).  A MEDIA or RADIO press that goes to the
  * car ends it: the driver wants that source.  Once the iPhone had main audio and the car took it
  * back, nothing is pressed until the iPhone has it again: the driver picked a car source on the
  * screen, and the iPhone does not react to Play then anyway (seen in a car).  Decisions are logged as warnings, so a normal
@@ -53,6 +55,9 @@ public final class CarPlayAutoPlay {
     /** A call, Siri or mute this shortly before a later stop explains it. */
     static final long EXPLAINED_MS = 3000L;
 
+    /** The iPhone gets this long after a held track key to play on by itself. */
+    static final long SEEK_SETTLE_MS = 1000L;
+
     private static volatile long lastInputMs;
     private static volatile boolean carSourceKey;
     /** Armed and nothing has played yet: the car's audio is about to go to the iPhone. */
@@ -76,6 +81,8 @@ public final class CarPlayAutoPlay {
     private int tries;                /* presses since music last ran */
     private boolean audioOwned;
     private boolean everOwned;
+    private boolean seeking;
+    private long seekEndMs;
     private long audioOwnedMs;
     private long blockedMs;
     private boolean everPlayed;
@@ -117,6 +124,8 @@ public final class CarPlayAutoPlay {
         this.tries = 0;
         this.audioOwned = false;
         this.everOwned = false;
+        this.seeking = false;
+        this.seekEndMs = 0L;
         this.audioOwnedMs = 0L;
         this.blockedMs = 0L;
         this.everPlayed = false;
@@ -134,6 +143,23 @@ public final class CarPlayAutoPlay {
         if (!this.armed) return;
         this.openedMs = now;
         if (this.activeMs != 0L) this.untilMs = Math.max(this.untilMs, now + OPEN_WINDOW_MS);
+    }
+
+    /** A track key is held for seeking, or was released. */
+    public synchronized void onSeek(boolean held, long now) {
+        if (!this.armed || held == this.seeking) return;
+        this.seeking = held;
+        if (held) {
+            Log.w(TAG, "waiting: a track key is held");
+            return;
+        }
+        this.seekEndMs = now;
+        this.untilMs = Math.max(this.untilMs, now + OPEN_WINDOW_MS);
+        Log.w(TAG, "track key released, playing=" + this.playing);
+    }
+
+    private boolean inSeek(long now) {
+        return this.seeking || (this.seekEndMs != 0L && now - this.seekEndMs < SEEK_SETTLE_MS);
     }
 
     /** Main audio owner as the iPhone reports it. */
@@ -166,7 +192,10 @@ public final class CarPlayAutoPlay {
         if (this.activeMs == 0L) return;             /* stopped before CarPlay was up */
         long ran = now - Math.max(this.playingMs, this.activeMs);
         boolean opened = this.openedMs != 0L && now - this.openedMs < OPEN_MS;
-        if (now - lastInputMs >= 0L && now - lastInputMs < INPUT_MS) {
+        if (inSeek(now)) {
+            this.lateStop = false;
+            stoppedByItself(ran, opened, now);
+        } else if (now - lastInputMs >= 0L && now - lastInputMs < INPUT_MS) {
             finish("stopped by the driver");
         } else if (ran >= SETTLED_MS && !opened) {
             if (this.blockedMs != 0L && now - this.blockedMs < EXPLAINED_MS) {
@@ -201,6 +230,7 @@ public final class CarPlayAutoPlay {
             this.untilMs = now + WINDOW_MS;
         }
         if (blocked) this.blockedMs = now;
+        if (this.seeking) return WAIT;
         if (now > this.untilMs) return finish(this.playing ? "music is running"
             : "window over" + (this.everBlocked ? ", held back by a call, Siri, mute or paused/restricted audio" : ""));
         if (this.playing) return WAIT;
@@ -219,6 +249,7 @@ public final class CarPlayAutoPlay {
                     Math.max(this.reportedMs, this.audioOwnedMs)) + QUIET_MS);
             }
         }
+        if (this.seekEndMs != 0L) due = Math.max(due, this.seekEndMs + SEEK_SETTLE_MS);
         if (this.presses > 0) {
             due = Math.max(due, this.pressedMs + REPRESS_MS * Math.max(1, this.tries));
         }

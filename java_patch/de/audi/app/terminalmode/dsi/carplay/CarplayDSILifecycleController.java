@@ -63,6 +63,7 @@ import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.input.TouchpadController;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.input.SeekHold;
 import com.luka.carplay.core.SteeringWheelInputModule;
 import de.audi.app.terminalmode.device.IActiveDeviceStateListener;
 import de.audi.app.terminalmode.device.IDeviceManager;
@@ -89,6 +90,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
     private final IContext tmManager;
     private final IDSICarplayTransferObjectFactory transferObjectFactory;
     private volatile TouchEvent[] lastFingers;
+    private final SeekHold seekHold = new SeekHold();
     private static final String postButton = "postButton(CarplayId)";
     private static final String requestUI = "requestUI";
 
@@ -124,6 +126,14 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         this.tmManager = icontext;
         icontext.getDiagnosisManager().addCommandProvider(0, this);
         this.transferObjectFactory = idsicarplaytransferobjectfactory;
+        this.dsiCarPlayListener.seekHold = this.seekHold;
+        final DSICarplaySafe seekKeys = dsicarplaysafe;
+        this.seekHold.start(new SeekHold.Keys() {
+            public void press(int button) {
+                seekKeys.postButtonEvent(button, 0);
+                seekKeys.postButtonEvent(button, 1);
+            }
+        });
     }
 
     public void init() {
@@ -436,6 +446,9 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 CarPlayStartModeGate.LiveState live = this.readLiveState();
                 boolean blocked = !live.seeded || live.audioRestricted || live.audioPausedOrMuted
                     || appStatePhoneOrSpeech || mainAudioPhoneOrSpeech || GatedPhoneService.hasActiveCalls();
+                /* A hold near a track's end goes on after the release: a Play before its jump undoes it. */
+                this.this$0.dsiCarPlayListener.autoPlay.onSeek(
+                    this.this$0.seekHold.isBusy(), System.currentTimeMillis());
                 int what = this.this$0.dsiCarPlayListener.autoPlay.poll(gen, System.currentTimeMillis(),
                     this.startModeGate.getState() == CarPlayStartModeGate.STATE_ACTIVE, blocked);
                 if (what == CarPlayAutoPlay.DONE) return;
@@ -1105,12 +1118,21 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             this.resetGate("stopService");
             CursorPad.ending(this.this$0.dsiCarplaySafe);
             this.this$0.logger.log(1000000, "[%1.stopService]", LOGCLASS);
+            this.this$0.seekHold.reset();
             this.this$0.dsiCarPlayListener.resetPlaybackState();
         }
 
         public void postButtonEvent(int i, int j) {
             this.this$0.logger.log(1000000, "[%1.requestButtonEvent] %2 %3", LOGCLASS, i, j);
             CarPlayAutoPlay.noteUserInput();
+            boolean seeking = this.this$0.seekHold.onButton(i, j);
+            if ((i == SeekHold.SEEK_FORWARD || i == SeekHold.SEEK_BACKWARD)
+                    && this.this$0.dsiCarPlayListener != null) {
+                /* The phone gets all media keys in one report: a Play press would end the hold. */
+                this.this$0.dsiCarPlayListener.autoPlay.onSeek(
+                    seeking || this.this$0.seekHold.isBusy(), System.currentTimeMillis());
+            }
+            if (this.this$0.seekHold.takesOver(i, j)) return;
             this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(i), this.mapButtonState(j));
         }
 
@@ -1477,6 +1499,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private final IContext context;
         private ICarplayDSIControllerListener dioDSIControllerListener;
         private volatile TrackPlayPositionEvent notifiedPlayPosition;
+        private volatile SeekHold seekHold;   /* set by the controller */
         private volatile PlaybackInfoChangedEvent.PlaybackState notifiedPlaybackState;
         private volatile String notifiedPlaybackApp;
         private volatile boolean screenOwnedByDevice;
@@ -1956,6 +1979,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     .setTitle(trackdata.getTitle())
                     .build();
                 this.logger.log(1000000, "<- [%1.updateNowPlayingData] %2", LOGCLASS, trackdatachangedevent);
+                SeekHold hold = this.seekHold;
+                if (hold != null) {
+                    hold.onTrack(trackdata.getTitle(), trackdata.getDuration());
+                }
                 this.playPositionLogger.trackChanged();
                 this.eventBus.updateNowPlayingData(trackdatachangedevent);
                 this.notifyPlayPosition(new TrackPlayPositionEvent(0, trackdata.getDuration() / 1000));
@@ -1990,6 +2017,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 }
                 this.notifiedPlaybackState = state;
                 Log.i("StartAudio", "phone playback " + state);
+                SeekHold hold = this.seekHold;
+                if (hold != null) hold.onPlayback(state, state == PlaybackInfoChangedEvent.PlaybackState.PLAYING);
                 this.feedAutoPlay(state);
                 PlaybackInfoChangedEvent playbackinfochangedevent = new PlaybackInfoChangedEvent.Builder()
                     .setPlaybackState(state)
@@ -2018,6 +2047,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
         public void updatePlayposition(int i, int j) {
             if (this.isValid(j)) {
+                SeekHold hold = this.seekHold;
+                if (hold != null) hold.onPosition(i);
                 this.playPositionLogger.updatePlayPosition(i / 1000, this.notifiedPlayPosition.getTotalTimeOfTrack());
                 this.notifyPlayPosition(
                     new TrackPlayPositionEvent(i / 1000, this.notifiedPlayPosition.getTotalTimeOfTrack())

@@ -440,6 +440,7 @@ impl LoopbackReceiverControl {
                         | 0x10dc
                         | 0x10dd
                         | 0x5000
+                        | crate::control::SET_NOW_PLAYING
                         | 0x5200
                         | 0x5203
                         | 0xa101
