@@ -23,6 +23,9 @@
  * screen, and the iPhone does not react to Play then anyway (seen in a car).  Decisions are logged as warnings, so a normal
  * start records them without the verbose marker.
  *
+ * One exception: when the car takes it before any music has played, and the driver has done nothing,
+ * it is the last source of the car starting late.  That does not count, so it is taken back, once.
+ *
  * "Play" is the caller's CarPlayMusicApp: it never starts a voice message.  When the iPhone resumes
  * one by itself, stopMessage() ends it, once, and the music is started instead; not when the driver
  * has done anything in CarPlay since it connected.
@@ -40,6 +43,8 @@ public final class CarPlayAutoPlay {
     public static final int DONE = 0;
     public static final int WAIT = 1;
     public static final int PLAY = 2;
+    /** The car took main audio before any music ran: get it back (CarPlayMusicReturn). */
+    public static final int RECLAIM = 3;
 
     public static final long POLL_MS = 200L;
     static final long ACTIVATE_LIMIT_MS = 90000L;
@@ -64,6 +69,9 @@ public final class CarPlayAutoPlay {
 
     /** A message plays this long before it is stopped: app and state are reported apart. */
     static final long MESSAGE_MS = 400L;
+
+    /** The owner is reported as "nobody" for some ms on many changes. */
+    static final long RECLAIM_MS = 600L;
 
     private static volatile long lastInputMs;
     private static volatile boolean carSourceKey;
@@ -96,14 +104,20 @@ public final class CarPlayAutoPlay {
     private boolean lateStop;
     private boolean lateStopUsed;
     private boolean messageStopped;
+    private boolean reclaimed;
 
     /** The driver touched, turned or pressed something that goes to CarPlay. */
-    public static void noteUserInput() { lastInputMs = System.currentTimeMillis(); }
+    public static void noteUserInput() {
+        lastInputMs = System.currentTimeMillis();
+        CarPlayWakeResume.noteDriverInput();
+    }
 
     /** MEDIA or RADIO went to the car; ends the running session's auto-play. */
     public static void noteCarSourceKey() {
         carSourceKey = true;
+        CarPlayWakeResume.noteCarSourceKey();
         CarPlayMusicReturn.noteCarSourceKey();
+        CarPlayAudioFocusPolicy.onCarSourceKey();
     }
 
     /** True from a new session until its music plays or auto-play is over. */
@@ -140,6 +154,7 @@ public final class CarPlayAutoPlay {
         this.lateStop = false;
         this.lateStopUsed = false;
         this.messageStopped = false;
+        this.reclaimed = false;
         return this.generation;
     }
 
@@ -260,7 +275,14 @@ public final class CarPlayAutoPlay {
             this.everBlocked = true;
             return WAIT;
         }
-        if (this.everOwned && !this.audioOwned) return WAIT;
+        if (this.everOwned && !this.audioOwned) {
+            if (this.everPlayed || this.reclaimed || lastInputMs >= this.armedMs
+                || now - this.audioOwnedMs < RECLAIM_MS) return WAIT;
+            this.reclaimed = true;
+            this.untilMs = Math.max(this.untilMs, now + WINDOW_MS);
+            Log.w(TAG, "a car source took main audio before the music started, taking it back");
+            return RECLAIM;
+        }
         long due;
         if (this.stopped) {
             due = this.stoppedMs + STOP_DELAY_MS;

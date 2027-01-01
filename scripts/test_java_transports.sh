@@ -157,7 +157,8 @@ JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar" -d "$TEST_DIR" \
     "$PROJECT_DIR/tests/TouchpadControllerTest.java" \
     "$PROJECT_DIR/tests/CarPlayAutoPlayTest.java" \
     "$PROJECT_DIR/tests/CarPlayMusicReturnTest.java" \
-    "$PROJECT_DIR/tests/CarPlayMusicAppTest.java"
+    "$PROJECT_DIR/tests/CarPlayMusicAppTest.java" \
+    "$PROJECT_DIR/tests/CarPlayWakeResumeTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" TouchpadControllerTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
     com.luka.carplay.core.CarPlayAutoPlayTest
@@ -165,6 +166,8 @@ JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/
     com.luka.carplay.core.CarPlayMusicReturnTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
     com.luka.carplay.core.CarPlayMusicAppTest
+JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
+    com.luka.carplay.core.CarPlayWakeResumeTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.bus.CarplayBusTransportTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.rgd.RendererServerTransportTest
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \

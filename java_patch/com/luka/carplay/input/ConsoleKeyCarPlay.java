@@ -58,6 +58,7 @@ import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.core.CarPlayAudioFocusPolicy;
 import com.luka.carplay.core.CarPlayAutoPlay;
+import com.luka.carplay.core.CarPlayWakeResume;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.telephony.CarPlayDisclaimerSkip;
 import com.luka.carplay.telephony.GatedPhoneService;
@@ -423,6 +424,25 @@ public final class ConsoleKeyCarPlay {
         return true;
     }
 
+    /** Any thread: shows CarPlay on the screen of an action, or as it was left for ACTION_OFF. */
+    public static boolean openAfterWake(final int action) {
+        final Wrapper w;
+        synchronized (LOCK) { w = installed[KEY_MEDIA]; }
+        if (w == null) return false;
+        runOnHmi(w.fw, new Runnable() {
+            public void run() {
+                carSeq++;
+                carOpenedKey = -1;
+                musicReturnMs = System.currentTimeMillis();
+                ScreenChecker sc = screenChecker;
+                boolean onScreen = sc != null && sc.isCarPlayOnScreen();
+                perform(action);
+                if (!onScreen) CarPlayDisclaimerSkip.press(w.fw, "MMI back on");
+            }
+        });
+        return true;
+    }
+
     private static void installStartupFilter(IFrameworkAccess fw) {
         synchronized (LOCK) { if (startupFilter != null) return; }
         StartupKeyFilter f = new StartupKeyFilter();
@@ -708,7 +728,10 @@ public final class ConsoleKeyCarPlay {
         }
 
         public void keyPressed(int id, int code, int terminal) {
-            if (terminal == 0) carSeq++;     /* the driver goes on: stop watching the last hold */
+            if (terminal == 0) {
+                carSeq++;     /* the driver goes on: stop watching the last hold */
+                CarPlayWakeResume.noteDriverInput();
+            }
             synchronized (LOCK) {
                 cancelWait();
                 pressMs = System.currentTimeMillis();

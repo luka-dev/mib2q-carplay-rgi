@@ -971,6 +971,7 @@ public final class CarPlaySettingsUi {
         currentStandby = v;
         publishDaemonSettings();
         try { CarPlayWlanGuard.onPowerStandbyChanged(); } catch (Throwable t) { /* ignore */ }
+        try { com.luka.carplay.core.CarPlayWakeResume.notifyStandby(standby); } catch (Throwable t) { /* ignore */ }
     }
 
     public static boolean isPowerStandby() {

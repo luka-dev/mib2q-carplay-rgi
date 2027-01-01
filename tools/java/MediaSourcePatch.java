@@ -64,7 +64,8 @@ public final class MediaSourcePatch {
         patchLastmode(args[0], args[1]);
     }
 
-    /** The framework gives the audio to a new last used application; not while a source is chosen. */
+    /** The framework gives the audio to a new last used application; not while a source is chosen.
+     *  And what it stores as the last source goes through CarPlayLastSource. */
     private static void patchLastmode(String stockJar, String outputDir) throws Exception {
         byte[] input;
         try (JarFile jar = new JarFile(stockJar)) { input = TransportDevicePatch.read(jar, LASTMODE); }
@@ -78,7 +79,19 @@ public final class MediaSourcePatch {
         new ClassReader(input).accept(c, 0);
         c.version = Opcodes.V1_4;
         int edits = 0;
+        int stores = 0;
         for (MethodNode m : c.methods) {
+            if (m.name.equals("writePersistentLastMode") && m.desc.equals("()V")) {
+                for (AbstractInsnNode n : m.instructions.toArray()) {
+                    if (!(n instanceof MethodInsnNode)) continue;
+                    String getter = ((MethodInsnNode)n).name;
+                    boolean app = getter.equals("getLastMode");
+                    if (!app && !getter.equals("getLastModeAudio")) continue;
+                    m.instructions.insert(n, new MethodInsnNode(Opcodes.INVOKESTATIC,
+                        "com/luka/carplay/core/CarPlayLastSource", app ? "app" : "audio", "(I)I", false));
+                    stores++;
+                }
+            }
             if (!m.name.equals("setAudioFocusApp") || !m.desc.equals("(IIZ)V")) continue;
             LabelNode stock = new LabelNode();
             InsnList hook = new InsnList();
@@ -92,6 +105,7 @@ public final class MediaSourcePatch {
             edits++;
         }
         TransportDevicePatch.require(edits == 1, "Expected 1 LastmodeHandler edit, got " + edits);
+        TransportDevicePatch.require(stores == 2, "Expected 2 last mode values, got " + stores);
         write(c, LASTMODE, outputDir);
     }
 

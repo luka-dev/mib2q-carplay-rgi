@@ -233,6 +233,32 @@ public final class CarPlayAutoPlayTest {
         p.onPlayback(true, T0 + 1000);
         check(!p.stopMessage(true, false, T0 + 2000), "the driver may have asked for the message");
 
+        /* The car's last source starts late and takes the audio before the music runs. */
+        start();
+        run(0, 1000, true, false);
+        p.onAudioOwner(true, T0 + 1000);
+        p.onAudioOwner(false, T0 + 1100);
+        check(p.poll(gen, T0 + 1600, true, false) == CarPlayAutoPlay.WAIT, "may be a short report");
+        check(p.poll(gen, T0 + 1800, true, false) == CarPlayAutoPlay.RECLAIM, "taken back");
+        check("".equals(run(2000, 5000, true, false)), "once, and no Play while the car has it");
+        p.onAudioOwner(true, T0 + 5000);
+        check(run(5200, 6200, true, false).length() > 0, "Play once the iPhone has it");
+
+        start();
+        run(0, 1000, true, false);
+        p.onAudioOwner(true, T0 + 1000);
+        p.onPlayback(true, T0 + 1200);
+        p.onAudioOwner(false, T0 + 3000);
+        p.onPlayback(false, T0 + 3100);
+        check("".equals(run(3200, 7000, true, false)), "a source chosen while music ran stays");
+
+        start();
+        run(0, 1000, true, false);
+        p.onAudioOwner(true, T0 + 1000);
+        CarPlayAutoPlay.setLastInputForTest(T0 + 1050);
+        p.onAudioOwner(false, T0 + 1100);
+        check(p.poll(gen, T0 + 3000, true, false) == CarPlayAutoPlay.WAIT, "the driver did something");
+
         /* Already playing over Bluetooth before CarPlay is up, then stopped by the switch. */
         start();
         p.onPlayback(true, T0 + 100);

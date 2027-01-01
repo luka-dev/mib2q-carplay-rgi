@@ -97,6 +97,12 @@ public final class CarPlayMusicReturn {
         return this.borrowed;
     }
 
+    /** The session started with main audio borrowed for the car's source (Auto-Play Music). */
+    public synchronized void onStartLoan() { this.borrowed = true; }
+
+    /** The iPhone has reported who has main audio in this session. */
+    public synchronized boolean hasOwner() { return this.owner == 1 || this.owner == 2; }
+
     /** Some other BORROW begins (standby, a call).  If the iPhone had the audio, the loan was over. */
     public synchronized void onOtherBorrow() { if (this.phoneHadAudio) this.borrowed = false; }
 

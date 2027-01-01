@@ -21,8 +21,10 @@ public final class SourceSelectionAudioTest {
         return f;
     }
 
-    /** The audio application after the call; 48 is CarPlay's. */
-    private static int run(boolean requested) throws Exception {
+    private static int[] apps;
+
+    /** A LastmodeHandler with CarPlay (48) as the audio application. */
+    private static Object handler() throws Exception {
         final Object lm = make("LastmodeHandler"), st = make("StartupState"), sm = make("StartupManager");
         Object app = make("AppStateManager");
         Field[] all = sm.getClass().getDeclaredFields();
@@ -30,6 +32,9 @@ public final class SourceSelectionAudioTest {
             all[i].setAccessible(true); if (!Modifier.isStatic(all[i].getModifiers())) all[i].set(sm, LOG);
         }
         field(sm, "appStateManager").set(sm, app);
+        field(st, "logStartup").set(st, LOG);
+        field(st, "startup").set(st, sm);
+        field(st, "lastmodeHandler").set(st, lm);
         all = app.getClass().getDeclaredFields();
         for (int i = 0; i < all.length; i++) {
             all[i].setAccessible(true);
@@ -47,9 +52,59 @@ public final class SourceSelectionAudioTest {
         field(lm, "isAudioManagementInitialized").set(lm, Boolean.TRUE);
         unsafe.putObject(lm, unsafe.objectFieldOffset(field(lm, "mutexClientTracking")), new Object());
         field(lm, "clients").set(lm, Array.newInstance(field(lm, "clients").getType().getComponentType(), 0));
-        int[] apps = new int[8];
+        apps = new int[8];
         apps[0] = 48;
         field(lm, "audioFocusApps").set(lm, apps);
+        /* The applications the MMI can start with (hmi_startup.json): Radio, Media, CarPlay and its audio. */
+        java.util.Map ids = new java.util.HashMap();
+        int[] known = { 1, 2, 43, 48 };
+        for (int i = 0; i < known.length; i++) {
+            Object cs = make("ComponentState");
+            put(cs, "lastmode"); put(cs, "enabled");
+            field(cs, "appStateManager").set(cs, app);
+            if (known[i] != 43) put(cs, "lastmodeAudio");
+            ids.put(new Integer(known[i]), cs);
+        }
+        Field f = field(app, "lastmodeAppIdMap");
+        if (f.getType().isInstance(ids)) f.set(app, ids);
+        return lm;
+    }
+
+    private static void put(Object o, String name) throws Exception {
+        unsafe.putBoolean(o, unsafe.objectFieldOffset(field(o, name)), true);
+    }
+
+    private static void call(Object o, String name, Class[] types, Object[] args) throws Exception {
+        Method m = o.getClass().getDeclaredMethod(name, types);
+        m.setAccessible(true);
+        try { m.invoke(o, args); }
+        catch (InvocationTargetException noFramework) { last = noFramework.getTargetException(); }
+    }
+    private static Throwable last;
+
+    /** What the MMI stores after the last mode was CarPlay with this audio in its state. */
+    private static String stored(int app, int audio) throws Exception {
+        Object lm = handler(), storage = make("LastmodeStorage");
+        Object st = Array.get(field(lm, "startupTerminalStates").get(lm), 0);
+        field(st, "persistentLastmodeApp").set(st, Integer.valueOf(app));
+        field(st, "lastmodeAudio").set(st, Integer.valueOf(audio));
+        field(lm, "lastmodeStorage").set(lm, storage);
+        last = null;
+        call(lm, "writePersistentLastMode", new Class[0], new Object[0]);
+        check(field(storage, "lastmodeApp").getInt(storage) != 0, "nothing stored: " + last);
+        return field(storage, "lastmodeApp").getInt(storage) + "/" + field(storage, "lastmodeAudio").getInt(storage);
+    }
+
+    private static void carPlayLast(boolean on) throws Exception {
+        Method m = Class.forName("com.luka.carplay.core.CarPlayLastSource")
+            .getDeclaredMethod("set", new Class[]{ boolean.class });
+        m.setAccessible(true);
+        m.invoke(null, new Object[]{ Boolean.valueOf(on) });
+    }
+
+    /** The audio application after the call; 48 is CarPlay's. */
+    private static int run(boolean requested) throws Exception {
+        Object lm = handler();
         try {
             Method m = lm.getClass().getDeclaredMethod("setAudioFocusApp",
                 new Class[]{ int.class, int.class, boolean.class });
@@ -72,6 +127,18 @@ public final class SourceSelectionAudioTest {
         check(run(true) == 2, "a source that asks for it gets it");
         SourceSelectionAudio.end();
         check(run(false) == 2, "stock again afterwards");
+
+        /* The source popup over CarPlay leaves Media as the last audio; so does a phone that left. */
+        carPlayLast(false);
+        check("43/2".equals(stored(43, 2)), "stock: USB plays first at the next start, then CarPlay opens");
+        check("2/2".equals(stored(2, 48)), "stock: the audio follows the application");
+        carPlayLast(true);
+        check("43/48".equals(stored(43, 2)), "CarPlay was last after the popup");
+        check("43/48".equals(stored(2, 2)), "CarPlay was last although the MMI fell back to USB");
+        check("43/48".equals(stored(1, 1)), "CarPlay was last although the MMI fell back to the radio");
+        carPlayLast(false);
+        check("2/2".equals(stored(2, 2)), "USB last starts USB");
+        check("1/1".equals(stored(1, 1)), "radio last starts the radio");
         System.out.println("SourceSelectionAudioTest PASS");
     }
 }

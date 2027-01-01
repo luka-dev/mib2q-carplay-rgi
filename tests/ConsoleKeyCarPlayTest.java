@@ -714,6 +714,30 @@ public final class ConsoleKeyCarPlayTest {
         CarPlayDisclaimerSkip.press(fakeFw, "after null");
         check(flips[0] == flipsBefore + 1, "null framework press must not block valid press");
 
+        /* MMI back on: the Start Screen's URL, and the switch only when CarPlay is not showing. */
+        Field slots = ConsoleKeyCarPlay.class.getDeclaredField("installed");
+        slots.setAccessible(true);
+        final boolean[] shown = new boolean[1];
+        ConsoleKeyCarPlay.setScreenChecker(new ConsoleKeyCarPlay.ScreenChecker() {
+            public boolean isCarPlayOnScreen() { return shown[0]; }
+        });
+        ConsoleKeyCarPlay.setUrlRequester(new ConsoleKeyCarPlay.UrlRequester() {
+            public void open(String url) { lastUrl = url; }
+        });
+        check(!ConsoleKeyCarPlay.openAfterWake(NOWPLAYING), "no wrappers: not opened");
+        java.lang.reflect.Array.set(slots.get(null), MEDIA,
+            make.newInstance(new Object[]{ stock, Integer.valueOf(MEDIA), fakeFw }));
+        for (int i = 0; i < 3; i++) {
+            shown[0] = i == 1;
+            lastUrl = null;
+            flipsBefore = flips[0];
+            set(CarPlayDisclaimerSkip.class, "lastPress", Long.valueOf(0L));
+            check(ConsoleKeyCarPlay.openAfterWake(i == 2 ? OFF : NOWPLAYING), "opened " + i);
+            check(i == 2 ? lastUrl == null : "nowplaying:".equals(lastUrl), "url " + i + ": " + lastUrl);
+            check(flips[0] == flipsBefore + (i == 1 ? 0 : 1), "switch to CarPlay " + i);
+        }
+        java.lang.reflect.Array.set(slots.get(null), MEDIA, null);
+
         ConsoleKeyCarPlay.setScreenChecker(null);
         ConsoleKeyCarPlay.setUrlRequester(null);
         ConsoleKeyCarPlay.setUiRequester(null);

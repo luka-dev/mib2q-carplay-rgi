@@ -70,7 +70,7 @@ This update adds Cluster Scale, 30 FPS wireless maps, Apple Maps destination sha
 ### 🎨 MMI UI, Album Art & Favourite Buttons `1–8`
 
 - **Start Screen.** Choose the first CarPlay screen of each connection under **CarPlay settings → Connection → Start Screen**: **CarPlay Home**, **Maps** or **Now Playing**. The default, **iPhone decides**, keeps the previous behaviour.
-- **Auto-Play Music.** The MMI presses Play when no music is running after connecting, whatever the car played last, or it stops again within seconds. On by default; turn it off under **CarPlay settings → Connection → Auto-Play Music**.
+- **Auto-Play Music.** The MMI presses Play when no music is running after connecting, whatever the car played last, or it stops again within seconds. On by default; turn it off under **CarPlay settings → Connection → Auto-Play Music**. Switching the MMI off and on while CarPlay stays connected counts as connecting and also opens CarPlay on the Start Screen.
 - **MEDIA key follows what is playing.** While a USB stick or another car source plays, a short press opens Audi's Media instead of CarPlay. The source popup there now includes CarPlay, right after the current source.
 - **Cleaner CarPlay settings layout.** The **Controls** section is now split into two clear groups — **Touchpad** (*Touchpad Mode*, *Cursor Speed*) and **Buttons** (*MENU/NAV/MEDIA/TEL/RADIO remappings*, *Hold Key for Car Function*, *Assign App to Favorite*) — across all 25 MMI languages.
 - **Crisper 25-language Infoline hints.** Shortened and polished helper hints across **CarPlay settings** and **Sound processing** so they read cleanly on the MMI screen in all 25 languages, including all new settings and WLAN guard popups.
