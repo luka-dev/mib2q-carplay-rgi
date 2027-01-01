@@ -148,7 +148,7 @@ carplay_build_hook() {
           applinks/applinks_hook.c \
           altscreen/altscreen_av.c altscreen/altscreen_hook.c telephony/tel_hook.c vehicle/vehicle_hook.c \
           destination/dest_hook.c \
-          media/media_nav_hook.c media/seek_hook.c decoder_optimize/decoder_optimize_hook.c main.c \
+          media/media_nav_hook.c media/seek_hook.c media/music_app_hook.c decoder_optimize/decoder_optimize_hook.c main.c \
           audio/spatial_downmix.c audio/apap_crypto.c audio/apap_lifecycle.c \
           audio/apac_codec_loader.c audio/aac_bridge.c audio/audio_hook.c audio/upmix_level.c \
           wireless/stock210_abi.c wireless/wireless_hook.c wireless/media.c wireless/mainhigh_control.c \

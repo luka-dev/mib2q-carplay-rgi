@@ -24,6 +24,7 @@
 #include "destination/dest_hook.h"
 #include "media/media_nav_hook.h"
 #include "media/seek_hook.h"
+#include "media/music_app_hook.h"
 #include "decoder_optimize/decoder_optimize_hook.h"
 #include "wireless/wireless_hook.h"
 #include "audio/audio_hook.h"
@@ -39,6 +40,7 @@ const hook_module_def_t* const hook_module_table[] = {
     &dest_module_def,
     &media_nav_module_def,
     &seek_module_def,
+    &music_app_module_def,
 #ifdef HOOK_TOUCH_CURSOR
     &cursor_pinch_module,
     &cursor_overlay_module,

@@ -55,6 +55,7 @@ import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.core.CarPlayAudioFocusPolicy;
 import com.luka.carplay.core.CarPlayAutoPlay;
+import com.luka.carplay.core.CarPlayMusicApp;
 import com.luka.carplay.core.CarPlayMusicReturn;
 import com.luka.carplay.core.CarPlayStartModeGate;
 import com.luka.carplay.core.CarPlayStartScreen;
@@ -91,6 +92,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
     private final IDSICarplayTransferObjectFactory transferObjectFactory;
     private volatile TouchEvent[] lastFingers;
     private final SeekHold seekHold = new SeekHold();
+    private final CarPlayMusicApp musicApp = new CarPlayMusicApp();
     private static final String postButton = "postButton(CarplayId)";
     private static final String requestUI = "requestUI";
 
@@ -128,6 +130,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         this.transferObjectFactory = idsicarplaytransferobjectfactory;
         this.dsiCarPlayListener.seekHold = this.seekHold;
         final DSICarplaySafe seekKeys = dsicarplaysafe;
+        this.musicApp.start();
         this.seekHold.start(new SeekHold.Keys() {
             public void press(int button) {
                 seekKeys.postButtonEvent(button, 0);
@@ -441,6 +444,18 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             }
         }
 
+        /** Starts music, and only music: Play would start whatever the iPhone played last. */
+        private void startMusic(int attempt) {
+            int what = this.this$0.musicApp.choose(attempt);
+            if (what == CarPlayMusicApp.PLAY) {
+                /* The discrete Play button stock resume() sends, never the Play/Pause toggle. */
+                this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(6), 0);
+                this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(6), 1);
+            } else if (what == CarPlayMusicApp.MUSIC_APP) {
+                CarplayBus.getInstance().sendBinary(CarplayBus.CMD_MUSIC_START, new byte[0]);
+            }
+        }
+
         private void pollAutoPlay(int gen) {
             try {
                 CarPlayStartModeGate.LiveState live = this.readLiveState();
@@ -449,13 +464,17 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 /* A hold near a track's end goes on after the release: a Play before its jump undoes it. */
                 this.this$0.dsiCarPlayListener.autoPlay.onSeek(
                     this.this$0.seekHold.isBusy(), System.currentTimeMillis());
+                boolean active = this.startModeGate.getState() == CarPlayStartModeGate.STATE_ACTIVE;
+                if (active && this.this$0.dsiCarPlayListener.autoPlay.stopMessage(
+                        this.this$0.musicApp.isMessage(), blocked, System.currentTimeMillis())) {
+                    this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(7), 0);
+                    this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(7), 1);
+                }
                 int what = this.this$0.dsiCarPlayListener.autoPlay.poll(gen, System.currentTimeMillis(),
-                    this.startModeGate.getState() == CarPlayStartModeGate.STATE_ACTIVE, blocked);
+                    active, blocked);
                 if (what == CarPlayAutoPlay.DONE) return;
                 if (what == CarPlayAutoPlay.PLAY) {
-                    /* The discrete Play button stock resume() sends, never the Play/Pause toggle. */
-                    this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(6), 0);
-                    this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(6), 1);
+                    this.startMusic(this.this$0.dsiCarPlayListener.autoPlay.attempt());
                 }
             } catch (Throwable t) {
                 Log.w("AutoPlay", "poll failed", t);
@@ -509,8 +528,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                         new IDSIResource[]{new CarPlayResource(3, offer ? 1 : 2, 0)},
                         offer ? AUDIO_OFFER : AUDIO_UNTAKE);
                 } else if (what == CarPlayMusicReturn.PLAY) {
-                    this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(6), 0);
-                    this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(6), 1);
+                    this.startMusic(this.this$0.dsiCarPlayListener.musicReturn.attempt());
                 }
             } catch (Throwable t) {
                 Log.w("MusicReturn", "poll failed", t);

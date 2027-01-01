@@ -103,6 +103,9 @@
                                         /* lon (iAP2 0x10DB DestinationInfo)   */
 #define EVT_SEEK_READY          0x004B  /* sticky binary [u8 1=the phone takes */
                                         /* CMD_SEEK_TO]                        */
+#define EVT_PLAYBACK_APP        0x004C  /* sticky binary [u8 kind, see         */
+                                        /* media_nav_hook.h][u8 1=the phone    */
+                                        /* takes CMD_MUSIC_START][bundle ID]   */
 
 /* ============================================================
  * Command types (Java -> Hook)
@@ -159,6 +162,8 @@
                                         /* responseUpdateMainAudioType ACK     */
 #define CMD_SEEK_TO             0x0121  /* binary [u32 BE ms]: play the track  */
                                         /* from there (iAP2 0x5003)            */
+#define CMD_MUSIC_START         0x0122  /* the Music app plays on, whatever    */
+                                        /* played last (iAP2 0x4C06)           */
 /* NOTE: dispatchable inbound types must be < MAX_TYPES in bus.c (grown to      */
 /* cover this 0x11x..0x12x block).                                              */
 

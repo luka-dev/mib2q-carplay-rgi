@@ -187,6 +187,9 @@ public final class CarPlayMusicReturn {
         return PLAY;
     }
 
+    /** Which press the last PLAY was. */
+    public synchronized int attempt() { return this.presses; }
+
     private int finish(String reason) {
         this.running = false;
         Log.w(TAG, "done: " + reason);

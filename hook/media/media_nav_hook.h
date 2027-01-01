@@ -46,6 +46,13 @@ void media_nav_set_bundle_id(const char *bundle_id);
 void media_nav_get_bundle_id(char *out, size_t out_cap);
 void media_nav_clear_bundle_id(void);
 
+/* What kind of app a bundle ID is (case-insensitive); part of EVT_PLAYBACK_APP. */
+#define MEDIA_APP_UNKNOWN   0   /* no bundle ID */
+#define MEDIA_APP_AUDIO     1   /* in the table of CarPlay audio apps */
+#define MEDIA_APP_MESSAGES  2   /* plays voice messages, memos or voicemail */
+#define MEDIA_APP_OTHER     3
+int media_nav_app_kind(const char *bundle_id);
+
 extern const hook_module_def_t media_nav_module_def;
 
 #endif /* CARPLAY_MEDIA_NAV_HOOK_H */

@@ -23,6 +23,10 @@
  * screen, and the iPhone does not react to Play then anyway (seen in a car).  Decisions are logged as warnings, so a normal
  * start records them without the verbose marker.
  *
+ * "Play" is the caller's CarPlayMusicApp: it never starts a voice message.  When the iPhone resumes
+ * one by itself, stopMessage() ends it, once, and the music is started instead; not when the driver
+ * has done anything in CarPlay since it connected.
+ *
  * Pure state machine: the caller supplies the clock and presses the button.
  * Java 1.4 / Foundation 1.1.
  */
@@ -58,6 +62,9 @@ public final class CarPlayAutoPlay {
     /** The iPhone gets this long after a held track key to play on by itself. */
     static final long SEEK_SETTLE_MS = 1000L;
 
+    /** A message plays this long before it is stopped: app and state are reported apart. */
+    static final long MESSAGE_MS = 400L;
+
     private static volatile long lastInputMs;
     private static volatile boolean carSourceKey;
     /** Armed and nothing has played yet: the car's audio is about to go to the iPhone. */
@@ -88,6 +95,7 @@ public final class CarPlayAutoPlay {
     private boolean everPlayed;
     private boolean lateStop;
     private boolean lateStopUsed;
+    private boolean messageStopped;
 
     /** The driver touched, turned or pressed something that goes to CarPlay. */
     public static void noteUserInput() { lastInputMs = System.currentTimeMillis(); }
@@ -131,6 +139,7 @@ public final class CarPlayAutoPlay {
         this.everPlayed = false;
         this.lateStop = false;
         this.lateStopUsed = false;
+        this.messageStopped = false;
         return this.generation;
     }
 
@@ -209,6 +218,19 @@ public final class CarPlayAutoPlay {
         }
     }
 
+    /** message: the iPhone's player holds a voice message.  True = press Pause now. */
+    public synchronized boolean stopMessage(boolean message, boolean blocked, long now) {
+        if (!this.armed || !message || !this.playing || this.messageStopped || blocked) return false;
+        if (now - this.playingMs < MESSAGE_MS || lastInputMs >= this.armedMs) return false;
+        this.messageStopped = true;
+        this.playing = false;
+        this.stopped = true;
+        this.stoppedMs = now;
+        this.untilMs = Math.max(this.untilMs, now + OPEN_WINDOW_MS);
+        Log.w(TAG, "the iPhone plays a message by itself, pausing it");
+        return true;
+    }
+
     private void stoppedByItself(long ran, boolean opened, long now) {
         this.stopped = true;
         this.stoppedMs = now;
@@ -269,6 +291,9 @@ public final class CarPlayAutoPlay {
             + ", iPhone reported a state=" + this.reported);
         return PLAY;
     }
+
+    /** Which press the last PLAY was since music last ran. */
+    public synchronized int attempt() { return this.tries; }
 
     private int finish(String reason) {
         this.armed = false;

@@ -84,6 +84,8 @@ pub struct Config {
     /// Leave SetNowPlayingInformation (0x5003) out of the Identification. Set when a phone
     /// rejects it; shared by every clone, so both links and later connects agree.
     pub no_position: SharedFlag,
+    /// The same for the media library messages.
+    pub no_library: SharedFlag,
     pub maps_display_name: String,
 }
 
@@ -194,6 +196,7 @@ impl Config {
             vehicle_display_name,
             destination_sharing,
             no_position: Default::default(),
+            no_library: Default::default(),
             maps_display_name,
         };
         if config.airplay_port != expected_port {
@@ -256,12 +259,22 @@ pub enum Phase {
 /// StopLocationInformation (phone).
 /// SetNowPlayingInformation: play the current track from a given position.
 pub const SET_NOW_PLAYING: u16 = 0x5003;
+/// Media library: ask which there are (start, stop, answer), and let the Music app play on.
+pub const START_LIBRARY_INFORMATION: u16 = 0x4c00;
+pub const LIBRARY_INFORMATION: u16 = 0x4c01;
+pub const STOP_LIBRARY_INFORMATION: u16 = 0x4c02;
+pub const PLAY_LIBRARY_CURRENT_SELECTION: u16 = 0x4c06;
 pub const START_LOCATION_INFORMATION: u16 = 0xfffa;
 pub const LOCATION_INFORMATION: u16 = 0xfffb;
 pub const STOP_LOCATION_INFORMATION: u16 = 0xfffc;
 
 fn is_location_message(id: u16) -> bool {
     matches!(id, START_LOCATION_INFORMATION | LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+}
+
+fn is_library_message(id: u16) -> bool {
+    matches!(id, START_LIBRARY_INFORMATION | LIBRARY_INFORMATION | STOP_LIBRARY_INFORMATION
+        | PLAY_LIBRARY_CURRENT_SELECTION)
 }
 
 fn is_route_guidance_message(id: u16) -> bool {
@@ -594,7 +607,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             }
             (
                 Phase::Authenticated,
-                0x10db | 0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
+                0x10db | LIBRARY_INFORMATION | 0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
                 | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01
                 | 0xad01 | 0xad04,
             ) => {
@@ -665,6 +678,12 @@ impl<A: AuthProvider> ControlMachine<A> {
                     if size < 4 || offset + size > frame.len() { break; }
                     fields.push(u16::from_be_bytes([frame[offset + 2], frame[offset + 3]]));
                     offset += size;
+                }
+                // The newest messages go first, and only the tunnel has them.
+                if self.offers_library() && fields.iter().any(|f| matches!(f, 6 | 7)) {
+                    self.config.no_library.set();
+                    crate::wlog!("[iap2] identification rejected; again without the media library");
+                    return Ok(Some(self.identification_frame()));
                 }
                 // Parameter 6 is the list 0x5003 is in: ask once more without it, so a
                 // phone that does not know the message still gets CarPlay.
@@ -807,15 +826,21 @@ impl<A: AuthProvider> ControlMachine<A> {
         }
         let length=frame.len() as u16;frame[2..4].copy_from_slice(&length.to_be_bytes());frame
     }
+    fn offers_library(&self) -> bool {
+        self.link == Link::Tunnel && !self.config.no_library.get()
+    }
+
     fn identification(&self) -> IdentificationInformation {
         let offer_nav = self.link.offers_carplay_navigation();
         let offer_dest = self.config.destination_sharing && offer_nav;
+        let offer_library = self.offers_library();
         let offer_position = !self.config.no_position.get();
         let ids = |values: &[u16]| {
             values.iter()
                 .filter(|&&id| self.link.offers_location() || !is_location_message(id))
                 .filter(|&&id| offer_nav || !is_route_guidance_message(id))
                 .filter(|&&id| offer_dest || !is_destination_message(id))
+                .filter(|&&id| offer_library || !is_library_message(id))
                 .filter(|&&id| offer_position || id != SET_NOW_PLAYING)
                 .flat_map(|id| id.to_be_bytes())
                 .collect()
@@ -834,12 +859,13 @@ impl<A: AuthProvider> ControlMachine<A> {
                 LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
                 0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03,
                 0x10DA, 0x10DC, 0x10DD,
+                START_LIBRARY_INFORMATION, STOP_LIBRARY_INFORMATION, PLAY_LIBRARY_CURRENT_SELECTION,
             ]),
             messages_received_from_accessory: ids(&[
                 0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
                 0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
                 STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04,
-                0x10DB,
+                0x10DB, LIBRARY_INFORMATION,
             ]),
             power_providing_capability: PowerProvidingCapability::None,
             maximum_current_drawn_from_device: 0,
@@ -1100,6 +1126,7 @@ mod tests {
                 0xff, 0xfb, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x41, 0x59, 0x41, 0x5b, 0x41,
                 0x5c, 0x41, 0x5d, 0x41, 0x5f, 0x41, 0x60, 0x41, 0x70, 0xae, 0x00, 0xae, 0x02,
                 0xad, 0x00, 0xad, 0x02, 0xad, 0x03, 0x10, 0xda, 0x10, 0xdc, 0x10, 0xdd,
+                0x4c, 0x00, 0x4c, 0x02, 0x4c, 0x06,
             ]
         );
         assert_eq!(
@@ -1108,6 +1135,7 @@ mod tests {
                 0xAA, 0, 0xAA, 2, 0xAA, 4, 0xAA, 5, 0x57, 2, 0x43, 0, 0x4E, 0x09, 0x4E, 0x0D, 0x50,
                 1, 0x52, 1, 0x52, 2, 0x52, 4, 0xa1, 0, 0xa1, 2, 0xff, 0xfa, 0xff, 0xfc, 0x41,
                 0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01, 0xad, 0x01, 0xad, 0x04, 0x10, 0xdb,
+                0x4c, 0x01,
             ]
         );
         assert!(identity.usb_host_transport_component.is_empty());
@@ -1178,6 +1206,7 @@ mod tests {
             vehicle_display_name: "Audi".into(),
             destination_sharing: true,
             no_position: Default::default(),
+            no_library: Default::default(),
             maps_display_name: "Audi".into(),
         }
     }
@@ -1373,6 +1402,32 @@ mod tests {
     }
 
     #[test]
+    fn media_library_is_offered_on_the_tunnel_and_dropped_first() {
+        let sent = |frame: &[u8]| -> Vec<u16> {
+            let id = IdentificationInformation::decode(frame).unwrap();
+            id.messages_sent_by_accessory.chunks_exact(2)
+                .chain(id.messages_received_from_accessory.chunks_exact(2))
+                .map(|id| u16::from_be_bytes([id[0], id[1]])).collect()
+        };
+        let library = [0x4c00, 0x4c01, 0x4c02, 0x4c06];
+        let shared = config();
+        let rfcomm = ControlMachine::new(shared.clone(), TestAuth).identification_frame();
+        assert!(!sent(&rfcomm).iter().any(|id| library.contains(id)));
+        for field in [6u8, 7] {
+            let shared = config();
+            let mut machine = ControlMachine::new_for_tunnel(shared.clone(), TestAuth);
+            let ids = sent(&machine.identification_frame());
+            assert!(library.iter().all(|id| ids.contains(id)));
+            let reject = [0x40, 0x40, 0, 10, 0x1d, 3, 0, 4, 0, field];
+            let ids = sent(&machine.handle(&reject).unwrap().unwrap());
+            assert!(!ids.iter().any(|id| library.contains(id)) && ids.contains(&0x5003));
+            /* Later links leave it out from the start. */
+            let next = ControlMachine::new_for_tunnel(shared, TestAuth).identification_frame();
+            assert!(!sent(&next).iter().any(|id| library.contains(id)));
+        }
+    }
+
+    #[test]
     fn now_playing_identification_includes_start_and_stop() {
         // Physical HU capture 4040000a1d0300040006 flags parameter 6.
         // The failed capability list advertised Now Playing without its stop.
@@ -1506,12 +1561,12 @@ mod tests {
         // Full reply for config(), including AppLinks, Destination Sharing IDs,
         // MapsDisplayName (sub-TLV 8), and the VehicleSpeedData splice.
         assert_eq!(hex, concat!(
-            "404001dd1d01000e000041756469205465737400000a00014d48493251000009",
+            "404001e51d01000e000041756469205465737400000a00014d48493251000009",
             "0002417564690000090003746573740000090004746573740000090005746573",
-            "7400003e0006aa01aa035703430150005002500352005203a101fffb41544156",
-            "41574159415b415c415d415f41604170ae00ae02ad00ad02ad0310da10dc10dd0032",
+            "740000440006aa01aa035703430150005002500352005203a101fffb41544156",
+            "41574159415b415c415d415f41604170ae00ae02ad00ad02ad0310da10dc10dd4c004c024c060034",
             "0007aa00aa02aa04aa05570243004e094e0d5001520152025204a100a102fffa",
-            "fffc415541584171ae01ad01ad0410db00050008000006000900000007000c65",
+            "fffc415541584171ae01ad01ad0410db4c0100050008000006000900000007000c65",
             "6e000007000d656e0000260011000600000000000e0001426c7565746f6f7468",
             "0000040002000a0003010203040506002d0014000600000f20000c0001566568",
             "69636c6500000500020000090006417564690000090008417564690000280015",

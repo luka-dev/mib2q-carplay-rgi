@@ -441,6 +441,8 @@ impl LoopbackReceiverControl {
                         | 0x10dd
                         | 0x5000
                         | crate::control::SET_NOW_PLAYING
+                        | crate::control::START_LIBRARY_INFORMATION
+                        | crate::control::PLAY_LIBRARY_CURRENT_SELECTION
                         | 0x5200
                         | 0x5203
                         | 0xa101

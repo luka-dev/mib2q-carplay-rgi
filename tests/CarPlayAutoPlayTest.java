@@ -214,6 +214,25 @@ public final class CarPlayAutoPlayTest {
         p.onPlayback(false, T0 + 5200);
         check("D".equals(run(5400, 90000, true, false)), "the driver's pause after a hold stands");
 
+        /* Seen in a car: the last thing played is a voice message, and the iPhone resumes it. */
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1000);
+        check(!p.stopMessage(true, false, T0 + 1200), "state and app may be out of step");
+        check(!p.stopMessage(false, false, T0 + 1600), "music is left alone");
+        check(!p.stopMessage(true, true, T0 + 1600), "not during a call");
+        check(p.stopMessage(true, false, T0 + 1600), "message is stopped");
+        p.onPlayback(false, T0 + 1700);
+        check("1800 ".equals(run(1800, 3000, true, false)), "and the music started");
+        p.onPlayback(true, T0 + 3000);
+        check(!p.stopMessage(true, false, T0 + 4000), "only once");
+
+        start();
+        run(0, 1000, true, false);
+        CarPlayAutoPlay.setLastInputForTest(T0 + 900);
+        p.onPlayback(true, T0 + 1000);
+        check(!p.stopMessage(true, false, T0 + 2000), "the driver may have asked for the message");
+
         /* Already playing over Bluetooth before CarPlay is up, then stopped by the switch. */
         start();
         p.onPlayback(true, T0 + 100);
