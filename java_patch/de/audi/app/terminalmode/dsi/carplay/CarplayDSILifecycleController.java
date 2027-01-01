@@ -64,6 +64,7 @@ import com.luka.carplay.framework.Log;
 import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.input.TouchpadController;
 import com.luka.carplay.input.ConsoleKeyCarPlay;
+import com.luka.carplay.connectivity.CarPlayBtProfileGuard;
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.input.SeekHold;
 import com.luka.carplay.core.SteeringWheelInputModule;
@@ -475,10 +476,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(7), 0);
                     this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(7), 1);
                 }
+                boolean bluetooth = this.this$0.dsiCarPlayListener.autoPlay.waitForBluetooth(
+                    CarPlayBtProfileGuard.areServicesLeaving(), active, System.currentTimeMillis());
                 int what = this.this$0.dsiCarPlayListener.autoPlay.poll(gen, System.currentTimeMillis(),
                     active, blocked);
                 if (what == CarPlayAutoPlay.DONE) return;
-                if (active && !blocked && this.this$0.dsiCarPlayListener.musicReturn.hasOwner()) this.endStartLoan();
+                if (active && !blocked && !bluetooth && this.this$0.dsiCarPlayListener.musicReturn.hasOwner()) this.endStartLoan();
                 if (what == CarPlayAutoPlay.PLAY) {
                     this.startMusic(this.this$0.dsiCarPlayListener.autoPlay.attempt());
                 } else if (what == CarPlayAutoPlay.RECLAIM) {
@@ -977,6 +980,9 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
          * So the car starts with a BORROW then, and ends it once the session is ACTIVE (see
          * endStartLoan()); that hands main audio to the iPhone whether it wants to play or not.
          * The car's source keeps playing until then.  True: started with that BORROW.
+         *
+         * The same BORROW, with the focus held, keeps an iPhone that resumes by itself quiet while its
+         * Bluetooth services are still closing: it would pause again when they do (car log).
          */
         private boolean offerHeldAudioToPhone(ResourceRequest[] requests, int[] owners) {
             boolean lent = false;
@@ -989,7 +995,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 boolean autoPlay = CarPlaySettingsUi.isAutoPlayEnabled();
                 boolean offer = (held || autoPlay) && owners[i] == 1 && type == CarPlayStartModeGate.TRANSFER_TAKE
                     && live.seeded && !live.audioRestricted && !live.audioPausedOrMuted;
-                if (offer && !held && !live.screenRestricted) {
+                boolean bluetooth = CarPlayBtProfileGuard.areServicesLeaving();
+                if (offer && autoPlay && (!held || bluetooth) && !live.screenRestricted) {
                     /* Unborrow constraint 1: the iPhone may also take it any time before that. */
                     requests[i] = this.this$0.transferObjectFactory.createResourceRequest(
                         r.getResourceID(), CarPlayStartModeGate.TRANSFER_BORROW, 1, 0, 0, 1);
@@ -1007,7 +1014,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 }
                 Log.w("StartAudio", "initial MAIN_AUDIO type=" + type + "->" + requests[i].getTransferType()
                     + " focusHeld=" + held + " autoPlay=" + autoPlay + " seeded=" + live.seeded
-                    + " restricted=" + live.audioRestricted + " paused=" + live.audioPausedOrMuted);
+                    + " restricted=" + live.audioRestricted + " paused=" + live.audioPausedOrMuted
+                    + " bluetooth=" + bluetooth);
             }
             return lent;
         }

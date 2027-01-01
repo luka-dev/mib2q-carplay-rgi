@@ -17,6 +17,12 @@
  *     immediately disconnects and rejects all stock BT profiles (A2DP/AVRCP,
  *     HFP, PBAP, MAP/MAP2, SIMAP, HEADSET) for the CarPlay phone so stock BT
  *     audio/telephony never collides with CarPlay.
+ *   - One step earlier when hands-free (HFP) is up while the wireless session is starting and
+ *     its iAP2 RFCOMM link is open (that link holds the ACL): the profiles go right away.
+ *     With HFP among them the iPhone takes about 2 s to close them, and when that falls into
+ *     the first seconds of music it pauses the music about a second later.
+ *   - A profile that has just connected takes 5 to 9 s to go (seen in a car), so the music waits
+ *     for the profiles: see areServicesLeaving() and CarPlayAutoPlay.
  *   - Unblocks Bluetooth completely (never blocks) for:
  *       * non-CarPlay phones (passengers, work phones not in known=/last_used=)
  *       * phones in denied=
@@ -262,6 +268,18 @@ public final class CarPlayBtProfileGuard {
     }
 
     private static final Map lastDisconnectMs = new HashMap();
+    /* Services last logged as connected, per known CarPlay phone (norm -> Integer). */
+    private static final Map loggedActiveServices = new HashMap();
+    /* Early drop while a wireless session starts: whose, and since when (0 = none). */
+    private static final int HFP_MASK = DSIBluetooth.SERVICETYPE_TELEPHONY_HFP
+        | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP_HF;
+    private static final long EARLY_DROP_WINDOW_MS = 15000L;
+    private static final long EARLY_RECHECK_MS = 500L;
+    private static final int MAX_EARLY_RECHECKS = 20;
+    private static String earlyDropMac = null;
+    private static long earlyDropAtMs = 0L;
+    private static int earlyRechecks = 0;
+    private static volatile boolean startingForTest = false;
     private static final Set activeKnownBtMacs = new HashSet();
     private static final Set activeUnknownBtMacs = new HashSet();
     private static boolean trustedSnapshotSeen = false;
@@ -325,6 +343,57 @@ public final class CarPlayBtProfileGuard {
         return CarPlayApp.isWirelessEstablished();
     }
 
+    private static boolean isWirelessSessionStarting() {
+        return carPlayActiveOverride >= 0 ? startingForTest : CarPlayApp.isWirelessActivating();
+    }
+
+    /** Test seam: a wireless session that is ACTIVATING (use with setCarPlayActiveForTest(0)). */
+    public static void setWirelessStartingForTest(boolean starting) {
+        startingForTest = starting;
+    }
+
+    /** The CarPlay phone still has Bluetooth audio, hands-free or the like open, and it is going.
+     *  Music that starts now is paused by the iPhone when that closes, or plays into it. */
+    public static boolean areServicesLeaving() {
+        synchronized (LOCK) {
+            if (cachedDevices == null || !(isCarPlaySessionActive() || isWirelessSessionStarting())) return false;
+            for (int i = 0; i < cachedDevices.length; i++) {
+                TrustedDevice d = cachedDevices[i];
+                if (d == null || (d.getActiveServiceTypes() & ALL_BLOCKED_MASK) == 0) continue;
+                if (isActiveCarPlayPeerLocked(normalizeCanonicalMac(d.getDeviceAddress()))) return true;
+            }
+            return false;
+        }
+    }
+
+    private static void resetEarlyDropLocked() {
+        earlyDropMac = null;
+        earlyDropAtMs = 0L;
+        earlyRechecks = 0;
+    }
+
+    /** An early drop was made for this phone and the session it was made for is still coming
+     *  up.  Bounded, so a start that never finishes gives the phone its profiles back. */
+    private static boolean isEarlyDropOpenLocked(String norm, long nowMs) {
+        return norm != null && norm.equals(earlyDropMac) && isWirelessSessionStarting()
+            && nowMs >= earlyDropAtMs && nowMs - earlyDropAtMs < EARLY_DROP_WINDOW_MS;
+    }
+
+    /** May the profiles of this phone go before the session is ACTIVE?  See the file header. */
+    private static boolean mayDropEarlyLocked(String norm, int active, long nowMs) {
+        if (!isWirelessSessionStarting()) return false;
+        if (norm.equals(earlyDropMac)) return isEarlyDropOpenLocked(norm, nowMs);
+        if ((active & HFP_MASK) == 0 || CarPlaySettingsUi.isHfpCallActive()
+                || !isRfcommActiveLocked(norm)
+                || !isActiveCarPlayPeerLocked(norm)) {
+            return false;
+        }
+        earlyDropMac = norm;
+        earlyDropAtMs = nowMs;
+        Log.w(TAG, "CarPlay is starting with hands-free up, dropping BT services early");
+        return true;
+    }
+
     private static boolean isAnyCarPlayActive() {
         int ov = carPlayActiveOverride;
         if (ov >= 0) return ov != 0;
@@ -378,6 +447,9 @@ public final class CarPlayBtProfileGuard {
             lastUsedMac = null;
             rfcommActiveMac = null;
             lastDisconnectMs.clear();
+            loggedActiveServices.clear();
+            resetEarlyDropLocked();
+            startingForTest = false;
             activeKnownBtMacs.clear();
             activeUnknownBtMacs.clear();
             trustedSnapshotSeen = false;
@@ -532,6 +604,7 @@ public final class CarPlayBtProfileGuard {
                 policyMtime = Long.MIN_VALUE;
                 rfcommMtime = Long.MIN_VALUE;
                 lastDisconnectMs.clear();
+                resetEarlyDropLocked();
                 resetDisconnectRetryStateLocked();
                 if (dsi != null && !disconnectedDevices.isEmpty()) {
                     restoreOps = new ArrayList();
@@ -557,6 +630,7 @@ public final class CarPlayBtProfileGuard {
         DSIBluetooth dsi;
         synchronized (LOCK) {
             dsi = activeDsi;
+            if (!isWirelessSessionStarting()) resetEarlyDropLocked();
             if (!isCarPlaySessionActive()) {
                 resetDisconnectRetryStateLocked();
                 restoreDeferralCount = 0;
@@ -781,6 +855,10 @@ public final class CarPlayBtProfileGuard {
             String norm = (String) e.getKey();
             DisconnectedDeviceState saved = (DisconnectedDeviceState) e.getValue();
             if (!restoreAll && norm != null && isActiveCarPlayPeerLocked(norm)) {
+                continue;
+            }
+            if (isEarlyDropOpenLocked(norm, System.currentTimeMillis())) {
+                deferredAny = true;
                 continue;
             }
             if (norm == null || saved == null || saved.rawAddr == null
@@ -1475,7 +1553,7 @@ public final class CarPlayBtProfileGuard {
         int svc = req.getBtServiceType();
         boolean blockNow = false;
         synchronized (LOCK) {
-            if (!isCarPlaySessionActive()) return;
+            if (!isCarPlaySessionActive() && !isEarlyDropOpenLocked(norm, nowMs)) return;
             refreshLocked();
             if (!isActiveCarPlayPeerLocked(norm)) return;
             if ((svc & ALL_BLOCKED_MASK) != 0) {
@@ -1725,7 +1803,38 @@ public final class CarPlayBtProfileGuard {
     public static void handleTrustedDevices(DSIBluetooth dsi, TrustedDevice[] devices,
                                             int validFlag, long nowMs) {
         if (dsi == null || devices == null || validFlag != 1) return;
+        logActiveServices(dsi, devices);
         evaluateTrustedDevices(dsi, devices, nowMs);
+    }
+
+    /** Log when the stock Bluetooth services of a known CarPlay phone really come up or go
+     *  down.  requestDisconnectService only asks for it, and the iPhone may pause its music
+     *  when a link goes, so the log has to show that moment next to the playback rate. */
+    private static void logActiveServices(DSIBluetooth dsi, TrustedDevice[] devices) {
+        for (int i = 0; i < devices.length; i++) {
+            TrustedDevice d = devices[i];
+            if (d == null) continue;
+            String norm = normalizeCanonicalMac(d.getDeviceAddress());
+            if (norm == null) continue;
+            int active = d.getActiveServiceTypes();
+            int before;
+            boolean session;
+            synchronized (LOCK) {
+                if (activeDsi != null && activeDsi != dsi) return;
+                refreshLocked();
+                if (!knownMacs.contains(norm)) {
+                    loggedActiveServices.remove(norm);
+                    continue;
+                }
+                Integer prev = (Integer) loggedActiveServices.get(norm);
+                before = prev == null ? 0 : prev.intValue();
+                if (active == before) continue;
+                loggedActiveServices.put(norm, new Integer(active));
+                session = isCarPlaySessionActive();
+            }
+            Log.w(TAG, "BT services now " + active + " (up " + (active & ~before)
+                + ", down " + (before & ~active) + ") carplay=" + session + " peer " + norm);
+        }
     }
 
     /** Evaluate BT guard/wake/probe state. When {@code dsiDevices} is non-null (a live
@@ -1776,6 +1885,7 @@ public final class CarPlayBtProfileGuard {
                 Set seenActiveUnknown = new HashSet();
                 Set seenForgotten = new HashSet();
                 boolean hasDeferredUnknown = false;
+                boolean earlyRecheck = false;
                 long deferredWakeDelayMs = 0L;
                 boolean sawActivePeerWithBlocked = false;
                 long deferredDisconnectDelayMs = 0L;
@@ -1893,7 +2003,18 @@ public final class CarPlayBtProfileGuard {
                      * open RFCOMM ch 4 (and breaks BT audio if CarPlay isn't running).
                      * While active, only disconnect the active CarPlay peer (not a
                      * passenger's previously paired phone in known=). */
-                    if (!cpActive || !isActiveCarPlayPeerLocked(norm)) {
+                    if (!cpActive) {
+                        if (!mayDropEarlyLocked(norm, active, nowMs)) {
+                            /* Hands-free can come up just before the RFCOMM marker does. */
+                            if ((active & HFP_MASK) != 0 && isWirelessSessionStarting()
+                                    && !norm.equals(earlyDropMac)
+                                    && earlyRechecks < MAX_EARLY_RECHECKS) {
+                                earlyRechecks++;
+                                earlyRecheck = true;
+                            }
+                            continue;
+                        }
+                    } else if (!isActiveCarPlayPeerLocked(norm)) {
                         continue;
                     }
                     int toDrop = active & ALL_BLOCKED_MASK;
@@ -1943,7 +2064,8 @@ public final class CarPlayBtProfileGuard {
                         }
                     }
                 }
-                long recheckDelayMs = hasDeferredUnknown ? 14000L : 0L;
+                long recheckDelayMs = earlyRecheck ? EARLY_RECHECK_MS
+                    : hasDeferredUnknown ? 14000L : 0L;
                 if (deferredWakeDelayMs > 0L
                         && (recheckDelayMs == 0L || deferredWakeDelayMs < recheckDelayMs)) {
                     recheckDelayMs = deferredWakeDelayMs;
@@ -2027,7 +2149,7 @@ public final class CarPlayBtProfileGuard {
                 return lastUsedMac != null && lastUsedMac.equals(norm);
             }
         }
-        return false;
+        return carPlayActiveOverride >= 0 && startingForTest;
     }
 
     private static boolean hasUnackedActiveBlockedBitLocked(String norm) {
@@ -2179,7 +2301,8 @@ public final class CarPlayBtProfileGuard {
             PendingServiceOp op = (PendingServiceOp) ops.get(i);
             synchronized (LOCK) {
                 if (activeDsi != null && activeDsi != dsi) return;
-                if (!isCarPlaySessionActive() || !isActiveCarPlayPeerLocked(op.norm)) {
+                if (!(isCarPlaySessionActive() || isEarlyDropOpenLocked(op.norm, System.currentTimeMillis()))
+                        || !isActiveCarPlayPeerLocked(op.norm)) {
                     lastDisconnectMs.remove(op.norm + ":" + op.bit);
                     continue;
                 }

@@ -26,6 +26,10 @@
  * One exception: when the car takes it before any music has played, and the driver has done nothing,
  * it is the last source of the car starting late.  That does not count, so it is taken back, once.
  *
+ * Nothing is pressed while the phone's Bluetooth audio is still closing (at most BLUETOOTH_MS, and
+ * only until the driver does something): the iPhone pauses the music when it closes, or plays into
+ * it unheard (both seen in a car).
+ *
  * "Play" is the caller's CarPlayMusicApp: it never starts a voice message.  When the iPhone resumes
  * one by itself, stopMessage() ends it, once, and the music is started instead; not when the driver
  * has done anything in CarPlay since it connected.
@@ -73,6 +77,10 @@ public final class CarPlayAutoPlay {
     /** The owner is reported as "nobody" for some ms on many changes. */
     static final long RECLAIM_MS = 600L;
 
+    /** Bluetooth services took up to 8 s after ACTIVE to close. */
+    static final long BLUETOOTH_MS = 10000L;
+    static final long BLUETOOTH_SETTLE_MS = 300L;
+
     private static volatile long lastInputMs;
     private static volatile boolean carSourceKey;
     /** Armed and nothing has played yet: the car's audio is about to go to the iPhone. */
@@ -105,6 +113,8 @@ public final class CarPlayAutoPlay {
     private boolean lateStopUsed;
     private boolean messageStopped;
     private boolean reclaimed;
+    private boolean bluetooth;
+    private long bluetoothEndMs;
 
     /** The driver touched, turned or pressed something that goes to CarPlay. */
     public static void noteUserInput() {
@@ -155,6 +165,8 @@ public final class CarPlayAutoPlay {
         this.lateStopUsed = false;
         this.messageStopped = false;
         this.reclaimed = false;
+        this.bluetooth = false;
+        this.bluetoothEndMs = 0L;
         return this.generation;
     }
 
@@ -254,6 +266,23 @@ public final class CarPlayAutoPlay {
             + ", iPhone has main audio=" + this.audioOwned);
     }
 
+    /** Before poll(): the phone's Bluetooth services are still closing.  True = the music waits. */
+    public synchronized boolean waitForBluetooth(boolean closing, boolean active, long now) {
+        if (!this.armed) return false;
+        if (!active) return closing;
+        long since = this.activeMs == 0L ? now : this.activeMs;
+        boolean wait = closing && now - since < BLUETOOTH_MS && lastInputMs < this.armedMs;
+        if (wait && !this.bluetooth) {
+            Log.w(TAG, "music waits for the phone's Bluetooth services to close");
+        } else if (!wait && this.bluetooth) {
+            Log.w(TAG, "Bluetooth services closed=" + !closing + " after " + (now - since) + " ms");
+            this.bluetoothEndMs = now;
+            if (this.activeMs != 0L) this.untilMs = Math.max(this.untilMs, now + WINDOW_MS);
+        }
+        this.bluetooth = wait;
+        return wait;
+    }
+
     /** What to do now; PLAY is returned at most MAX_PRESSES times per session. */
     public synchronized int poll(int gen, long now, boolean active, boolean blocked) {
         if (!this.armed || gen != this.generation) return DONE;
@@ -270,7 +299,7 @@ public final class CarPlayAutoPlay {
         if (this.seeking) return WAIT;
         if (now > this.untilMs) return finish(this.playing ? "music is running"
             : "window over" + (this.everBlocked ? ", held back by a call, Siri, mute or paused/restricted audio" : ""));
-        if (this.playing) return WAIT;
+        if (this.playing || this.bluetooth) return WAIT;
         if (blocked) {
             this.everBlocked = true;
             return WAIT;
@@ -294,6 +323,7 @@ public final class CarPlayAutoPlay {
             }
         }
         if (this.seekEndMs != 0L) due = Math.max(due, this.seekEndMs + SEEK_SETTLE_MS);
+        if (this.bluetoothEndMs != 0L) due = Math.max(due, this.bluetoothEndMs + BLUETOOTH_SETTLE_MS);
         if (this.presses > 0) {
             due = Math.max(due, this.pressedMs + REPRESS_MS * Math.max(1, this.tries));
         }

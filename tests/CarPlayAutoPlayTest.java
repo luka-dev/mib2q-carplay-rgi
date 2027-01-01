@@ -120,6 +120,25 @@ public final class CarPlayAutoPlayTest {
         p.onPlayback(false, T0 + 6000);
         check("D".equals(run(6500, 60000, true, false)), "driver paused in the opened player");
 
+        /* Bluetooth audio of the phone still closes: Play waits for it (car log: it closed 8 s after
+         * ACTIVE, the music before that was not heard and paused). */
+        start();
+        p.onPlayback(false, T0);
+        for (long t = 0; t < 8000; t += 200) {
+            check(p.waitForBluetooth(true, true, T0 + t), "must wait at " + t);
+            check("".equals(run(t, t, true, false)), "no Play while Bluetooth closes, at " + t);
+        }
+        check(!p.waitForBluetooth(false, true, T0 + 8000), "closed");
+        check(run(8000, 10000, true, false).startsWith("8400 "), "Play right after it closed");
+        start();
+        run(0, 0, true, false);
+        check(p.waitForBluetooth(true, true, T0 + 9900), "still in time");
+        check(!p.waitForBluetooth(true, true, T0 + 10000), "never longer than 10 s");
+        check(run(10000, 11000, true, false).startsWith("10400 "), "Play although it never closed");
+        start();
+        CarPlayAutoPlay.setLastInputForTest(T0 + 100);
+        check(!p.waitForBluetooth(true, true, T0 + 200), "the driver does something: no waiting");
+
         start();
         run(0, 1000, true, false);
         CarPlayAutoPlay.noteCarSourceKey();

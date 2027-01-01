@@ -236,6 +236,9 @@ public final class CarPlaySettingsUi {
     /** Settings snapshot push server port (CarPlaySettingsServer, 127.0.0.1:19811). */
     public static final int SETTINGS_PORT = CarPlaySettingsServer.PORT;
     private static volatile int currentHfpActive = 0;
+
+    /** True while the MMI has a hands-free call. */
+    static boolean isHfpCallActive() { return currentHfpActive != 0; }
     private static volatile int currentStandby = 0;
 
     public static final int MODEL_SPATIAL          = 2500500;     // module 25, index 500
