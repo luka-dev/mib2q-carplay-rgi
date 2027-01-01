@@ -413,6 +413,7 @@ Open **Sound → CarPlay settings**, or go to **Main Menu → Settings → Conne
 | **Wireless CarPlay** | Allows the iPhone to connect over Wi-Fi on compatible installations. On by default. |
 | **USB CarPlay** | Allows wired CarPlay. Turn off to charge over USB while staying on wireless CarPlay. On by default. |
 | **Car Wi-Fi Internet** | Off by default. The iPhone uses its own cellular data and the MMI suppresses the automatic hotspot SIM prompt. Turn it on to use the car’s SIM. After a cold start the MMI waits for mobile data, then allows CarPlay to connect even if the car stays offline. Requires Wireless CarPlay. |
+| **Start Screen** — iPhone decides / CarPlay Home / Maps / Now Playing | The first CarPlay screen of each connection, requested once when CarPlay first appears on the MMI. It does not switch the MMI to CarPlay by itself, and a console key, favourite or call takes precedence. The default leaves the choice to the iPhone. |
 
 ### Audio
 

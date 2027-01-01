@@ -54,6 +54,7 @@ import org.dsi.ifc.carplay.TouchEvent;
 import com.luka.carplay.bus.CarplayBus;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.core.CarPlayStartModeGate;
+import com.luka.carplay.core.CarPlayStartScreen;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.input.CursorPad;
 import com.luka.carplay.input.TouchpadController;
@@ -108,6 +109,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         this.dsiCarPlayListener = carplaydsilifecyclecontroller$dsicarplaylistenerimpl;
         this.dsiCarPlayListener.setDsiCarplaySafe(dsicarplaysafe);
         this.carPlayDsiController = new CarplayDSILifecycleController.CarplayDSIController(this);
+        final CarplayDSILifecycleController.CarplayDSIController startScreenController = this.carPlayDsiController;
+        this.dsiCarPlayListener.setStartScreenCheck(new Runnable() {
+            public void run() {
+                startScreenController.requestStartScreenIfDue();
+            }
+        });
         this.configuration = icontext.getConfiguration();
         this.keyEventController = new CarplayDSILifecycleController.TerminalModeDSIKeyEventsController(this);
         this.fw = icontext.getFramework();
@@ -364,6 +371,31 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 return;
             }
             this.startModeGate.onDeviceActivated(tmDevice.getUniqueID());
+            this.requestStartScreenIfDue();
+        }
+
+        /** Requests the chosen start screen once per session; see CarPlayStartScreen. */
+        void requestStartScreenIfDue() {
+            try {
+                DSICarplayListenerImpl listener = this.this$0.dsiCarPlayListener;
+                if (!listener.startScreen.take(
+                        this.startModeGate.getState() == CarPlayStartModeGate.STATE_ACTIVE,
+                        listener.isScreenOwnedByDevice(),
+                        appStatePhoneOrSpeech || mainAudioPhoneOrSpeech || GatedPhoneService.hasActiveCalls())) {
+                    return;
+                }
+                String url = ConsoleKeyCarPlay.urlFor(CarPlaySettingsUi.getStartScreenAction());
+                if (url == null) return;
+                Log.i("StartScreen", "requesting " + url);
+                if (ConsoleKeyCarPlay.URL_HOME.equals(url)) {
+                    this.this$0.dsiCarplaySafe.postButtonEvent(2, 0);
+                    this.this$0.dsiCarplaySafe.postButtonEvent(2, 1);
+                } else {
+                    this.this$0.dsiCarplaySafe.requestUI2(url);
+                }
+            } catch (Throwable t) {
+                Log.w("StartScreen", "request failed", t);
+            }
         }
 
         void executeBind(boolean isAdd, String reason, Runnable physicalAction) {
@@ -381,6 +413,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         void cancelPendingUi() {
+            /* Every explicit target (console key, preset, dial) comes through here. */
+            this.this$0.dsiCarPlayListener.startScreen.cancel("another screen was opened");
             this.pairedConstraintUiToken.set(null);
             this.startModeGate.cancelPendingUi();
         }
@@ -457,6 +491,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     ITMStateListener sl = new ITMStateListener() {
                         public void updateState(TMState tmState) {
                             CarplayDSIController.this.startModeGate.onLiveStateUpdated();
+                            CarplayDSIController.this.requestStartScreenIfDue();
                         }
                     };
                     try {
@@ -580,6 +615,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                             && curTok.bindingEpoch == expectedEpoch
                             && CarplayDSIController.this.startModeGate.hadRejectedActivation()) {
                             CarplayDSIController.this.startModeGate.onDeviceActivated(devId);
+                            CarplayDSIController.this.requestStartScreenIfDue();
                         }
                     }
                 });
@@ -876,6 +912,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 }
                 this.this$0.dsiCarPlayListener.resetPlaybackState();
                 this.this$0.dsiCarPlayListener.trackRequestedScreenOwner(aidsiresource);
+                /* A DSI rebind inside a running session is not a new connection. */
+                if (!alreadyActiveRebind) this.this$0.dsiCarPlayListener.startScreen.arm();
                 if (!this.startModeGate.isTokenCurrent(token)) {
                     return;
                 }
@@ -1209,6 +1247,12 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private long consumedTelUrlSeq;
         private DSICarplaySafe dsiCarplaySafe;
         private final PlayPositionLogger playPositionLogger;
+        final CarPlayStartScreen startScreen = new CarPlayStartScreen();
+        private volatile Runnable startScreenCheck;
+
+        void setStartScreenCheck(Runnable check) {
+            this.startScreenCheck = check;
+        }
 
         void setDsiCarplaySafe(DSICarplaySafe dsi) {
             this.dsiCarplaySafe = dsi;
@@ -1395,8 +1439,10 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                         this.screenOwnedByDevice = owned;
                         this.screenOwnerRevision++;
                     }
+                    this.startScreen.onScreenReported(owned);
                     if (owned && this.dsiCarplaySafe != null) {
                         String url = consumePendingTelUrl(System.currentTimeMillis());
+                        if (url != null) this.startScreen.cancel("another screen was opened");
                         if (ConsoleKeyCarPlay.URL_HOME.equals(url)) {
                             this.dsiCarplaySafe.postButtonEvent(2, 0);
                             this.dsiCarplaySafe.postButtonEvent(2, 1);
@@ -1493,6 +1539,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         }
 
         void resetScreenOwnership() {
+            this.startScreen.cancel("session reset");
             synchronized (this.screenOwnerLock) {
                 this.screenOwnedByDevice = false;
                 this.screenOwnerRevision++;
@@ -1555,6 +1602,9 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                                 this.this$0
                                     .dioDSIControllerListener
                                     .updateMode(this.val$appStateList, this.val$resourceList);
+                                /* After the stock HMI has processed the hand-over. */
+                                Runnable check = this.this$0.startScreenCheck;
+                                if (check != null) check.run();
                             }
                         }
                     );

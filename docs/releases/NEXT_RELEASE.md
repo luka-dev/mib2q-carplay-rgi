@@ -69,6 +69,7 @@ This update adds Cluster Scale, 30 FPS wireless maps, Apple Maps destination sha
 
 ### 🎨 MMI UI, Album Art & Favourite Buttons `1–8`
 
+- **Start Screen.** Choose the first CarPlay screen of each connection under **CarPlay settings → Connection → Start Screen**: **CarPlay Home**, **Maps** or **Now Playing**. The default, **iPhone decides**, keeps the previous behaviour.
 - **Cleaner CarPlay settings layout.** The **Controls** section is now split into two clear groups — **Touchpad** (*Touchpad Mode*, *Cursor Speed*) and **Buttons** (*MENU/NAV/MEDIA/TEL/RADIO remappings*, *Hold Key for Car Function*, *Assign App to Favorite*) — across all 25 MMI languages.
 - **Crisper 25-language Infoline hints.** Shortened and polished helper hints across **CarPlay settings** and **Sound processing** so they read cleanly on the MMI screen in all 25 languages, including all new settings and WLAN guard popups.
 - **Album art & Now Playing metadata.**

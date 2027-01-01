@@ -122,6 +122,7 @@ public final class CarPlaySettingsUi {
     private static final int KEY_CURSOR_PHYSICAL_CLICK = 1048;
     private static final int KEY_CURSOR_DOUBLE_TAP     = 1049;
     /* 1050 reserved (formerly KEY_TOUCHPAD_TYPE; touchpad geometry is auto-detected via KbdService). */
+    private static final int KEY_START_SCREEN          = 1051;
 
     /* Return-to-Sound navigation when CarPlay settings was opened from Sound (HMIToneEvoHigh). */
     private static final int EVENT_HK_RETURN = 1741; // SMEventSystem.HK_RETURN (verified US MU1316 + CN MU1003)
@@ -196,6 +197,16 @@ public final class CarPlaySettingsUi {
     public static final int DEST_SHARING_STAY_CARPLAY = 1;
     public static final int DEST_SHARING_DEFAULT = DEST_SHARING_AUDI_NAV;
 
+    /* First CarPlay screen of a session (core/CarPlayStartScreen); 0 leaves it to the iPhone. */
+    public static final int START_SCREEN_AUTO       = 0;
+    public static final int START_SCREEN_HOME       = 1;
+    public static final int START_SCREEN_MAPS       = 2;
+    public static final int START_SCREEN_NOWPLAYING = 3;
+    public static final int START_SCREEN_DEFAULT    = START_SCREEN_AUTO;
+    private static final int[] START_SCREEN_ACTIONS = new int[]{
+        ConsoleKeyCarPlay.ACTION_OFF, ConsoleKeyCarPlay.ACTION_HOME,
+        ConsoleKeyCarPlay.ACTION_MAPS, ConsoleKeyCarPlay.ACTION_NOWPLAYING };
+
     public static final int WIRELESS_CARPLAY_DEFAULT    = 1;
     public static final int USB_CARPLAY_DEFAULT         = 1;
     public static final int WIFI_INTERNET_DEFAULT       = 0;
@@ -251,6 +262,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_CURSOR_PHYSICAL_CLICK = 2500528;     // module 25, index 528
     public static final int MODEL_CURSOR_DOUBLE_TAP     = 2500529;     // module 25, index 529
     /* 2500530 reserved (formerly MODEL_TOUCHPAD_TYPE). */
+    public static final int MODEL_START_SCREEN          = 2500531;     // module 25, index 531
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -273,6 +285,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_WIRED_REMINDER_ONLY   = MODEL_WIRED_REMINDER_ONLY % 100000;
     private static final int INDEX_CURSOR_PHYSICAL_CLICK = MODEL_CURSOR_PHYSICAL_CLICK % 100000;
     private static final int INDEX_CURSOR_DOUBLE_TAP     = MODEL_CURSOR_DOUBLE_TAP % 100000;
+    private static final int INDEX_START_SCREEN          = MODEL_START_SCREEN % 100000;
 
     /* Stock ConnectivityModelBank WLAN switches (identical across US/EU/CN jars).
      * Not added to EXTRA_MODELS — already registered in ConnectivityModelBank.modelIDs. */
@@ -315,6 +328,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_CURSOR_PHYSICAL_CLICK = 2509953;
     private static final int INTERNAL_ID_CURSOR_DOUBLE_TAP     = 2509954;
     /* 2509955 reserved (formerly INTERNAL_ID_TOUCHPAD_TYPE). */
+    private static final int INTERNAL_ID_START_SCREEN          = 2509956;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
@@ -322,7 +336,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
     private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1603 (text ids 2501500..2501603)
+    // HMIConnectivityEvoHigh string table slots 1500..1606 (text ids 2501500..2501606)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -427,7 +441,10 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_CURSOR_DOUBLE_TAP_HINT       = 2501601;
     public static final int TEXT_WIRELESS_SSID_HIDDEN_WARN    = 2501602;
     public static final int TEXT_WLAN_SSID_HIDDEN_POPUP       = 2501603;
-    private static final int TEXT_LAST                        = TEXT_WLAN_SSID_HIDDEN_POPUP;
+    public static final int TEXT_START_SCREEN                 = 2501604;
+    public static final int TEXT_START_SCREEN_AUTO            = 2501605;
+    public static final int TEXT_START_SCREEN_HINT            = 2501606;
+    private static final int TEXT_LAST                        = TEXT_START_SCREEN_HINT;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -540,7 +557,10 @@ public final class CarPlaySettingsUi {
         "Double-Tap to Click",
         "Double-tap the touchpad to click under the cursor",
         "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
-        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay."
+        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay.",
+        "Start Screen",
+        "iPhone decides",
+        "First CarPlay screen after connecting"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -564,6 +584,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel destSharingModel;
     private static volatile ChoiceModel wirelessCarPlayModel;
     private static volatile ChoiceModel usbCarPlayModel;
+    private static volatile ChoiceModel startScreenModel;
     private static volatile ChoiceModel touchpadModeModel;
     private static volatile ChoiceModel wifiInternetModel;
     private static volatile ChoiceModel wiredReminderOnlyModel;
@@ -601,6 +622,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingDestSharing     = DEST_SHARING_DEFAULT;
     private static volatile int pendingWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int pendingUsbCarPlay      = USB_CARPLAY_DEFAULT;
+    private static volatile int pendingStartScreen     = START_SCREEN_DEFAULT;
     private static volatile int pendingTouchpadMode    = TOUCHPAD_MODE_DEFAULT;
     private static volatile int pendingWifiInternet       = WIFI_INTERNET_DEFAULT;
     private static volatile int pendingWiredReminderOnly  = WIRED_REMINDER_ONLY_DEFAULT;
@@ -622,6 +644,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentDestSharing        = DEST_SHARING_DEFAULT;
     private static volatile int currentWirelessCarPlay    = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int currentUsbCarPlay         = USB_CARPLAY_DEFAULT;
+    private static volatile int currentStartScreen        = START_SCREEN_DEFAULT;
     private static volatile int currentTouchpadMode       = TOUCHPAD_MODE_DEFAULT;
     private static volatile int currentWifiInternet       = WIFI_INTERNET_DEFAULT;
     private static volatile int currentWiredReminderOnly  = WIRED_REMINDER_ONLY_DEFAULT;
@@ -817,6 +840,15 @@ public final class CarPlaySettingsUi {
         return currentDestSharing;
     }
 
+    /** ConsoleKeyCarPlay.ACTION_* of the chosen start screen; ACTION_OFF leaves it to the iPhone. */
+    public static int getStartScreenAction() {
+        return START_SCREEN_ACTIONS[boundStartScreen(currentStartScreen)];
+    }
+
+    private static int boundStartScreen(int v) {
+        return v < 0 || v >= START_SCREEN_ACTIONS.length ? START_SCREEN_DEFAULT : v;
+    }
+
     public static boolean isWirelessCarPlayEnabled() {
         return currentWirelessCarPlay != 0;
     }
@@ -950,6 +982,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_SOUND_PROCESSING);
                 FlushValuesDict.register(NAMESPACE, KEY_WIRELESS_CARPLAY);
                 FlushValuesDict.register(NAMESPACE, KEY_USB_CARPLAY);
+                FlushValuesDict.register(NAMESPACE, KEY_START_SCREEN);
                 FlushValuesDict.register(NAMESPACE, KEY_CONSOLE_KEYS);
                 FlushValuesDict.register(NAMESPACE, KEY_TOUCHPAD_MODE);
                 FlushValuesDict.register(NAMESPACE, KEY_WIFI_INTERNET);
@@ -991,6 +1024,8 @@ public final class CarPlaySettingsUi {
             currentWirelessCarPlay = readBounded(KEY_WIRELESS_CARPLAY, WIRELESS_CARPLAY_DEFAULT, 0, 1);
             wirelessCarPlayLoaded = true;
             currentUsbCarPlay = readBounded(KEY_USB_CARPLAY, USB_CARPLAY_DEFAULT, 0, 1);
+            currentStartScreen = readBounded(KEY_START_SCREEN, START_SCREEN_DEFAULT,
+                START_SCREEN_AUTO, START_SCREEN_NOWPLAYING);
             currentTouchpadMode = readBounded(KEY_TOUCHPAD_MODE, TOUCHPAD_MODE_DEFAULT, 0, 1);
             currentWifiInternet = readBounded(KEY_WIFI_INTERNET, WIFI_INTERNET_DEFAULT, 0, 1);
             currentWiredReminderOnly = readBounded(KEY_WIRED_REMINDER_ONLY, WIRED_REMINDER_ONLY_DEFAULT, 0, 1);
@@ -1025,6 +1060,7 @@ public final class CarPlaySettingsUi {
             showDestSharing(currentDestSharing);
             showWirelessCarPlay(currentWirelessCarPlay);
             showUsbCarPlay(currentUsbCarPlay);
+            showStartScreen(currentStartScreen);
             showTouchpadMode(currentTouchpadMode);
             showWifiInternet(currentWifiInternet);
             showWiredReminderOnly(currentWiredReminderOnly);
@@ -1057,7 +1093,8 @@ public final class CarPlaySettingsUi {
                 + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad")
                 + ", cursor_speed=" + currentCursorSpeed
                 + ", cursor_phys_click=" + currentCursorPhysicalClick
-                + ", cursor_double_tap=" + currentCursorDoubleTap);
+                + ", cursor_double_tap=" + currentCursorDoubleTap
+                + ", start_screen=" + currentStartScreen);
         } catch (Throwable t) {
             Log.w(TAG, "boot failed: " + t);
         }
@@ -1187,6 +1224,14 @@ public final class CarPlaySettingsUi {
         currentDestSharing = v;
         storeKey(KEY_DEST_SHARING, v);
         Log.i(TAG, "selected destination sharing mode " + v);
+    }
+
+    /** The user chose the first CarPlay screen (START_SCREEN_*); applies from the next connection. */
+    public static void selectStartScreen(int screen) {
+        int v = boundStartScreen(screen);
+        currentStartScreen = v;
+        storeKey(KEY_START_SCREEN, v);
+        Log.i(TAG, "selected start_screen " + v);
     }
 
     public static void selectWirelessCarPlay(int enable) {
@@ -1639,6 +1684,15 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showStartScreen(int screen) {
+        try {
+            int v = boundStartScreen(screen);
+            pendingStartScreen = v;
+            ChoiceModel m = startScreenModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     public static void showUsbCarPlay(int enable) {
         try {
             int v = enable != 0 ? 1 : 0;
@@ -1724,7 +1778,7 @@ public final class CarPlaySettingsUi {
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_ALT_SCALE, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
             MODEL_DEST_SHARING,
-            MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
+            MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY, MODEL_START_SCREEN,
             MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_WIRED_REMINDER_ONLY, MODEL_CURSOR_SPEED,
             MODEL_CURSOR_PHYSICAL_CLICK, MODEL_CURSOR_DOUBLE_TAP,
             MODEL_KEY_ACTION_BASE, MODEL_KEY_ACTION_BASE + 1, MODEL_KEY_ACTION_BASE + 2,
@@ -1733,7 +1787,7 @@ public final class CarPlaySettingsUi {
         };
 
         Bank() {
-            int need = INDEX_CURSOR_DOUBLE_TAP + 1;
+            int need = INDEX_START_SCREEN + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1939,6 +1993,23 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingDestSharing);
                 this.models[i] = m;
                 destSharingModel = m;
+                return;
+            }
+            if (i == INDEX_START_SCREEN) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_START_SCREEN);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = boundStartScreen(value);
+                            m.setValue(v);
+                            selectStartScreen(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingStartScreen);
+                this.models[i] = m;
+                startScreenModel = m;
                 return;
             }
             if (i == INDEX_WIRELESS_CARPLAY) {
@@ -2832,6 +2903,13 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_WIFI_INTERNET, wifiInternetItem);
             menu.addWithPosition(wifiInternetItem, pos++);
             wifiInternetMenuItem = wifiInternetItem;
+
+            MenuItemController startScreenItem = createComboItem(terminal, MODEL_START_SCREEN,
+                TEXT_START_SCREEN, new int[]{TEXT_START_SCREEN_AUTO, TEXT_KEY_ACTION_HOME,
+                    TEXT_KEY_ACTION_MAPS, TEXT_KEY_ACTION_NOWPLAYING},
+                TEXT_START_SCREEN_HINT, INTERNAL_ID_START_SCREEN);
+            registerScreenView(screen, MODEL_START_SCREEN, startScreenItem);
+            menu.addWithPosition(startScreenItem, pos++);
 
             // --- Section 2: Audio ---
             // Always retain the audio rows and their persisted values. Availability

@@ -343,6 +343,8 @@ public final class CarPlayStartModeGateTest {
                         String url = (String)a[0];
                         sentUi2.add(url);
                         logEvents.add("UI2:" + url);
+                    } else if ("postButtonEvent".equals(name)) {
+                        logEvents.add("BUTTON:" + a[0] + ":" + a[1]);
                     }
                     return defaultVal(m.getReturnType());
                 });
@@ -4469,6 +4471,143 @@ public final class CarPlayStartModeGateTest {
         passed++;
     }
 
+    private static void setStartScreen(int v) throws Exception {
+        Field f = Class.forName("com.luka.carplay.connectivity.CarPlaySettingsUi")
+            .getDeclaredField("currentStartScreen");
+        f.setAccessible(true);
+        f.setInt(null, v);
+    }
+
+    /** The phone reports the main screen owner (1 = MAINUNIT, 2 = DEVICE) and app states. */
+    private static void phoneReports(Harness h, int screenOwner, AppState[] apps) {
+        h.listener.updateMode(new org.dsi.ifc.carplay.Resource[]{
+            new org.dsi.ifc.carplay.Resource(2, screenOwner)}, apps, 1);
+        h.drainTm();
+    }
+
+    /** A connection that hands the screen to CarPlay, as when CarPlay was the last MMI mode. */
+    private static Harness startScreenSession(TMDevice dev) throws Exception {
+        Harness h = new Harness();
+        h.initController();
+        h.activeDevice = dev;
+        h.tmState.allowAccessTo(Resource.SCREEN);
+        h.tmState.setOwnerForResource(Resource.SCREEN, ResourceOwner.DEVICE);
+        h.ctrl.startService(new IDSIAppState[0], new IDSIResource[]{dsiRes(2, 2, 1, 2, 1, 1, 0)});
+        return h;
+    }
+
+    private static TMDevice startScreenDevice(String id) throws Exception {
+        return makeDevice(id, SmartphoneManager.SmartphoneType.CARPLAY, true,
+            TMDevice.ConnectionState.ACTIVATING);
+    }
+
+    private static void testStartScreen() throws Exception {
+        final AppState[] none = new AppState[0];
+        final List<String> nowPlaying = Collections.singletonList("nowplaying:");
+        try {
+            /* 1. Default: nothing is sent that was not sent before. */
+            setStartScreen(0);
+            TMDevice dev = startScreenDevice("SS:01");
+            Harness h = startScreenSession(dev);
+            h.activate(dev);
+            phoneReports(h, 2, none);
+            check(h.sentUi2.isEmpty() && h.sentUi.isEmpty(), "start screen default sends nothing: " + h.logEvents);
+
+            /* 2. Hand-over after activation: once, and not again on a later return to CarPlay. */
+            setStartScreen(3);
+            dev = startScreenDevice("SS:02");
+            h = startScreenSession(dev);
+            h.activate(dev);
+            check(h.sentUi2.isEmpty(), "own ownership prediction is not a phone report");
+            phoneReports(h, 2, none);
+            check(h.sentUi2.equals(nowPlaying), "Now Playing requested on first show: " + h.sentUi2);
+            phoneReports(h, 1, none);
+            phoneReports(h, 2, none);
+            check(h.sentUi2.equals(nowPlaying), "start screen is one-shot: " + h.sentUi2);
+
+            /* 3. A reconnect is a new session and asks again. */
+            setConn(dev, TMDevice.ConnectionState.ACTIVATING);
+            h.serviceStartedProp.accept(Boolean.FALSE);
+            h.sentUi2.clear();
+            h.ctrl.startService(new IDSIAppState[0], new IDSIResource[]{dsiRes(2, 2, 1, 2, 1, 1, 0)});
+            h.activate(dev);
+            phoneReports(h, 2, none);
+            check(h.sentUi2.equals(nowPlaying), "reconnect requests the start screen again: " + h.sentUi2);
+
+            /* 4. Hand-over while STARTING waits for activation. */
+            dev = startScreenDevice("SS:04");
+            h = startScreenSession(dev);
+            phoneReports(h, 2, none);
+            check(h.sentUi2.isEmpty(), "nothing is sent while STARTING");
+            h.activate(dev);
+            check(h.sentUi2.equals(nowPlaying), "early hand-over requested on activation: " + h.sentUi2);
+
+            /* 5. MMI stays on the radio: no request, no screen take, until CarPlay is shown. */
+            dev = startScreenDevice("SS:05");
+            h = new Harness();
+            h.initController();
+            h.activeDevice = dev;
+            h.tmState.allowAccessTo(Resource.SCREEN);
+            h.ctrl.startService(new IDSIAppState[0], new IDSIResource[]{dsiRes(2, 1, 1, 2, 1, 1, 0)});
+            h.activate(dev);
+            phoneReports(h, 1, none);
+            check(h.sentUi2.isEmpty() && h.sentUi.isEmpty(), "start screen never takes the MMI screen");
+            phoneReports(h, 2, none);
+            check(h.sentUi2.equals(nowPlaying), "requested when CarPlay is first shown: " + h.sentUi2);
+
+            /* 6. A key press or dial before the hand-over wins. */
+            dev = startScreenDevice("SS:06");
+            h = startScreenSession(dev);
+            h.setPendingTelUrl("maps:", System.currentTimeMillis());
+            h.activate(dev);
+            phoneReports(h, 2, none);
+            check(h.sentUi2.equals(Collections.singletonList("maps:")), "parked key target wins: " + h.sentUi2);
+            dev = startScreenDevice("SS:07");
+            h = startScreenSession(dev);
+            ((IEventListener)h.ctrl).callNumber("12345");
+            h.activate(dev);
+            phoneReports(h, 2, none);
+            check(h.sentUi2.equals(Collections.singletonList("tel:12345")), "dial wins: " + h.sentUi2);
+
+            /* 7. Connecting during a call leaves the call screen alone, also after the call. */
+            dev = startScreenDevice("SS:08");
+            h = startScreenSession(dev);
+            h.activate(dev);
+            phoneReports(h, 2, new AppState[]{ new AppState(1, 2, 0) });
+            check(h.sentUi2.isEmpty(), "no start screen over a call: " + h.sentUi2);
+            phoneReports(h, 2, new AppState[]{ new AppState(1, 0, 0) });
+            check(h.sentUi2.isEmpty(), "no start screen after that call either: " + h.sentUi2);
+
+            /* 8. Maps, and Home as the HID button (no URL). */
+            setStartScreen(2);
+            dev = startScreenDevice("SS:09");
+            h = startScreenSession(dev);
+            h.activate(dev);
+            phoneReports(h, 2, none);
+            check(h.sentUi2.equals(Collections.singletonList("maps:")), "Maps start screen: " + h.sentUi2);
+            setStartScreen(1);
+            dev = startScreenDevice("SS:10");
+            h = startScreenSession(dev);
+            h.activate(dev);
+            phoneReports(h, 2, none);
+            check(h.sentUi2.isEmpty() && h.logEvents.contains("BUTTON:2:0") && h.logEvents.contains("BUTTON:2:1"),
+                "Home start screen is the HID button: " + h.logEvents);
+
+            /* 9. A session that ended before CarPlay was shown leaves nothing behind. */
+            setStartScreen(3);
+            dev = startScreenDevice("SS:11");
+            h = startScreenSession(dev);
+            h.activate(dev);
+            h.ctrl.stopService();
+            phoneReports(h, 2, none);
+            check(h.sentUi2.isEmpty(), "ended session requests nothing: " + h.sentUi2);
+        } finally {
+            setStartScreen(0);
+        }
+        passed++;
+        System.out.println("PASS testStartScreen");
+    }
+
     public static void main(String[] args) throws Exception {
         testDump002AndT4Lifecycle();
         testAppOnlyAndCallerMutation();
@@ -4485,6 +4624,7 @@ public final class CarPlayStartModeGateTest {
         testRoundSixFindings();
         testRoundSevenFindings();
         testRoundTenFindings();
+        testStartScreen();
         System.out.println("PASS: CarPlayStartModeGateTest (" + passed + " groups)");
     }
 }
