@@ -259,10 +259,12 @@ pub enum Phase {
 /// StopLocationInformation (phone).
 /// SetNowPlayingInformation: play the current track from a given position.
 pub const SET_NOW_PLAYING: u16 = 0x5003;
-/// Media library: ask which there are (start, stop, answer), and let the Music app play on.
+/// Media library: ask which there are (0x4c00, answer 0x4c01), and let the Music app play on
+/// (0x4c06).  Offered as the complete set, though the rest is not used: with 0x4c00, 01, 02 and 06
+/// alone an iPhone rejected parameters 6 and 7 without naming a message, as it does for Now
+/// Playing without its stop.  This set is accepted from an accessory on USB.
 pub const START_LIBRARY_INFORMATION: u16 = 0x4c00;
 pub const LIBRARY_INFORMATION: u16 = 0x4c01;
-pub const STOP_LIBRARY_INFORMATION: u16 = 0x4c02;
 pub const PLAY_LIBRARY_CURRENT_SELECTION: u16 = 0x4c06;
 pub const START_LOCATION_INFORMATION: u16 = 0xfffa;
 pub const LOCATION_INFORMATION: u16 = 0xfffb;
@@ -273,8 +275,7 @@ fn is_location_message(id: u16) -> bool {
 }
 
 fn is_library_message(id: u16) -> bool {
-    matches!(id, START_LIBRARY_INFORMATION | LIBRARY_INFORMATION | STOP_LIBRARY_INFORMATION
-        | PLAY_LIBRARY_CURRENT_SELECTION)
+    (0x4c00..=0x4c09).contains(&id)
 }
 
 fn is_route_guidance_message(id: u16) -> bool {
@@ -682,7 +683,8 @@ impl<A: AuthProvider> ControlMachine<A> {
                 // The newest messages go first, and only the tunnel has them.
                 if self.offers_library() && fields.iter().any(|f| matches!(f, 6 | 7)) {
                     self.config.no_library.set();
-                    crate::wlog!("[iap2] identification rejected; again without the media library");
+                    crate::wlog!("[iap2] identification rejected; again without the media library, reject={:02x?}",
+                        &frame[6..frame.len().min(70)]);
                     return Ok(Some(self.identification_frame()));
                 }
                 // Parameter 6 is the list 0x5003 is in: ask once more without it, so a
@@ -859,13 +861,14 @@ impl<A: AuthProvider> ControlMachine<A> {
                 LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
                 0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03,
                 0x10DA, 0x10DC, 0x10DD,
-                START_LIBRARY_INFORMATION, STOP_LIBRARY_INFORMATION, PLAY_LIBRARY_CURRENT_SELECTION,
+                START_LIBRARY_INFORMATION, 0x4C02, 0x4C03, 0x4C05, PLAY_LIBRARY_CURRENT_SELECTION,
+                0x4C07, 0x4C08, 0x4C09,
             ]),
             messages_received_from_accessory: ids(&[
                 0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
                 0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
                 STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04,
-                0x10DB, LIBRARY_INFORMATION,
+                0x10DB, LIBRARY_INFORMATION, 0x4C04,
             ]),
             power_providing_capability: PowerProvidingCapability::None,
             maximum_current_drawn_from_device: 0,
@@ -1126,7 +1129,7 @@ mod tests {
                 0xff, 0xfb, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x41, 0x59, 0x41, 0x5b, 0x41,
                 0x5c, 0x41, 0x5d, 0x41, 0x5f, 0x41, 0x60, 0x41, 0x70, 0xae, 0x00, 0xae, 0x02,
                 0xad, 0x00, 0xad, 0x02, 0xad, 0x03, 0x10, 0xda, 0x10, 0xdc, 0x10, 0xdd,
-                0x4c, 0x00, 0x4c, 0x02, 0x4c, 0x06,
+                0x4c, 0x00, 0x4c, 0x02, 0x4c, 0x03, 0x4c, 0x05, 0x4c, 0x06, 0x4c, 0x07, 0x4c, 0x08, 0x4c, 0x09,
             ]
         );
         assert_eq!(
@@ -1135,7 +1138,7 @@ mod tests {
                 0xAA, 0, 0xAA, 2, 0xAA, 4, 0xAA, 5, 0x57, 2, 0x43, 0, 0x4E, 0x09, 0x4E, 0x0D, 0x50,
                 1, 0x52, 1, 0x52, 2, 0x52, 4, 0xa1, 0, 0xa1, 2, 0xff, 0xfa, 0xff, 0xfc, 0x41,
                 0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01, 0xad, 0x01, 0xad, 0x04, 0x10, 0xdb,
-                0x4c, 0x01,
+                0x4c, 0x01, 0x4c, 0x04,
             ]
         );
         assert!(identity.usb_host_transport_component.is_empty());
@@ -1409,7 +1412,7 @@ mod tests {
                 .chain(id.messages_received_from_accessory.chunks_exact(2))
                 .map(|id| u16::from_be_bytes([id[0], id[1]])).collect()
         };
-        let library = [0x4c00, 0x4c01, 0x4c02, 0x4c06];
+        let library: Vec<u16> = (0x4c00..=0x4c09).collect();
         let shared = config();
         let rfcomm = ControlMachine::new(shared.clone(), TestAuth).identification_frame();
         assert!(!sent(&rfcomm).iter().any(|id| library.contains(id)));
@@ -1561,12 +1564,12 @@ mod tests {
         // Full reply for config(), including AppLinks, Destination Sharing IDs,
         // MapsDisplayName (sub-TLV 8), and the VehicleSpeedData splice.
         assert_eq!(hex, concat!(
-            "404001e51d01000e000041756469205465737400000a00014d48493251000009",
+            "404001f11d01000e000041756469205465737400000a00014d48493251000009",
             "0002417564690000090003746573740000090004746573740000090005746573",
-            "740000440006aa01aa035703430150005002500352005203a101fffb41544156",
-            "41574159415b415c415d415f41604170ae00ae02ad00ad02ad0310da10dc10dd4c004c024c060034",
+            "7400004e0006aa01aa035703430150005002500352005203a101fffb41544156",
+            "41574159415b415c415d415f41604170ae00ae02ad00ad02ad0310da10dc10dd4c004c024c034c054c064c074c084c090036",
             "0007aa00aa02aa04aa05570243004e094e0d5001520152025204a100a102fffa",
-            "fffc415541584171ae01ad01ad0410db4c0100050008000006000900000007000c65",
+            "fffc415541584171ae01ad01ad0410db4c014c0400050008000006000900000007000c65",
             "6e000007000d656e0000260011000600000000000e0001426c7565746f6f7468",
             "0000040002000a0003010203040506002d0014000600000f20000c0001566568",
             "69636c6500000500020000090006417564690000090008417564690000280015",

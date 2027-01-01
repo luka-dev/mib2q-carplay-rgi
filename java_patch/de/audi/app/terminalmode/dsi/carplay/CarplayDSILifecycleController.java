@@ -177,6 +177,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
 
     private static volatile boolean appStatePhoneOrSpeech;
     private static volatile boolean mainAudioPhoneOrSpeech;
+    /** The part of the two above that is a call or a ringtone, not speech. */
+    private static volatile boolean appStatePhone, mainAudioPhone;
     private static volatile long lastPhoneOrSpeechAudioMs;
 
     static void noteAppStatePhoneOrSpeech(boolean active) {
@@ -466,14 +468,17 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
         private void pollAutoPlay(int gen) {
             try {
                 CarPlayStartModeGate.LiveState live = this.readLiveState();
-                boolean blocked = !live.seeded || live.audioRestricted || live.audioPausedOrMuted
-                    || appStatePhoneOrSpeech || mainAudioPhoneOrSpeech || GatedPhoneService.hasActiveCalls();
+                boolean call = appStatePhone || mainAudioPhone || GatedPhoneService.hasActiveCalls();
+                boolean message = this.this$0.dsiCarPlayListener.autoPlay.messageSpeaks(
+                    this.this$0.musicApp.isMessage());
+                boolean blocked = !live.seeded || live.audioRestricted || live.audioPausedOrMuted || call
+                    || ((appStatePhoneOrSpeech || mainAudioPhoneOrSpeech) && !message);
                 /* A hold near a track's end goes on after the release: a Play before its jump undoes it. */
                 this.this$0.dsiCarPlayListener.autoPlay.onSeek(
                     this.this$0.seekHold.isBusy(), System.currentTimeMillis());
                 boolean active = this.startModeGate.getState() == CarPlayStartModeGate.STATE_ACTIVE;
                 if (active && this.this$0.dsiCarPlayListener.autoPlay.stopMessage(
-                        this.this$0.musicApp.isMessage(), blocked, System.currentTimeMillis())) {
+                        call, System.currentTimeMillis())) {
                     this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(7), 0);
                     this.this$0.dsiCarplaySafe.postButtonEvent(this.mapButtonId(7), 1);
                 }
@@ -1866,6 +1871,11 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                     this.wakeResume.onAudioOwner(r.getOwner(), System.currentTimeMillis());
                     this.autoPlay.onAudioOwner(false, System.currentTimeMillis());
                     this.musicReturn.onAudioOwner(r.getOwner());
+                    /* No type is reported when the iPhone's speech stream ends (seen in a car). */
+                    if (r.getOwner() == 1) {
+                        mainAudioPhone = false;
+                        noteMainAudioPhoneOrSpeech(false);
+                    }
                     synchronized (this.mainAudioLock) {
                         this.lastForwardedAudioType = 0;
                         this.mainAudioRevision++;
@@ -1911,6 +1921,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             }
 
             this.logger.log(10000000, "[%1.convertAppState] %2", LOGCLASS, Arrays2.toString(aiappstate));
+            appStatePhone = flag;
             noteAppStatePhoneOrSpeech(phoneOrSpeech);
             return aiappstate;
         }
@@ -1987,6 +1998,8 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
             }
             appStatePhoneOrSpeech = false;
             mainAudioPhoneOrSpeech = false;
+            appStatePhone = false;
+            mainAudioPhone = false;
             lastPhoneOrSpeechAudioMs = 0L;
             com.luka.carplay.rgd.NativeRouteStop.onNavigationOwner(0);
         }
@@ -2290,6 +2303,7 @@ public class CarplayDSILifecycleController extends AbstractDSIController impleme
                 this.logger.log(10000000, "<- [%1.updateMainAudioType] Invalid.", LOGCLASS);
             } else {
                 Log.i("StartAudio", "phone MAIN_AUDIO type=" + i);
+                mainAudioPhone = i == 1 || i == 3;
                 noteMainAudioPhoneOrSpeech(i == 1 || i == 3 || i == 4);
                 boolean holdMediaRoute;
                 synchronized (this.mainAudioLock) {

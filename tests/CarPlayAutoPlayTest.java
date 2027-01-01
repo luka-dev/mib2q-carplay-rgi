@@ -16,6 +16,11 @@ public final class CarPlayAutoPlayTest {
         gen = p.arm(T0);
     }
 
+    private static boolean stopMessage(boolean message, boolean call, long ms) {
+        p.messageSpeaks(message);
+        return p.stopMessage(call, T0 + ms);
+    }
+
     /** Polls over [from, to] ms after T0; returns the presses as "ms " and "D" when finished. */
     private static String run(long from, long to, boolean active, boolean blocked) {
         StringBuffer out = new StringBuffer();
@@ -253,20 +258,43 @@ public final class CarPlayAutoPlayTest {
         start();
         run(0, 1000, true, false);
         p.onPlayback(true, T0 + 1000);
-        check(!p.stopMessage(true, false, T0 + 1200), "state and app may be out of step");
-        check(!p.stopMessage(false, false, T0 + 1600), "music is left alone");
-        check(!p.stopMessage(true, true, T0 + 1600), "not during a call");
-        check(p.stopMessage(true, false, T0 + 1600), "message is stopped");
+        check(!stopMessage(true, false, 1200), "state and app may be out of step");
+        check(!stopMessage(false, false, 1600), "music is left alone");
+        check(!stopMessage(true, true, 1600), "not during a call");
+        check(stopMessage(true, false, 1600), "message is stopped");
         p.onPlayback(false, T0 + 1700);
         check("1800 ".equals(run(1800, 3000, true, false)), "and the music started");
         p.onPlayback(true, T0 + 3000);
-        check(!p.stopMessage(true, false, T0 + 4000), "only once");
+        check(!stopMessage(false, false, 4000), "the music plays on");
+
+        /* Pause without effect, or the iPhone starts the message anew: a few more times. */
+        start();
+        run(0, 1000, true, false);
+        p.onPlayback(true, T0 + 1000);
+        check(stopMessage(true, false, 1400), "first pause");
+        check(!stopMessage(true, false, 2200), "it gets some time");
+        check(stopMessage(true, false, 2400), "second pause");
+        p.onPlayback(false, T0 + 2500);
+        check(!stopMessage(true, false, 4000), "silent now");
+        p.onPlayback(true, T0 + 5000);
+        check(stopMessage(true, false, 5400), "started anew");
+        check(!stopMessage(true, false, 9000), "not for ever");
 
         start();
         run(0, 1000, true, false);
         CarPlayAutoPlay.setLastInputForTest(T0 + 900);
         p.onPlayback(true, T0 + 1000);
-        check(!p.stopMessage(true, false, T0 + 2000), "the driver may have asked for the message");
+        check(!stopMessage(true, false, 2000), "the driver may have asked for the message");
+        check(!p.messageSpeaks(true), "and speech may be Siri");
+
+        /* The music is asked for before the iPhone resumes the message by itself. */
+        start();
+        check(p.messageSpeaks(true), "speech is the message");
+        p.onPlayback(false, T0);
+        run(0, 1000, true, false);
+        p.onAudioOwner(true, T0 + 2000);
+        p.onPlayback(false, T0 + 2100);
+        check(run(2000, 2600, true, false).startsWith("2200 "), "at once");
 
         /* The car's last source starts late and takes the audio before the music runs. */
         start();
