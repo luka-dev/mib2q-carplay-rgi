@@ -1,7 +1,6 @@
 """Build the EHCI boot image for an existing MU1316 kit."""
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import shutil
@@ -10,15 +9,7 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
-from .fixture import DEFAULT_KIT, HERE, PINS, checked, digest, validate
-
-
-def docker(work, image, *args):
-    cmd = ["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none"]
-    if os.name == "posix" and os.uname().sysname != "Darwin":
-        cmd.extend(["-u", f"{os.getuid()}:{os.getgid()}"])
-    cmd.extend(["-v", f"{work}:/work", "-w", "/work", "--entrypoint", "sh", image, "-ec", *args])
-    subprocess.run(cmd, check=True)
+from .fixture import DEFAULT_KIT, HERE, PINS, checked, digest, docker, validate
 
 
 def video_runtime(work, toolchain):

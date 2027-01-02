@@ -1,4 +1,4 @@
-"""Boot the MU1316 kit with artifacts taken directly from an installer ZIP."""
+"""Boot a prepared head-unit kit with artifacts taken directly from an installer ZIP."""
 from contextlib import contextmanager
 import argparse
 import hashlib
@@ -15,7 +15,8 @@ import time
 from zipfile import ZipFile
 
 from .engine_build import BINARY
-from .fixture import DEFAULT_KIT, digest, validate
+from . import profiles
+from .fixture import digest, validate
 
 ROOT = Path(__file__).resolve().parents[3]
 PAYLOAD = {
@@ -183,7 +184,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("mode", choices=("fast", "menu"))
     ap.add_argument("--installer", required=True, type=Path)
-    ap.add_argument("--kit", type=Path, default=DEFAULT_KIT)
+    ap.add_argument("--profile", default=profiles.DEFAULT_PROFILE, choices=profiles.names())
+    ap.add_argument("--kit", type=Path, help="default: ~/.local/share/mhi2-carplay/<profile>")
     ap.add_argument("--qemu", help="explicit executable override for comparing a development build")
     ap.add_argument("--out", type=Path, default=ROOT / "build/mhi2q-lab")
     ap.add_argument("--timeout", type=int)
@@ -200,16 +202,16 @@ def main():
         probe = subprocess.run([engine, "-device", "virt-gpu,help"], capture_output=True)
         if probe.returncode != 0:
             ap.error("this profile requires the MU1316 virt-gpu device on the virt machine")
-    kit = args.kit.expanduser().resolve()
-    validate(kit)
+    kit = (args.kit or profiles.DATA / args.profile).expanduser().resolve()
+    profile = validate(kit, args.profile)
     args.out.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix=args.mode + "-", dir=args.out)).resolve()
     hashes = payload(args.installer, directory / "patch.tar")
-    print(f"MU1316 {args.mode}: {directory}", flush=True)
+    print(f"{profile.train} {args.mode}: {directory}", flush=True)
     # UNIX domain socket paths on macOS are limited to 104 bytes.
     with tempfile.TemporaryDirectory(prefix="mu1316-", dir="/tmp") as control:
         elapsed = boot(args, directory, kit, str(Path(engine).resolve()), Path(control) / "qmp")
-    report = {"machine": "virt", "qemu_sha256": digest(Path(engine)), "mode": args.mode, "elapsed_seconds": elapsed, "payload_sha256": hashes,
+    report = {"machine": "virt", "train": profile.train, "pins_source": profile.pins_source, "qemu_sha256": digest(Path(engine)), "mode": args.mode, "elapsed_seconds": elapsed, "payload_sha256": hashes,
               "guest_j9_patch": True, "stock_dio_preload": True, "menu_label_check": args.mode == "menu"}
     (directory / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))

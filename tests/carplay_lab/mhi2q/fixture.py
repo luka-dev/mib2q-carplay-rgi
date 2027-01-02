@@ -1,4 +1,4 @@
-"""Prepare portable, patch-independent MU1316 runtime inputs from the pinned donor."""
+"""Prepare portable, patch-independent guest kits from pinned stock firmware."""
 import argparse
 import hashlib
 import json
@@ -10,18 +10,13 @@ import subprocess
 import tempfile
 from zipfile import ZipFile
 
+from . import profiles
+from .profiles import IMAGES, LIBRARIES, digest
+
 HERE = Path(__file__).resolve().parent
-DEFAULT_KIT = Path.home() / ".local/share/mhi2-carplay/mu1316"
-PINS = json.loads((HERE / "mu1316.json").read_text())
-IMAGES = ("app.img", "hmi.img", "system.img")
-
-
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
+DEFAULT_KIT = profiles.DATA / profiles.DEFAULT_PROFILE
+# The wired, live and display profiles still target MU1316 only.
+PINS = profiles.load(profiles.DEFAULT_PROFILE).pins | profiles.bsp_pins()
 
 
 def checked(path, expected):
@@ -29,46 +24,55 @@ def checked(path, expected):
         raise ValueError(f"SHA-256 mismatch: {path}")
 
 
-def recipe_hash():
+def recipe_hash(profile):
     h = hashlib.sha256()
-    for name in ("fixture.py", "mu1316.json", "console.boot", "mount.boot", "services.boot",
+    for name in ("fixture.py", "profiles.py", "profiles/bsp.json", "console.boot", "mount.boot", "services.boot",
                  "probe.sh", "menu.sh", "HmiProbe.java"):
         h.update(bytes.fromhex(digest(HERE / name)))
+    h.update(json.dumps([profile.name, profile.train, profile.pins], sort_keys=True).encode())
     return h.hexdigest()
 
 
-def validate(kit):
+def validate(kit, name=profiles.DEFAULT_PROFILE):
+    """Check a kit against its firmware profile and this checkout; return the profile."""
     manifest = json.loads((kit / "manifest.json").read_text())
     files = manifest["files"]
-    if manifest.get("schema") != 1 or set(files) != {*IMAGES, "fast.ifs", "menu.ifs"}:
-        raise ValueError("Unsupported MU1316 fixture manifest")
-    if manifest.get("recipe") != recipe_hash():
+    if manifest.get("schema") != 2 or set(files) != {*IMAGES, "fast.ifs", "menu.ifs"}:
+        raise ValueError("Unsupported fixture manifest; prepare a new --kit directory with this checkout")
+    if manifest["profile"] != name:
+        raise ValueError(f"{kit} was prepared for {manifest['profile']}, not {name}")
+    profile = profiles.load(manifest["profile"])
+    if manifest.get("recipe") != recipe_hash(profile):
         raise ValueError("Fixture recipe changed; prepare a new --kit directory with this checkout")
-    for name, value in files.items():
-        checked(kit / name, PINS.get(name, value))
+    for item, value in files.items():
+        checked(kit / item, profile.pins.get(item, value))
+    return profile
 
 
 def docker(work, image, *args):
-    subprocess.run(["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none",
-                    "-v", f"{work}:/work", "-w", "/work", "--entrypoint", "sh", image,
-                    "-ec", *args], check=True)
+    command = ["docker", "run", "--rm", "--platform", "linux/amd64", "--network", "none"]
+    if os.uname().sysname != "Darwin":
+        # Docker Desktop maps ownership; on Linux the outputs would belong to root.
+        command.extend(["-u", f"{os.getuid()}:{os.getgid()}"])
+    command.extend(["-v", f"{work}:/work", "-w", "/work", "--entrypoint", "sh", image, "-ec", *args])
+    subprocess.run(command, check=True)
 
 
-def build(args, work, kit):
+def build(args, profile, work, kit):
+    bsp = profiles.bsp_pins()
     with ZipFile(args.bsp) as z:
         for name, member in (("startup-virt", "guest/startup-virt"), ("libstartup.a", "guest/libstartup.a"),
                              ("boot.build", "boot.build"), ("boot.ifs", "boot.ifs")):
             p = work / name
             p.write_bytes(z.read("mhi2q-qemu/out/" + member))
-            checked(p, PINS[name])
+            checked(p, bsp[name])
     for name in IMAGES:
         shutil.copyfile(args.images / name, kit / name)
-        checked(kit / name, PINS[name])
-    for name in PINS:
-        if name.startswith("ifs2/"):
-            dst = work / Path(name).name
-            shutil.copyfile(args.firmware / name, dst)
-            checked(dst, PINS[name])
+        checked(kit / name, profile.pins[name])
+    for name in LIBRARIES:
+        dst = work / Path(name).name
+        shutil.copyfile(args.firmware / name, dst)
+        checked(dst, profile.pins[name])
 
     docker(work, args.toolchain, "dumpifs boot.ifs > offsets")
     data = (work / "boot.ifs").read_bytes()
@@ -101,9 +105,11 @@ def build(args, work, kit):
         "[data=copy] /lab/pidin=/work/files/proc/boot/pidin",
         "/lab/probe.jar=/work/probe.jar", "/lab/probe.sh=/work/probe.sh", "/lab/menu.sh=/work/menu.sh",
     ]
-    extra.extend(f"/lab/lib/{Path(n).name}=/work/{Path(n).name}" for n in PINS if n.startswith("ifs2/"))
+    extra.extend(f"/lab/lib/{Path(n).name}=/work/{Path(n).name}" for n in LIBRARIES)
+    mounts = profiles.mount_script((HERE / "mount.boot").read_text(),
+                                   {name: (kit / name).stat().st_size for name in IMAGES})
     for mode in ("fast", "menu"):
-        script = (HERE / "console.boot").read_text() + (HERE / "mount.boot").read_text()
+        script = (HERE / "console.boot").read_text() + mounts
         if mode == "menu":
             script += (HERE / "services.boot").read_text()
         else:
@@ -115,21 +121,25 @@ def build(args, work, kit):
     for name in ("fast.ifs", "menu.ifs"):
         shutil.copyfile(work / name, kit / name)
     files = {p.name: digest(p) for p in kit.iterdir()}
-    (kit / "manifest.json").write_text(json.dumps({"schema": 1, "recipe": recipe_hash(), "files": files}, indent=2) + "\n")
+    (kit / "manifest.json").write_text(json.dumps(
+        {"schema": 2, "profile": profile.name, "train": profile.train, "recipe": recipe_hash(profile), "files": files},
+        indent=2) + "\n")
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bsp", required=True, type=Path, help="original mhi2q-qemu.zip")
-    ap.add_argument("--images", required=True, type=Path, help="MU1316 split image directory")
-    ap.add_argument("--firmware", required=True, type=Path, help="MU1316 extracted firmware root")
+    ap.add_argument("--images", required=True, type=Path, help="directory with app.img, hmi.img and system.img")
+    ap.add_argument("--firmware", required=True, type=Path, help="extracted firmware root (contains ifs2/)")
     ap.add_argument("--jdk", required=True, type=Path, help="JDK 8 home")
     ap.add_argument("--toolchain", default="qnx65-armv7-toolchain:latest")
-    ap.add_argument("--kit", type=Path, default=DEFAULT_KIT)
+    ap.add_argument("--profile", default=profiles.DEFAULT_PROFILE, choices=profiles.names())
+    ap.add_argument("--kit", type=Path, help="default: ~/.local/share/mhi2-carplay/<profile>")
     args = ap.parse_args()
-    kit = args.kit.resolve()
+    profile = profiles.load(args.profile)
+    kit = (args.kit or profiles.DATA / args.profile).expanduser().resolve()
     if kit.exists():
-        validate(kit)
+        validate(kit, args.profile)
         print(f"Verified existing kit: {kit}")
         return
     kit.parent.mkdir(parents=True, exist_ok=True)
@@ -137,9 +147,9 @@ def main():
         work, result = Path(stage) / "build", Path(stage) / "kit"
         work.mkdir()
         result.mkdir()
-        build(args, work, result)
+        build(args, profile, work, result)
         os.rename(result, kit)
-    print(f"MU1316 kit ready: {kit}")
+    print(f"{profile.unit} {profile.train} kit ready: {kit}")
 
 
 if __name__ == "__main__":

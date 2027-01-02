@@ -31,7 +31,7 @@ Copy the prepared `mu1316/` directory to `~/.local/share/mhi2-carplay/mu1316/`, 
   --firmware "$MU1316_EXTRACTED" --jdk "$JAVA8_HOME"
 ```
 
-The guest builder uses the October BSP, original split images, three MU1316 shared libraries, JDK 8 and the QNX 6.5 ARM toolchain Docker image (selectable with `--toolchain`). Input hashes are in [mu1316.json](mu1316.json). The prepared kit can be reused across installer revisions. To transfer it:
+The guest builder uses the October BSP, original split images, three MU1316 shared libraries, JDK 8 and the QNX 6.5 ARM toolchain Docker image (selectable with `--toolchain`). Input hashes are in [profiles/](profiles/). The prepared kit can be reused across installer revisions. To transfer it:
 
 ```sh
 # Prepared host
@@ -42,6 +42,29 @@ shasum -a 256 -c mu1316-virt-kit.sha256
 mkdir -p "$HOME/.local/share/mhi2-carplay"
 test ! -e "$HOME/.local/share/mhi2-carplay/mu1316" && zstd -dc mu1316-virt-kit.tar.zst | tar -C "$HOME/.local/share/mhi2-carplay" -xf -
 ```
+
+## Firmware profiles
+
+`--profile` selects the head-unit firmware for `pin`, `prepare`, `fast`, `menu` and `ui-e2e`. Each profile has its own kit directory under `~/.local/share/mhi2-carplay/`.
+
+| Profile | Train | Pins |
+| --- | --- | --- |
+| `mu1316` (default) | `MHI2Q_US_AUG22_P5087` | in the repository |
+| `mu1329-p5092` | `MHI2Q_ER_AUG22_P5092` | recorded from your own copy |
+| `mu1329-p5152` | `MHI2Q_ER_AUG22_P5152` | recorded from your own copy |
+
+The European trains have no pins in the repository yet. If you own one, record them once and prepare the kit:
+
+```sh
+./lab.sh pin --profile mu1329-p5092 --images "$ER_IMAGES" --firmware "$ER_EXTRACTED"
+./lab.sh prepare --profile mu1329-p5092 --bsp "$MHI2Q_BSP_ZIP" --images "$ER_IMAGES" \
+  --firmware "$ER_EXTRACTED" --jdk "$JAVA8_HOME"
+./lab.sh menu --profile mu1329-p5092 --installer "$WIRED_ZIP"
+```
+
+`--images` holds `app.img`, `hmi.img` and `system.img`, split the same way as for MU1316. `--firmware` holds the extracted `ifs2/` tree. `pin` writes hashes only, to `~/.local/share/mhi2-carplay/pins/<profile>.json`. Contributing that file is enough to pin the train for everyone: copy its `pins` and `lsd_jxe_size` into the profile. For P5092, `pin` also checks the known size of `lsd.jxe`, which differs between trains. For P5152 that size is unknown, so check the origin of the files yourself. `result.json` reports the train and whether its pins came from the repository.
+
+The European profiles boot the ER app, HMI and system images. The boot image still comes from the October BSP, so its early services and `/config` are the MU1316 ones. No European kit has been booted yet. The wired, live and display profiles remain MU1316 only.
 
 ## USB and vphone
 

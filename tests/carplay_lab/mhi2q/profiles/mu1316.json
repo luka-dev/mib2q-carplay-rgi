@@ -1,0 +1,13 @@
+{
+  "unit": "MU1316",
+  "train": "MHI2Q_US_AUG22_P5087",
+  "lsd_jxe_size": 60604861,
+  "pins": {
+    "app.img": "b3ea7c00ac8556eb725abff3e7c762ef7909316a0e8e49b44337e029df33f92f",
+    "hmi.img": "324596468fcc93dac54566bf7e7562bfafc59d237a3e2c4581d2c91249868c54",
+    "system.img": "9f8784cf3dda843c5f7ed0cf49a2ef1d1d0e8611a1f45bc65d74e2942417a1cd",
+    "ifs2/ifs_coreservices3/lib/libasound.so.2": "c1ead2649d32d25f2d40fa8c61706e7600e413c89599a4aebb1a8a5ff2209ae2",
+    "ifs2/ifs_coreservices3/lib/libbacktrace.so.1": "84ac05f4347764702ab523b978a8c8a01965365a9ed63997587b6a8f2753ae5f",
+    "ifs2/ifs_display/proc/boot/libcommonUtils.so": "d05a215d7fdcba596a0926493d9fee5de5376e342dcf945c74c9e4149f404b44"
+  }
+}

@@ -120,8 +120,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
             run_step "check_local_protocols" python3 scripts/check_local_protocols.py
             run_step "check_model_settings" python3 scripts/check_model_settings.py \
                 deploy/smartphone_integrator/carplay.env models/*/settings.json
-            run_step "mhi2q_lab_installer_zip" python3 -m unittest tests/carplay_lab/mhi2q/test_run.py
-            run_step "mhi2q_lab_ui_e2e_unit" python3 -m unittest tests.carplay_lab.mhi2q.test_ui_e2e
+            run_step "mhi2q_lab_host_tests" python3 -m unittest discover -s tests/carplay_lab/mhi2q -t . -p 'test_*.py'
             ;;
         amp)
             for t in \

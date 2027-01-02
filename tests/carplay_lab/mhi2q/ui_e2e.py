@@ -23,8 +23,9 @@ import subprocess
 import tempfile
 import time
 
+from . import profiles
 from .engine_build import BINARY, LAB
-from .fixture import DEFAULT_KIT, digest, validate
+from .fixture import digest, validate
 from .live_viewer import KEYPANEL
 from .run import ROOT, guest_command, has_menu_labels, payload, qmp_connection
 from .wired import wired_payload
@@ -242,7 +243,8 @@ def run_ui_e2e(args, directory: Path, kit: Path, engine: str, monitor: Path, key
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--installer", required=True, type=Path)
-    ap.add_argument("--kit", type=Path, default=DEFAULT_KIT)
+    ap.add_argument("--profile", default=profiles.DEFAULT_PROFILE, choices=profiles.names())
+    ap.add_argument("--kit", type=Path, help="default: ~/.local/share/mhi2-carplay/<profile>")
     ap.add_argument("--qemu", help="explicit QEMU executable override")
     ap.add_argument("--out", type=Path, default=ROOT / "build/mhi2q-lab")
     ap.add_argument("--timeout", type=int, default=360)
@@ -254,20 +256,21 @@ def main():
     engine = shutil.which(args.qemu or str(BINARY))
     if not engine:
         ap.error("Missing MU1316 engine. Run tests/carplay_lab/mhi2q/lab.sh build first")
-    kit = args.kit.expanduser().resolve()
-    validate(kit)
+    kit = (args.kit or profiles.DATA / args.profile).expanduser().resolve()
+    profile = validate(kit, args.profile)
     args.out.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="ui-e2e-", dir=args.out)).resolve()
 
     wired_img = args.wired_image.expanduser()
-    use_wired = (not args.menu_only and wired_img.exists()
+    # The wired image embeds MU1316 components, so other trains use their own menu image.
+    use_wired = (not args.menu_only and args.profile == profiles.DEFAULT_PROFILE and wired_img.exists()
                  and wired_img.with_suffix(".persist.img").exists())
     if use_wired:
         hashes = wired_payload(args.installer, directory / "patch.tar", "", "mc")
     else:
         hashes = payload(args.installer, directory / "patch.tar")
 
-    print(f"MU1316 ui-e2e ({'wired-stocksi' if use_wired else 'menu'}): {directory}", flush=True)
+    print(f"{profile.train} ui-e2e ({'wired-stocksi' if use_wired else 'menu'}): {directory}", flush=True)
     with tempfile.TemporaryDirectory(prefix="mu1316-ui-", dir="/tmp") as control:
         ctrl = Path(control)
         res = run_ui_e2e(args, directory, kit, str(Path(engine).resolve()),
@@ -275,6 +278,8 @@ def main():
 
     report = {
         "machine": "virt",
+        "train": profile.train,
+        "pins_source": profile.pins_source,
         "qemu_sha256": digest(Path(engine)),
         "mode": "ui-e2e",
         "payload_sha256": hashes,
