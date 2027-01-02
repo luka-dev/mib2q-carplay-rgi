@@ -49,6 +49,15 @@ if [ -x /mnt/app/root/hooks/wireless_si_runtime.sh ]; then
         ( trap 'exit 0' 1 2 15; while true; do /bin/sh /mnt/app/root/hooks/wireless_si_runtime.sh >>"$_CP_LOG" 2>&1; sleep 3; done ) &
     fi
 fi
+# Runs what the CarPlay menu asks for (bug report); waits on a socket otherwise
+if [ -x /mnt/app/root/hooks/carplay_companion.sh ]; then
+    _CP_LOG=${LOG:-/tmp/rc.local.log}
+    if type respawn >/dev/null 2>&1; then
+        respawn /bin/sh /mnt/app/root/hooks/carplay_companion.sh
+    else
+        ( trap 'exit 0' 1 2 15; while true; do /bin/sh /mnt/app/root/hooks/carplay_companion.sh >>"$_CP_LOG" 2>&1; sleep 3; done ) &
+    fi
+fi
 # <<< wireless-carplay-autostart <<<
 BLOCK
 }

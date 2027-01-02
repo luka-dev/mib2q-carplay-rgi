@@ -160,6 +160,7 @@ for req in \
     "$SI_STARTUP_BIN" \
     "$SI_S2/libsi_adapter.so" \
     "$PROJECT_DIR/wireless/daemon/target/armv7-unknown-nto-qnx650/release/wireless-daemon" \
+    "$PROJECT_DIR/wireless/companion/target/armv7-unknown-nto-qnx650/release/carplay-companion" \
     "$PROJECT_DIR/wireless/integration/out/dio_owner_exec.handoff.offline" \
     "$PROJECT_DIR/wireless/integration/out/wireless_runtime" \
     "$PROJECT_DIR/wireless/integration/out/mdns_probe" \
@@ -187,6 +188,9 @@ cp "$PROJECT_DIR/wireless/integration/out/wireless_autoconf" "$WSTAGE/hooks/wire
 cp "$PROJECT_DIR/wireless/integration/out/carplay_install_prep" "$WSTAGE/hooks/carplay_install_prep"
 cp "$PROJECT_DIR/wireless/integration/wireless_si_runtime.sh" "$WSTAGE/hooks/wireless_si_runtime.sh"
 cp "$PROJECT_DIR/wireless/integration/rc_local_manage.sh" "$WSTAGE/hooks/rc_local_manage.sh"
+cp "$PROJECT_DIR/wireless/companion/target/armv7-unknown-nto-qnx650/release/carplay-companion" "$WSTAGE/hooks/carplay-companion"
+cp "$PROJECT_DIR/wireless/companion/carplay_companion.sh" "$WSTAGE/hooks/carplay_companion.sh"
+cp "$PROJECT_DIR/logging_MoreIncredibleBash/mod/custom.sh" "$WSTAGE/hooks/carplay_report.sh"
 cp "$PROJECT_DIR/deploy/mfi/certificate.p7b" "$WSTAGE/mfi/certificate.p7b"
 cp "$PROJECT_DIR/deploy/mfi/identity.pk8" "$WSTAGE/mfi/identity.pk8"
 chmod 755 "$WSTAGE/si_startup" "$WSTAGE/si"/* "$WSTAGE/hooks"/*

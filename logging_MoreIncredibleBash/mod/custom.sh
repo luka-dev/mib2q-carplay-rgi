@@ -16,6 +16,10 @@
 # names, addresses, serial numbers, coordinates and destinations become placeholders such as
 # <mac-1>, the same value always getting the same one.  What a script cannot clean (crash
 # dumps, archives, property lists) goes to NNN-private/, with the list of placeholders.
+#
+# The installer also puts this script on the unit as hooks/carplay_report.sh. "Save a bug report"
+# in the CarPlay menu runs it there as `carplay_report.sh report`: same folders, on the first
+# card that can take them, without going through the Green Engineering Menu.
 # Copyright (c) 2026 LuKa (@LuKa_dev)
 set -u
 PATH=/proc/boot:/bin:/usr/bin:/usr/sbin:/sbin:/mnt/app/armle/bin:/mnt/app/armle/usr/bin:/mnt/app/armle/sbin:/mnt/app/armle/usr/sbin
@@ -30,12 +34,39 @@ if [ ! -d /mnt/app/eso/hmi/lsd ] && [ -d /net/mmx/mnt/app/eso/hmi/lsd ]; then
     exec on -f mmx /bin/sh "$D/custom.sh" ${1+"$@"}
 fi
 
+REPORT=
+if [ "${1:-}" = report ]; then
+    REPORT=1
+    # CarPlay may be playing: a full sloginfo at normal priority disturbs the audio.
+    if [ -z "${CP_REPORT_LOW:-}" ] && command -v on >/dev/null 2>&1; then
+        CP_REPORT_LOW=1; export CP_REPORT_LOW
+        exec on -p 5 /bin/sh "$D/${0##*/}" report
+    fi
+fi
+
 SRC=${CP_LOG_SRC:-/tmp}                  # override only for a host test
 CARD=${D%/mod}                           # this script sits in <card>/mod/
 
-# The card may be mounted read-only: remount the mount point that holds it.
-can_write() { : > "$1/.carplay_write_test" 2>/dev/null && rm -f "$1/.carplay_write_test"; }
-if ! can_write "$CARD"; then
+# The card may be mounted read-only: remount the mount point that holds it.  In a subshell,
+# because a failed redirection on ":" ends a POSIX shell.
+can_write() { ( : > "$1/.carplay_write_test" ) 2>/dev/null && rm -f "$1/.carplay_write_test"; }
+READONLY=
+if [ -n "$REPORT" ]; then
+    # The M.I.B. card first, then any other card or stick, never the one that holds the maps.
+    CARD=
+    CARDS=${CP_REPORT_CARDS:-/fs/sda0 /fs/sdb0 /fs/usb0_0}      # override only for a host test
+    for want in mod .; do
+        for m in $CARDS; do
+            [ -d "$m/$want" ] && [ ! -d "$m/navDatabase" ] || continue
+            can_write "$m" && { CARD=$m; break 2; }
+            mount -uw "$m" 2>/dev/null
+            can_write "$m" && { CARD=$m; READONLY=$m; break 2; }
+        done
+    done
+    [ -n "$CARD" ] || { echo "result=no_card"; exit 1; }
+    # However the run ends, a card that was read-only is left that way.
+    [ -z "$READONLY" ] || trap 'mount -ur "$READONLY" 2>/dev/null' 0
+elif ! can_write "$CARD"; then
     for m in "$CARD" /fs/sda0 /fs/sdb0 /fs/usb0_0 /net/mmx/fs/sda0 /net/mmx/fs/sdb0 /net/mmx/fs/usb0_0; do
         [ -d "$m/mod" ] || continue
         mount -uw "$m" 2>/dev/null
@@ -609,7 +640,7 @@ redact() {
     echo "verbose     $( [ -e /mnt/app/carplay_verbose ] || [ -e "$SRC/carplay_verbose" ] && echo on || echo off) (before this run)"
     echo "startupFlag $( [ -e "$SRC/startupFinishedFlag" ] && echo present || echo absent)"
     echo "card        $CARD"
-    echo "script      $D/custom.sh"
+    echo "script      $D/${0##*/}"
 } > "$OUT/info.txt"
 run uname.txt uname -a
 run pidin_ar.txt pidin ar
@@ -826,10 +857,11 @@ fi
 trap - 1 2 15
 
 # ---- switch the full diagnostics on for the next CarPlay session ----
-if : > "$SRC/carplay_verbose" 2>/dev/null; then
+if ( : > "$SRC/carplay_verbose" ) 2>/dev/null; then
     echo "verbose on: $SRC/carplay_verbose (hook: next phone connect; cluster renderer: now)"
 else
     echo "WARN could not create $SRC/carplay_verbose"
 fi
 echo "DONE: $FINAL (attach this one), $PRIV (keep this one)"
 echo "Reconnect the phone, use CarPlay, then run this again to save the verbose session."
+[ -z "$REPORT" ] || echo "result=saved"

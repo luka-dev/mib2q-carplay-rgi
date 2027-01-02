@@ -1,4 +1,5 @@
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
+import com.luka.carplay.connectivity.CompanionServer;
 import com.luka.carplay.core.CarPlayApp;
 import de.audi.atip.base.IFrameworkAccess;
 import de.audi.atip.hmi.HMIService;
@@ -132,7 +133,7 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=31;
+            final int expectedRows=CompanionServer.isInstalled() ? 32 : 31;
             check(menu.getChildrenSize()==expectedRows,"all settings + 5 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 5 non-focusable section headers (Connection, Audio, Cluster & Navigation, Touchpad, Buttons)
             int[] headerIndices=new int[]{0,5,8,18,23};
@@ -279,7 +280,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=31;
+            final int expectedRows=CompanionServer.isInstalled() ? 32 : 31;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(6)==audio && menu.getChild(7)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");
@@ -339,7 +340,36 @@ public final class CarPlaySettingsAvailabilityTest {
         new Fixture(3).verify(false);
         new Fixture(21).verify(true);
         verifyAppLinksOemSubmenu();
+        verifyReportRow();
         System.out.println("CarPlaySettingsAvailabilityTest: PASS (native disabled, saved values, stable focus/bindings, HMI queue, late/repeated detection, OEM AppLinks submenu)");
+    }
+
+    /** "Save a bug report" is only there with the companion, and its hint follows the report. */
+    static void verifyReportRow() throws Exception {
+        put(CompanionServer.class,null,"program",java.io.File.createTempFile("companion","").getPath());
+        Fixture f=new Fixture(21); f.verify(true);
+        MenuItemController row=(MenuItemController)f.menu.getChild(31);
+        check(row.getType()==MenuItemController.TYPE_ACTION,"bug report must be an action row");
+        check(row.getLabelId()==CarPlaySettingsUi.TEXT_REPORT,"bug report row wrong labelId");
+        check(row.getInfolineTextIdEnabled()==CarPlaySettingsUi.TEXT_REPORT_HINT,"bug report idle hint");
+        int[] states=new int[]{CompanionServer.REPORT_BUSY,CompanionServer.REPORT_SAVED,
+            CompanionServer.REPORT_NO_CARD,CompanionServer.REPORT_FAILED};
+        int[] hints=new int[]{CarPlaySettingsUi.TEXT_REPORT_BUSY,CarPlaySettingsUi.TEXT_REPORT_SAVED,
+            CarPlaySettingsUi.TEXT_REPORT_NO_CARD,CarPlaySettingsUi.TEXT_REPORT_FAILED};
+        for(int i=0;i<states.length;i++) {
+            int before=row.getInfolineTextIdEnabled();
+            invoke(CompanionServer.getInstance(),"setReport",new Class[]{int.class},Integer.valueOf(states[i]));
+            check(row.getInfolineTextIdEnabled()==before,"hint changed off the HMI thread");
+            drain();
+            check(row.getInfolineTextIdEnabled()==hints[i],"hint of report state "+states[i]);
+        }
+        // Pressed, with no companion connected: the row says so instead of waiting.
+        Runnable press=(Runnable)field(row.getClass(),"action").get(row);
+        CompanionServer.getInstance().start();
+        press.run(); drain();
+        for(int i=0;i<300 && CompanionServer.getInstance().reportState()!=CompanionServer.REPORT_FAILED;i++) Thread.sleep(10);
+        Thread.sleep(50); drain();
+        check(row.getInfolineTextIdEnabled()==CarPlaySettingsUi.TEXT_REPORT_FAILED,"press without the companion");
     }
 
     static void verifyAppLinksOemSubmenu() throws Exception {

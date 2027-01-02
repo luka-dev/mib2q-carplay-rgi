@@ -173,6 +173,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
             fi
             run_step "daemon cargo check + test" env "CP_RFCOMM_BRIDGE_TRACE=$bridge_trace" bash -c \
                 'cargo check --manifest-path wireless/daemon/Cargo.toml --all-targets --features software-mfi-test && cargo test --manifest-path wireless/daemon/Cargo.toml --features software-mfi-test'
+            run_step "companion cargo test" cargo test --manifest-path wireless/companion/Cargo.toml
             run_step "test_software_mfi" python3 scripts/test_software_mfi.py --out "$LOG_DIR/software-mfi-validation"
             run_step "graft test_eir" python3 wireless/graft/test_eir.py
             run_step "test_wireless_hook_contract" python3 tests/test_wireless_hook_contract.py

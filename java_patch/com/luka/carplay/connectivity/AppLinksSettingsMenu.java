@@ -226,6 +226,11 @@ final class AppLinksSettingsMenu implements AppLinksManager.Listener {
         return item;
     }
 
+    /** Creates a main page row that runs an action when pressed. */
+    MenuItemController createMainActionItem(int labelId, int hintId, int internalId, Runnable action) {
+        return createActionItem(labelId, hintId, -1, null, action, internalId);
+    }
+
     private TimerTask newRefreshTask() {
         return new TimerTask() {
             public void run() {

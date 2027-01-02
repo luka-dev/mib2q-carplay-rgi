@@ -315,6 +315,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_CURSOR_PHYSICAL_CLICK = 2509953;
     private static final int INTERNAL_ID_CURSOR_DOUBLE_TAP     = 2509954;
     /* 2509955 reserved (formerly INTERNAL_ID_TOUCHPAD_TYPE). */
+    private static final int INTERNAL_ID_REPORT                = 2509956;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
@@ -322,7 +323,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
     private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1603 (text ids 2501500..2501603)
+    // HMIConnectivityEvoHigh string table slots 1500..1609 (text ids 2501500..2501609)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -427,7 +428,13 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_CURSOR_DOUBLE_TAP_HINT       = 2501601;
     public static final int TEXT_WIRELESS_SSID_HIDDEN_WARN    = 2501602;
     public static final int TEXT_WLAN_SSID_HIDDEN_POPUP       = 2501603;
-    private static final int TEXT_LAST                        = TEXT_WLAN_SSID_HIDDEN_POPUP;
+    public static final int TEXT_REPORT                       = 2501604;
+    public static final int TEXT_REPORT_HINT                  = 2501605;
+    public static final int TEXT_REPORT_BUSY                  = 2501606;
+    public static final int TEXT_REPORT_SAVED                 = 2501607;
+    public static final int TEXT_REPORT_NO_CARD               = 2501608;
+    public static final int TEXT_REPORT_FAILED                = 2501609;
+    private static final int TEXT_LAST                        = TEXT_REPORT_FAILED;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -540,7 +547,13 @@ public final class CarPlaySettingsUi {
         "Double-Tap to Click",
         "Double-tap the touchpad to click under the cursor",
         "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
-        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay."
+        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay.",
+        "Save a bug report",
+        "Insert an SD card, then press to save the logs on it",
+        "Saving the logs, leave the card in for a few minutes",
+        "Saved on the SD card, in the carplay_logs folder",
+        "No SD card found, or it cannot be written to",
+        "The logs could not be saved"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -587,6 +600,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController cursorPhysicalClickMenuItem;
     private static volatile MenuItemController cursorDoubleTapMenuItem;
     private static volatile MenuItemController keyHoldMenuItem;
+    private static volatile MenuItemController reportMenuItem;
 
     private static volatile int pendingSpatial         = SPATIAL_DEFAULT;
     private static volatile int pendingUpmixChoice     = CHOICE_INTENSE;
@@ -1009,6 +1023,7 @@ public final class CarPlaySettingsUi {
             currentKeyActions = keyActions;
             currentKeyHold = readBounded(KEY_KEY_HOLD, KEY_HOLD_DEFAULT, 0, 1);
             CarPlaySettingsServer.getInstance().start();
+            if (CompanionServer.isInstalled()) CompanionServer.getInstance().start();
             publishDaemonSettings();
             CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) currentLevel});
             CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{(byte) currentSpatial});
@@ -1356,6 +1371,45 @@ public final class CarPlaySettingsUi {
                 item.setInfolineTextIdEnabled(want);
             }
         } catch (Throwable t) { /* ignore */ }
+    }
+
+    /** Called by CompanionServer, off the HMI thread, when the report starts or ends. */
+    static void requestReportSync() {
+        try {
+            if (reportMenuItem == null) return;
+            IFrameworkAccess f = fw;
+            if (f == null) f = lastFactoryFw;
+            EventDispatcher dispatcher = (f != null && f.getHMIService() != null)
+                ? f.getHMIService().getEventDispatcher() : null;
+            if (dispatcher == null) return;
+            if (dispatcher.isDispatchThread()) {
+                syncReport();
+            } else {
+                dispatcher.postEvent(new RunnableEvent(new Runnable() {
+                    public void run() { syncReport(); }
+                }));
+            }
+        } catch (Throwable t) { /* ignore */ }
+    }
+
+    /** HMI thread only. The hint of the row tells how the report goes. */
+    static void syncReport() {
+        try {
+            MenuItemController item = reportMenuItem;
+            if (item == null) return;
+            int want = reportHint(CompanionServer.getInstance().reportState());
+            if (item.getInfolineTextIdEnabled() != want) item.setInfolineTextIdEnabled(want);
+        } catch (Throwable t) { /* ignore */ }
+    }
+
+    static int reportHint(int state) {
+        switch (state) {
+            case CompanionServer.REPORT_BUSY:    return TEXT_REPORT_BUSY;
+            case CompanionServer.REPORT_SAVED:   return TEXT_REPORT_SAVED;
+            case CompanionServer.REPORT_NO_CARD: return TEXT_REPORT_NO_CARD;
+            case CompanionServer.REPORT_FAILED:  return TEXT_REPORT_FAILED;
+            default:                             return TEXT_REPORT_HINT;
+        }
     }
 
     static void syncMenuEnabledStates() {
@@ -2975,6 +3029,15 @@ public final class CarPlaySettingsUi {
             if (nav != null) {
                 menu.addWithPosition(nav.createMainEntryItem(
                     TEXT_FAV_BUTTONS, TEXT_FAV_BUTTONS_HINT, INTERNAL_ID_FAV_BUTTONS), pos++);
+                if (CompanionServer.isInstalled()) {
+                    MenuItemController reportItem = nav.createMainActionItem(TEXT_REPORT,
+                        reportHint(CompanionServer.getInstance().reportState()), INTERNAL_ID_REPORT,
+                        new Runnable() {
+                            public void run() { CompanionServer.getInstance().requestReport(); }
+                        });
+                    menu.addWithPosition(reportItem, pos++);
+                    reportMenuItem = reportItem;
+                }
             }
 
             syncAudioRowsEnabledState();

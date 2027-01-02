@@ -17,6 +17,7 @@ CM_SCREEN = "HMIConnectivityEvoHigh"
 LABEL = "CarPlay UpMix"
 OUR_LABELS = (LABEL, "UpMix")   # any wording we ever wrote: rewritten, not "taken"
 SLOT = 1000          # past the stock Tone table (897 slots on US/EU/CN); text id = 1000000 + slot
+CM_RETIRED = (1604, 1609)   # a build of ours that ended at 1609 had other texts from 1604 on
 CM_SLOT = 1500       # past the stock Connectivity table (~1228 slots); text id = 2500000 + slot
 
 LEVELS = {
@@ -4086,9 +4087,215 @@ CM_TEXTS_EXTRA = {
     ],
 }
 
+# "Save a bug report" row: label, then its hints when idle, busy, saved, without a card, failed.
+CM_REPORT = {
+    "en": [
+        "Save a bug report",
+        "Insert an SD card, then press to save the logs on it",
+        "Saving the logs, leave the card in for a few minutes",
+        "Saved on the SD card, in the carplay_logs folder",
+        "No SD card found, or it cannot be written to",
+        "The logs could not be saved",
+    ],
+    "de": [
+        "Fehlerbericht speichern",
+        "SD-Karte einlegen, dann dr\u00fccken, um die Logs zu speichern",
+        "Logs werden gespeichert, Karte einige Minuten stecken lassen",
+        "Auf der SD-Karte gespeichert, Ordner carplay_logs",
+        "Keine SD-Karte gefunden oder nicht beschreibbar",
+        "Die Logs konnten nicht gespeichert werden",
+    ],
+    "ru": [
+        "\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u043e\u0442\u0447\u0451\u0442 \u043e\u0431 \u043e\u0448\u0438\u0431\u043a\u0435",
+        "\u0412\u0441\u0442\u0430\u0432\u044c\u0442\u0435 SD-\u043a\u0430\u0440\u0442\u0443 \u0438 \u043d\u0430\u0436\u043c\u0438\u0442\u0435, \u0447\u0442\u043e\u0431\u044b \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0436\u0443\u0440\u043d\u0430\u043b\u044b",
+        "\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u0436\u0443\u0440\u043d\u0430\u043b\u043e\u0432, \u043d\u0435 \u0432\u044b\u043d\u0438\u043c\u0430\u0439\u0442\u0435 \u043a\u0430\u0440\u0442\u0443 \u043d\u0435\u0441\u043a\u043e\u043b\u044c\u043a\u043e \u043c\u0438\u043d\u0443\u0442",
+        "\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e \u043d\u0430 SD-\u043a\u0430\u0440\u0442\u0435, \u0432 \u043f\u0430\u043f\u043a\u0435 carplay_logs",
+        "SD-\u043a\u0430\u0440\u0442\u0430 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d\u0430 \u0438\u043b\u0438 \u0437\u0430\u0449\u0438\u0449\u0435\u043d\u0430 \u043e\u0442 \u0437\u0430\u043f\u0438\u0441\u0438",
+        "\u041d\u0435 \u0443\u0434\u0430\u043b\u043e\u0441\u044c \u0441\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c \u0436\u0443\u0440\u043d\u0430\u043b\u044b",
+    ],
+    "uk": [
+        "\u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0437\u0432\u0456\u0442 \u043f\u0440\u043e \u043f\u043e\u043c\u0438\u043b\u043a\u0443",
+        "\u0412\u0441\u0442\u0430\u0432\u0442\u0435 SD-\u043a\u0430\u0440\u0442\u0443 \u0442\u0430 \u043d\u0430\u0442\u0438\u0441\u043d\u0456\u0442\u044c, \u0449\u043e\u0431 \u0437\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0436\u0443\u0440\u043d\u0430\u043b\u0438",
+        "\u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043d\u044f \u0436\u0443\u0440\u043d\u0430\u043b\u0456\u0432, \u043d\u0435 \u0432\u0438\u0439\u043c\u0430\u0439\u0442\u0435 \u043a\u0430\u0440\u0442\u0443 \u043a\u0456\u043b\u044c\u043a\u0430 \u0445\u0432\u0438\u043b\u0438\u043d",
+        "\u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043e \u043d\u0430 SD-\u043a\u0430\u0440\u0442\u0456, \u0443 \u043f\u0430\u043f\u0446\u0456 carplay_logs",
+        "SD-\u043a\u0430\u0440\u0442\u0443 \u043d\u0435 \u0437\u043d\u0430\u0439\u0434\u0435\u043d\u043e \u0430\u0431\u043e \u0432\u043e\u043d\u0430 \u0437\u0430\u0445\u0438\u0449\u0435\u043d\u0430 \u0432\u0456\u0434 \u0437\u0430\u043f\u0438\u0441\u0443",
+        "\u041d\u0435 \u0432\u0434\u0430\u043b\u043e\u0441\u044f \u0437\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0436\u0443\u0440\u043d\u0430\u043b\u0438",
+    ],
+    "ar": [
+        "\u062d\u0641\u0638 \u062a\u0642\u0631\u064a\u0631 \u062e\u0637\u0623",
+        "\u0623\u062f\u062e\u0644 \u0628\u0637\u0627\u0642\u0629 SD \u062b\u0645 \u0627\u0636\u063a\u0637 \u0644\u062d\u0641\u0638 \u0627\u0644\u0633\u062c\u0644\u0627\u062a \u0639\u0644\u064a\u0647\u0627",
+        "\u062c\u0627\u0631\u064d \u062d\u0641\u0638 \u0627\u0644\u0633\u062c\u0644\u0627\u062a\u060c \u0627\u062a\u0631\u0643 \u0627\u0644\u0628\u0637\u0627\u0642\u0629 \u0644\u0628\u0636\u0639 \u062f\u0642\u0627\u0626\u0642",
+        "\u062a\u0645 \u0627\u0644\u062d\u0641\u0638 \u0639\u0644\u0649 \u0628\u0637\u0627\u0642\u0629 SD \u0641\u064a \u0645\u062c\u0644\u062f carplay_logs",
+        "\u0644\u0645 \u064a\u062a\u0645 \u0627\u0644\u0639\u062b\u0648\u0631 \u0639\u0644\u0649 \u0628\u0637\u0627\u0642\u0629 SD \u0623\u0648 \u0644\u0627 \u064a\u0645\u0643\u0646 \u0627\u0644\u0643\u062a\u0627\u0628\u0629 \u0639\u0644\u064a\u0647\u0627",
+        "\u062a\u0639\u0630\u0631 \u062d\u0641\u0638 \u0627\u0644\u0633\u062c\u0644\u0627\u062a",
+    ],
+    "cs": [
+        "Ulo\u017eit hl\u00e1\u0161en\u00ed o chyb\u011b",
+        "Vlo\u017ete SD kartu a stisknut\u00edm na ni ulo\u017ete z\u00e1znamy",
+        "Ukl\u00e1d\u00e1n\u00ed z\u00e1znam\u016f, nechte kartu n\u011bkolik minut vlo\u017eenou",
+        "Ulo\u017eeno na SD kart\u011b, ve slo\u017ece carplay_logs",
+        "SD karta nenalezena nebo na ni nelze zapisovat",
+        "Z\u00e1znamy se nepoda\u0159ilo ulo\u017eit",
+    ],
+    "da": [
+        "Gem en fejlrapport",
+        "Inds\u00e6t et SD-kort, og tryk for at gemme logfilerne",
+        "Gemmer logfilerne, lad kortet sidde i et par minutter",
+        "Gemt p\u00e5 SD-kortet, i mappen carplay_logs",
+        "Intet SD-kort fundet, eller det kan ikke skrives til",
+        "Logfilerne kunne ikke gemmes",
+    ],
+    "el": [
+        "\u0391\u03c0\u03bf\u03b8\u03ae\u03ba\u03b5\u03c5\u03c3\u03b7 \u03b1\u03bd\u03b1\u03c6\u03bf\u03c1\u03ac\u03c2 \u03c3\u03c6\u03ac\u03bb\u03bc\u03b1\u03c4\u03bf\u03c2",
+        "\u03a4\u03bf\u03c0\u03bf\u03b8\u03b5\u03c4\u03ae\u03c3\u03c4\u03b5 \u03ba\u03ac\u03c1\u03c4\u03b1 SD \u03ba\u03b1\u03b9 \u03c0\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 \u03b3\u03b9\u03b1 \u03b1\u03c0\u03bf\u03b8\u03ae\u03ba\u03b5\u03c5\u03c3\u03b7",
+        "\u0391\u03c0\u03bf\u03b8\u03ae\u03ba\u03b5\u03c5\u03c3\u03b7, \u03b1\u03c6\u03ae\u03c3\u03c4\u03b5 \u03c4\u03b7\u03bd \u03ba\u03ac\u03c1\u03c4\u03b1 \u03b3\u03b9\u03b1 \u03bb\u03af\u03b3\u03b1 \u03bb\u03b5\u03c0\u03c4\u03ac",
+        "\u0391\u03c0\u03bf\u03b8\u03b7\u03ba\u03b5\u03cd\u03c4\u03b7\u03ba\u03b5 \u03c3\u03c4\u03b7\u03bd \u03ba\u03ac\u03c1\u03c4\u03b1 SD, \u03c6\u03ac\u03ba\u03b5\u03bb\u03bf\u03c2 carplay_logs",
+        "\u0394\u03b5\u03bd \u03b2\u03c1\u03ad\u03b8\u03b7\u03ba\u03b5 \u03ba\u03ac\u03c1\u03c4\u03b1 SD \u03ae \u03b4\u03b5\u03bd \u03b5\u03af\u03bd\u03b1\u03b9 \u03b5\u03b3\u03b3\u03c1\u03ac\u03c8\u03b9\u03bc\u03b7",
+        "\u0397 \u03b1\u03c0\u03bf\u03b8\u03ae\u03ba\u03b5\u03c5\u03c3\u03b7 \u03b1\u03c0\u03ad\u03c4\u03c5\u03c7\u03b5",
+    ],
+    "es": [
+        "Guardar informe de error",
+        "Inserte una tarjeta SD y pulse para guardar los registros",
+        "Guardando, deje la tarjeta puesta unos minutos",
+        "Guardado en la tarjeta SD, carpeta carplay_logs",
+        "No hay tarjeta SD o no se puede escribir en ella",
+        "No se pudieron guardar los registros",
+    ],
+    "fi": [
+        "Tallenna vikaraportti",
+        "Aseta SD-kortti ja tallenna lokit painamalla",
+        "Tallennetaan, j\u00e4t\u00e4 kortti paikalleen muutamaksi minuutiksi",
+        "Tallennettu SD-kortille, kansioon carplay_logs",
+        "SD-korttia ei l\u00f6ydy tai sille ei voi kirjoittaa",
+        "Lokien tallennus ep\u00e4onnistui",
+    ],
+    "fr": [
+        "Enregistrer un rapport de bug",
+        "Ins\u00e9rez une carte SD, puis appuyez pour y copier les journaux",
+        "Copie en cours, laissez la carte quelques minutes",
+        "Enregistr\u00e9 sur la carte SD, dossier carplay_logs",
+        "Carte SD absente ou prot\u00e9g\u00e9e en \u00e9criture",
+        "Impossible d'enregistrer les journaux",
+    ],
+    "hu": [
+        "Hibajelent\u00e9s ment\u00e9se",
+        "Helyezzen be SD-k\u00e1rty\u00e1t, majd nyomja meg a ment\u00e9shez",
+        "Ment\u00e9s folyamatban, hagyja bent a k\u00e1rty\u00e1t n\u00e9h\u00e1ny percig",
+        "Mentve az SD-k\u00e1rty\u00e1ra, a carplay_logs mapp\u00e1ba",
+        "Nincs SD-k\u00e1rtya, vagy nem \u00edrhat\u00f3",
+        "A napl\u00f3kat nem siker\u00fclt menteni",
+    ],
+    "it": [
+        "Salva segnalazione errore",
+        "Inserisci una scheda SD e premi per salvarvi i log",
+        "Salvataggio in corso, lascia la scheda per qualche minuto",
+        "Salvato sulla scheda SD, cartella carplay_logs",
+        "Scheda SD assente o non scrivibile",
+        "Impossibile salvare i log",
+    ],
+    "ja": [
+        "\u4e0d\u5177\u5408\u30ec\u30dd\u30fc\u30c8\u3092\u4fdd\u5b58",
+        "SD\u30ab\u30fc\u30c9\u3092\u633f\u5165\u3057\u3066\u62bc\u3059\u3068\u3001\u30ed\u30b0\u3092\u4fdd\u5b58\u3057\u307e\u3059",
+        "\u30ed\u30b0\u3092\u4fdd\u5b58\u4e2d\u3067\u3059\u3002\u6570\u5206\u9593\u30ab\u30fc\u30c9\u3092\u629c\u304b\u306a\u3044\u3067\u304f\u3060\u3055\u3044",
+        "SD\u30ab\u30fc\u30c9\u306e carplay_logs \u30d5\u30a9\u30eb\u30c0\u306b\u4fdd\u5b58\u3057\u307e\u3057\u305f",
+        "SD\u30ab\u30fc\u30c9\u304c\u306a\u3044\u304b\u3001\u66f8\u304d\u8fbc\u307f\u3067\u304d\u307e\u305b\u3093",
+        "\u30ed\u30b0\u3092\u4fdd\u5b58\u3067\u304d\u307e\u305b\u3093\u3067\u3057\u305f",
+    ],
+    "ms": [
+        "Simpan laporan pepijat",
+        "Masukkan kad SD, kemudian tekan untuk menyimpan log",
+        "Menyimpan log, biarkan kad beberapa minit",
+        "Disimpan pada kad SD, dalam folder carplay_logs",
+        "Tiada kad SD atau kad tidak boleh ditulis",
+        "Log tidak dapat disimpan",
+    ],
+    "nb": [
+        "Lagre en feilrapport",
+        "Sett inn et SD-kort og trykk for \u00e5 lagre loggene",
+        "Lagrer loggene, la kortet st\u00e5 i noen minutter",
+        "Lagret p\u00e5 SD-kortet, i mappen carplay_logs",
+        "Fant ikke SD-kort, eller det kan ikke skrives til",
+        "Loggene kunne ikke lagres",
+    ],
+    "nl": [
+        "Foutrapport opslaan",
+        "Plaats een SD-kaart en druk om de logs op te slaan",
+        "Logs opslaan, laat de kaart enkele minuten zitten",
+        "Opgeslagen op de SD-kaart, in de map carplay_logs",
+        "Geen SD-kaart gevonden of niet beschrijfbaar",
+        "De logs konden niet worden opgeslagen",
+    ],
+    "pl": [
+        "Zapisz raport o b\u0142\u0119dzie",
+        "W\u0142\u00f3\u017c kart\u0119 SD i naci\u015bnij, aby zapisa\u0107 na niej logi",
+        "Zapisywanie log\u00f3w, nie wyjmuj karty przez kilka minut",
+        "Zapisano na karcie SD, w folderze carplay_logs",
+        "Brak karty SD lub nie mo\u017cna na niej zapisywa\u0107",
+        "Nie uda\u0142o si\u0119 zapisa\u0107 log\u00f3w",
+    ],
+    "pt": [
+        "Guardar relat\u00f3rio de erro",
+        "Insira um cart\u00e3o SD e prima para guardar os registos",
+        "A guardar, deixe o cart\u00e3o durante alguns minutos",
+        "Guardado no cart\u00e3o SD, na pasta carplay_logs",
+        "Sem cart\u00e3o SD ou n\u00e3o \u00e9 poss\u00edvel escrever nele",
+        "N\u00e3o foi poss\u00edvel guardar os registos",
+    ],
+    "ro": [
+        "Salvare raport de eroare",
+        "Introduce\u021bi un card SD, apoi ap\u0103sa\u021bi pentru a salva",
+        "Se salveaz\u0103, l\u0103sa\u021bi cardul c\u00e2teva minute",
+        "Salvat pe cardul SD, \u00een dosarul carplay_logs",
+        "Lipse\u0219te cardul SD sau nu se poate scrie pe el",
+        "Jurnalele nu au putut fi salvate",
+    ],
+    "sl": [
+        "Shrani poro\u010dilo o napaki",
+        "Vstavite kartico SD in pritisnite za shranjevanje",
+        "Shranjevanje, pustite kartico vstavljeno nekaj minut",
+        "Shranjeno na kartici SD, v mapi carplay_logs",
+        "Kartice SD ni ali nanjo ni mogo\u010de pisati",
+        "Dnevnikov ni bilo mogo\u010de shraniti",
+    ],
+    "sv": [
+        "Spara en felrapport",
+        "S\u00e4tt i ett SD-kort och tryck f\u00f6r att spara loggarna",
+        "Sparar loggarna, l\u00e5t kortet sitta i n\u00e5gra minuter",
+        "Sparat p\u00e5 SD-kortet, i mappen carplay_logs",
+        "Inget SD-kort hittades, eller det g\u00e5r inte att skriva till",
+        "Loggarna kunde inte sparas",
+    ],
+    "tr": [
+        "Hata raporu kaydet",
+        "SD kart tak\u0131n, ard\u0131ndan g\u00fcnl\u00fckleri kaydetmek i\u00e7in bas\u0131n",
+        "G\u00fcnl\u00fckler kaydediliyor, kart\u0131 birka\u00e7 dakika \u00e7\u0131karmay\u0131n",
+        "SD karta, carplay_logs klas\u00f6r\u00fcne kaydedildi",
+        "SD kart bulunamad\u0131 veya karta yaz\u0131lam\u0131yor",
+        "G\u00fcnl\u00fckler kaydedilemedi",
+    ],
+    "zh": [
+        "\u4fdd\u5b58\u6545\u969c\u62a5\u544a",
+        "\u63d2\u5165 SD \u5361\uff0c\u7136\u540e\u6309\u4e0b\u4ee5\u4fdd\u5b58\u65e5\u5fd7",
+        "\u6b63\u5728\u4fdd\u5b58\u65e5\u5fd7\uff0c\u8bf7\u52ff\u5728\u51e0\u5206\u949f\u5185\u53d6\u51fa SD \u5361",
+        "\u5df2\u4fdd\u5b58\u5230 SD \u5361\u7684 carplay_logs \u6587\u4ef6\u5939",
+        "\u672a\u627e\u5230 SD \u5361\u6216\u65e0\u6cd5\u5199\u5165",
+        "\u65e0\u6cd5\u4fdd\u5b58\u65e5\u5fd7",
+    ],
+    "zh_HK": [
+        "\u5132\u5b58\u932f\u8aa4\u5831\u544a",
+        "\u63d2\u5165 SD \u5361\uff0c\u7136\u5f8c\u6309\u4e0b\u4ee5\u5132\u5b58\u8a18\u9304",
+        "\u6b63\u5728\u5132\u5b58\u8a18\u9304\uff0c\u8acb\u52ff\u5728\u6578\u5206\u9418\u5167\u53d6\u51fa SD \u5361",
+        "\u5df2\u5132\u5b58\u81f3 SD \u5361\u7684 carplay_logs \u8cc7\u6599\u593e",
+        "\u627e\u4e0d\u5230 SD \u5361\u6216\u7121\u6cd5\u5beb\u5165",
+        "\u7121\u6cd5\u5132\u5b58\u8a18\u9304",
+    ],
+}
+
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
 CM_ADDED_OUR_SLOTS = tuple(
     set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-8, 0)
+) + tuple(
+    set(vals[i] for vals in CM_REPORT.values()) for i in range(6)
 )
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
@@ -4113,7 +4320,7 @@ def texts(loc, strs):
 def cm_texts(loc):
     base = _lang(CM_TEXTS, loc)
     extra = _lang(CM_TEXTS_EXTRA, loc)
-    return list(base) + list(extra)
+    return list(base) + list(extra) + list(_lang(CM_REPORT, loc))
 
 def zip_write_to(f, names, meta, raw):
     """ldzip.zip_write, streamed: the same bytes without building the archive in
@@ -4153,8 +4360,8 @@ def _tone_added_foreign(have):
     return bad
 
 def _cm_added_foreign(have):
-    # Slots 96..103 (1596..1603) were added for "Wired Phone Reminder Only",
-    # cursor click options, and hidden-SSID warning; older installs never owned them,
+    # Slots 96..109 (1596..1609) were added for "Wired Phone Reminder Only",
+    # cursor click options, hidden-SSID warning and the bug report; older installs never owned them,
     # so any text that does not match that exact slot belongs to another mod.
     bad = []
     for k, t in enumerate(have[96:]):
@@ -4162,15 +4369,16 @@ def _cm_added_foreign(have):
             bad.append(t)
     return bad
 
-def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, trim_max=None):
+def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, retired=None):
     m = meta[n][0]
     strs, flags = ldzip.d_unpack(ldzip.inflate(raw[n]) if m == 8 else raw[n])
     if callable(want):
         want = want(loc, strs)
+    if retired and len(strs) == retired[1] and strs[slot] in our_labels:
+        strs = strs[:retired[0]]; flags = flags[:retired[0]]
     have = strs[slot:slot + len(want)]
     end = slot + len(want)
-    trim = trim_max is not None and len(strs) > end and len(strs) <= trim_max and have and have[0] in our_labels
-    if have == want and not trim:
+    if have == want:
         return (0, 1, 0)
     # slots added to our block later: an older install of ours left them empty,
     # so a text there that is not one of ours belongs to someone else
@@ -4183,9 +4391,6 @@ def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, tri
         strs.append(""); flags.append(0)
     for k in range(len(want)):
         strs[slot + k] = want[k]; flags[slot + k] = 8 if want[k] else 0
-    if trim:
-        strs = strs[:end]
-        flags = flags[:end]
     d = ldzip.d_pack(strs, flags)
     raw[n] = d; meta[n] = (0, ldzip.crc32(d), len(d))
     return (1, 0, 0)
@@ -4207,7 +4412,7 @@ def patch(zp):
             if gc: gc.collect()
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
-            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, _cm_added_foreign, trim_max=1609)
+            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, _cm_added_foreign, CM_RETIRED)
             added += a; present += p; taken += t
             if gc: gc.collect()
     if added + present + taken == 0:

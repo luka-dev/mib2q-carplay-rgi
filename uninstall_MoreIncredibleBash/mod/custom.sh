@@ -45,6 +45,9 @@ OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/pf_reload_wireless.sh
 /mnt/app/root/hooks/airplay210.profile
 /mnt/app/root/hooks/rc_local_manage.sh
+/mnt/app/root/hooks/carplay-companion
+/mnt/app/root/hooks/carplay_companion.sh
+/mnt/app/root/hooks/carplay_report.sh
 /mnt/app/root/hooks/carplay_pf_dynamic.enabled
 /mnt/app/root/hooks/carplay_pf_watch
 /mnt/app/eso/hmi/lsd/jars/carplay_hook.jar

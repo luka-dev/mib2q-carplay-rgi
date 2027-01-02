@@ -1148,7 +1148,8 @@ patch_wireless() {
     install_one "$WDIR/si/libsi_adapter.so" "$SI_WIRELESS_DIR/libsi_adapter.so" 755 ||
         { rm -f "$BT_BIN.carplay-new"; return 1; }
     for name in wireless-daemon dio_owner_exec wireless_runtime mdns_probe \
-                wireless_autoconf carplay_install_prep wireless_si_runtime.sh rc_local_manage.sh; do
+                wireless_autoconf carplay_install_prep wireless_si_runtime.sh rc_local_manage.sh \
+                carplay-companion carplay_companion.sh carplay_report.sh; do
         install_one "$WDIR/hooks/$name" "/mnt/app/root/hooks/$name" 755 ||
             { rm -f "$BT_BIN.carplay-new"; return 1; }
     done
@@ -1227,6 +1228,8 @@ uninstall_wireless() {
              /mnt/app/root/hooks/mhi2q_mdns_probe /mnt/app/root/hooks/wireless_autoconf \
              /mnt/app/root/hooks/carplay_install_prep /mnt/app/root/hooks/wireless_si_runtime.sh \
              /mnt/app/root/hooks/pf_reload_wireless.sh /mnt/app/root/hooks/rc_local_manage.sh \
+             /mnt/app/root/hooks/carplay-companion /mnt/app/root/hooks/carplay_companion.sh \
+             /mnt/app/root/hooks/carplay_report.sh \
              "$AIRPLAY_PROFILE"; do
         [ -e "$f" ] && rm -f "$f"
     done
