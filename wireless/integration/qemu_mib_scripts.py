@@ -252,7 +252,7 @@ if grep -E "[aA]4.?[cC]3.?[fF]0|aa:bb:cc|a6c3:f0ff|fe80::1:2:3|2a01:e0a|Jean's|j
 fi
 grep -q 'road="Oak Ave" dest="<removed>" lane_event=0' "$P/tmp/carplay_java.log" || fail logging "road/dest damaged"
 grep -q 'port 12345 pid 51234 state=2' "$P/tmp/carplay_java.log" || fail logging "word/key boundary broken"
-grep -q 'serial: 115200' "$P/tmp/carplay_ap.log" && grep -q 'uid "<removed>";' "$P/tmp/carplay_ap.log" && grep -q '"ssid":"<wifi-' "$P/tmp/carplay_ap.log" && grep -q 'D=0x<mac-' "$P/tmp/carplay_ap.log" && grep -q -- '-DmyAudi.VIN=<removed> -DmyAudi.IMSI=<removed> -Dfoo=bar' "$P/tmp/carplay_ap.log" || fail logging "useful fields corrupted"
+grep -q 'serial: 115200' "$P/tmp/carplay_ap.log" && grep -q 'uid "<removed>";' "$P/tmp/carplay_ap.log" && grep -q '"ssid":"<wifi-' "$P/tmp/carplay_ap.log" && grep -q 'D=0x<mac-' "$P/tmp/carplay_ap.log" && grep -q -- '-DmyAudi.VIN=<removed> -DmyAudi.IMSI=<removed> -Dfoo=bar' "$P/tmp/carplay_ap.log" && grep -q 'IMSI: <removed> state=3 {"imei":"<removed>","rssi":-71}' "$P/tmp/carplay_ap.log" || fail logging "useful fields corrupted"
 grep -q 'ff:ff:ff:ff:ff:ff and 01:00:5e:00:00:fb at 12:34:56' "$P/tmp/carplay_wireless.log" || fail logging "broadcast/time damaged"
 [ -e /ramdisk/logsrc/carplay_verbose ] || fail logging "verbose marker not created"
 
