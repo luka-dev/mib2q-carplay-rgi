@@ -450,6 +450,25 @@ int main(void) {
         assert(strcmp(g_last_url, "app:com.apple.MobileSMS") == 0);
     }
 
+    /* Spoken-audio classification: dedicated podcast/audiobook apps only. */
+    assert(media_nav_is_spoken_app("com.apple.podcasts") == 1);
+    assert(media_nav_is_spoken_app("COM.APPLE.PODCASTS") == 1);
+    assert(media_nav_is_spoken_app("com.apple.iBooks") == 1);
+    assert(media_nav_is_spoken_app("com.audible.iphone") == 1);
+    assert(media_nav_is_spoken_app("fm.overcast.overcast") == 1);
+    assert(media_nav_is_spoken_app("ru.litres.app") == 1);
+    assert(media_nav_is_spoken_app("ru.plus.bookmate") == 1);
+    assert(media_nav_is_spoken_app("com.apple.Music") == 0);
+    assert(media_nav_is_spoken_app("com.spotify.client") == 0);
+    assert(media_nav_is_spoken_app("com.google.ios.youtubemusic") == 0);
+    assert(media_nav_is_spoken_app("com.tunein.TuneInRadio") == 0);
+    assert(media_nav_is_spoken_app("com.bbc.sounds") == 0);
+    assert(media_nav_is_spoken_app("com.hoopladigital.hoopla") == 0);
+    assert(media_nav_is_spoken_app("fm.castbox.audiobook.radio.podcast") == 0);
+    assert(media_nav_is_spoken_app("com.unknown.app") == 0);
+    assert(media_nav_is_spoken_app("") == 0);
+    assert(media_nav_is_spoken_app(NULL) == 0);
+
     assert(g_cf_allocs == g_cf_releases);
     printf("media_nav_hook: %zu apps, 0x5001 extract, rewrite, app: fallback & lifecycle PASS\n", count);
     return 0;

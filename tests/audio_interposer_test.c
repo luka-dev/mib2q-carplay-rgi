@@ -40,6 +40,13 @@ void media_nav_get_bundle_id(char *out, size_t size)
 {
     snprintf(out, size, "%s", test_player);
 }
+int media_nav_is_spoken_app(const char *bundle_id)
+{
+    if (!bundle_id || !bundle_id[0]) return 0;
+    return !strcasecmp(bundle_id, "com.apple.podcasts") ||
+           !strcasecmp(bundle_id, "com.audible.iphone") ||
+           !strcasecmp(bundle_id, "fm.overcast.overcast");
+}
 void log_write(log_level_t level, const char *module, const char *fmt, ...)
 {
     va_list ap;
@@ -2698,6 +2705,192 @@ static void voice_note_fixture(int16_t *mono, int32_t *output)
     puts("audio_interposer_test: voice notes dry, format retained, music resumes PASS");
 }
 
+static void send_now_playing_content_ex(int has_pid, uint64_t pid, const char *title,
+                                        int has_duration, uint32_t duration_ms,
+                                        const char *genre, int has_status, uint8_t status,
+                                        const char *bundle_id, const char *dup_bundle_id)
+{
+    hook_context_t ctx = {0};
+    iap2_frame_t frame = {0};
+    uint8_t payload[512], g0[256], g1[256];
+    size_t g0_len = 0, g1_len = 0, plen = 0;
+
+    if (has_pid) {
+        uint8_t be[8];
+        unsigned i;
+        for (i = 0; i < 8u; ++i) be[i] = (uint8_t)(pid >> ((7u - i) * 8u));
+        g0_len += iap2_build_tlv(g0 + g0_len, sizeof(g0) - g0_len, 0x00u, be, sizeof(be));
+    }
+    if (title) {
+        g0_len += iap2_build_tlv_str(g0 + g0_len, sizeof(g0) - g0_len, 0x01u, title);
+    }
+    if (has_duration) {
+        uint8_t be[4] = {
+            (uint8_t)(duration_ms >> 24), (uint8_t)(duration_ms >> 16),
+            (uint8_t)(duration_ms >> 8), (uint8_t)duration_ms
+        };
+        g0_len += iap2_build_tlv(g0 + g0_len, sizeof(g0) - g0_len, 0x04u, be, sizeof(be));
+    }
+    if (genre) {
+        g0_len += iap2_build_tlv_str(g0 + g0_len, sizeof(g0) - g0_len, 0x10u, genre);
+    }
+    if (has_status) {
+        g1_len += iap2_build_tlv_u8(g1 + g1_len, sizeof(g1) - g1_len, 0x00u, status);
+    }
+    if (bundle_id) {
+        g1_len += iap2_build_tlv_str(g1 + g1_len, sizeof(g1) - g1_len, 0x10u, bundle_id);
+    }
+    if (dup_bundle_id) {
+        g1_len += iap2_build_tlv_str(g1 + g1_len, sizeof(g1) - g1_len, 0x10u, dup_bundle_id);
+    }
+    if (g0_len) plen += iap2_build_tlv(payload + plen, sizeof(payload) - plen, 0u, g0, g0_len);
+    if (g1_len) plen += iap2_build_tlv(payload + plen, sizeof(payload) - plen, 1u, g1, g1_len);
+    ctx.direction = MSG_DIR_INCOMING;
+    frame.msgid = IAP2_MSG_NOW_PLAYING_UPDATE;
+    frame.payload = payload;
+    frame.payload_len = plen;
+    assert(plen && !audio_module_def.on_message(&ctx, &frame));
+}
+
+static void send_now_playing_content(int has_pid, uint64_t pid, const char *genre,
+                                     int has_status, uint8_t status, const char *bundle_id)
+{
+    send_now_playing_content_ex(has_pid, pid, NULL, 0, 0, genre, has_status, status, bundle_id, NULL);
+}
+
+static void spoken_content_fixture(int16_t *mono, int32_t *output)
+{
+    const size_t frames = SPA_PCM_SINK_PERIOD_FRAMES;
+    unsigned p;
+    size_t f, ch;
+    int nonZeroLr = 0, nonZeroAux = 0;
+
+    /* 0) spa_iap2_copy_string edge cases (whitespace, embedded NUL, empty, truncation). */
+    {
+        char out[8];
+        const uint8_t ws[] = "  Pod\0ignored  ";
+        const uint8_t longstr[] = "0123456789ABCDEF";
+        iap2_tlv_t attr = { 0 };
+        attr.value = ws; attr.value_len = sizeof(ws) - 1u;
+        assert(spa_iap2_copy_string(&attr, out, sizeof(out)) && !strcmp(out, "Pod"));
+        attr.value = NULL; attr.value_len = 0;
+        assert(spa_iap2_copy_string(&attr, out, sizeof(out)) && out[0] == '\0');
+        attr.value = longstr; attr.value_len = sizeof(longstr) - 1u;
+        assert(spa_iap2_copy_string(&attr, out, sizeof(out)) && !strcmp(out, "0123456"));
+    }
+
+    audio_module_def.on_state(NULL, HOOK_EVENT_IDENTIFY_START, NULL);
+    assert(!spa_audio_spoken_content());
+
+    /* 1) Dedicated spoken app (Apple Podcasts) smoothly fades stereo UpMix to OFF
+     *    while keeping the user's saved MMI UpMix level intact, and preserves dry L/R. */
+    send_now_playing_content(1, 1001u, NULL, 1, SPA_NP_PLAYING, "com.apple.podcasts");
+    assert(spa_audio_spoken_content() == 1);
+    assert(spa_upmix_level == SPA_UPMIX_LEVEL_INTENSE);
+    /* Partial delta without app/genre preserves spoken state. */
+    send_playback_update(MSG_DIR_INCOMING, 1, 5);
+    assert(spa_audio_spoken_content() == 1);
+    /* Duplicate empty/whitespace g1/0x10 TLV must not clobber valid bundle ID. */
+    send_now_playing_content_ex(0, 0, NULL, 0, 0, NULL, 0, 0, "com.apple.podcasts", "   ");
+    assert(spa_audio_spoken_content() == 1);
+    /* Wait past SPA_UPMIX_LEVEL_FADE_MS (300 ms = 19 periods of 16 ms) for dry fade. */
+    for (p = 0; p < 24; ++p) {
+        memset(&spa_rt_upmix.guard, 0, sizeof(spa_rt_upmix.guard));
+        assert(spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    }
+    for (f = 0; f < frames; ++f) {
+        if (output[f * 8] != 0 || output[f * 8 + 1] != 0) nonZeroLr = 1;
+        for (ch = 2; ch < 8; ++ch) assert(output[f * 8 + ch] == 0);
+    }
+    assert(nonZeroLr);
+    assert(spa_upmix_level == SPA_UPMIX_LEVEL_INTENSE);
+
+    /* 1b) Cold reset / pause-resume while spoken == 1 must start dry at frame 0 (no 300 ms wet burst). */
+    spa_rt_upmix_reset_locked();
+    for (p = 0; p < 4; ++p) {
+        memset(&spa_rt_upmix.guard, 0, sizeof(spa_rt_upmix.guard));
+        assert(spa_rt_upmix_period_locked(mono, frames, 2, 8));
+        for (f = 0; f < frames; ++f) {
+            for (ch = 2; ch < 8; ++ch) assert(output[f * 8 + ch] == 0);
+        }
+    }
+    /* Buffered-103 reset helper also arms dry immediately when spoken == 1. */
+    {
+        struct spa_stereo_upmix_config bcfg;
+        spa_stereo_upmix_default_config(&bcfg);
+        bcfg.backend = SPA_STEREO_UPMIX_SCENE;
+        spa_stereo_upmix_config_set_vehicle_scene(&bcfg);
+        bcfg.level = spa_audio_effective_upmix_level();
+        assert(bcfg.level == SPA_UPMIX_LEVEL_OFF);
+        assert(spa_stereo_upmix_init(&spa103_render.stereoUpmix, &bcfg) == SPA_STEREO_UPMIX_OK);
+        assert(spa103_render.stereoUpmix._level_applied == SPA_UPMIX_LEVEL_OFF &&
+               spa103_render.stereoUpmix._wet == 0.0f);
+        spa103_reset_upmix_locked();
+        assert(spa103_render.stereoUpmix._level_applied == SPA_UPMIX_LEVEL_OFF &&
+               spa103_render.stereoUpmix._wet == 0.0f);
+        memset(&spa103_render.stereoUpmix, 0, sizeof(spa103_render.stereoUpmix));
+    }
+
+    /* 2) Switching to Apple Music clears spoken state and actually restores surround channels. */
+    send_now_playing_content(1, 1002u, NULL, 1, SPA_NP_PLAYING, "com.apple.Music");
+    assert(spa_audio_spoken_content() == 0);
+    for (p = 0; p < 24; ++p) {
+        memset(&spa_rt_upmix.guard, 0, sizeof(spa_rt_upmix.guard));
+        assert(spa_rt_upmix_period_locked(mono, frames, 2, 8));
+    }
+    for (f = 0; f < frames; ++f) {
+        for (ch = 2; ch < 8; ++ch) {
+            if (output[f * 8 + ch] != 0) nonZeroAux = 1;
+        }
+    }
+    assert(nonZeroAux);
+
+    /* 3) Hybrid app (Spotify) with exact spoken genre activates spoken bypass;
+     *    a buffered pause preserves spoken content so resume stays dry;
+     *    a track change without Genre resets spoken_genre cleanly for music. */
+    send_now_playing_content(1, 2001u, "Podcast", 1, SPA_NP_PLAYING, "com.spotify.client");
+    assert(spa_audio_spoken_content() == 1);
+    spa103_receiver.rate = 1;
+    spa103_set_receiver_rate_locked(0);
+    assert(spa_rt_playback_status == SPA_NP_UNKNOWN);
+    assert(spa_audio_spoken_content() == 1);
+    send_now_playing_content(1, 2002u, NULL, 1, SPA_NP_PLAYING, NULL);
+    assert(spa_audio_spoken_content() == 0);
+
+    /* 3b) Hybrid app track change with PID=0 or omitted PID falls back to title/duration change. */
+    send_now_playing_content_ex(1, 0u, "Episode 1", 1, 1800000u, "Podcast", 1, SPA_NP_PLAYING, "com.spotify.client", NULL);
+    assert(spa_audio_spoken_content() == 1);
+    send_now_playing_content_ex(1, 0u, "Song A", 1, 210000u, NULL, 0, 0, NULL, NULL);
+    assert(spa_audio_spoken_content() == 0);
+
+    /* 4) Music genres never trigger spoken bypass; Audiobook/Spoken Word do. */
+    send_now_playing_content(1, 2003u, "Electronic", 0, 0, NULL);
+    assert(spa_audio_spoken_content() == 0);
+    send_now_playing_content(1, 2004u, "Audiobooks", 0, 0, NULL);
+    assert(spa_audio_spoken_content() == 1);
+    send_now_playing_content(1, 2005u, "Spoken Word", 0, 0, NULL);
+    assert(spa_audio_spoken_content() == 1);
+    /* Switching app from Spotify Audiobook to Apple Music without Genre clears spoken_genre. */
+    send_now_playing_content(0, 0, NULL, 1, SPA_NP_PLAYING, "com.apple.Music");
+    assert(spa_audio_spoken_content() == 0);
+
+    /* 5) Selective stream teardown preserves spoken state; full teardown / disconnect clears it. */
+    send_now_playing_content(1, 3001u, "Podcast", 1, SPA_NP_PLAYING, "com.audible.iphone");
+    assert(spa_audio_spoken_content() == 1);
+    {
+        int dummyReq = 1;
+        spa_on_teardown((void *)1, &dummyReq, 0);
+        assert(spa_audio_spoken_content() == 1);
+        spa_on_teardown((void *)1, NULL, 0);
+        assert(spa_audio_spoken_content() == 0);
+    }
+    send_now_playing_content(1, 3002u, "Podcast", 1, SPA_NP_PLAYING, "com.audible.iphone");
+    assert(spa_audio_spoken_content() == 1);
+    audio_module_def.on_state(NULL, HOOK_EVENT_DISCONNECT, NULL);
+    assert(spa_audio_spoken_content() == 0);
+    puts("audio_interposer_test: spoken app + genre UpMix dry fade, zero-burst reset & delta reset PASS");
+}
+
 static void audio_cfg_trims_fixture(void)
 {
     int db;
@@ -2758,6 +2951,7 @@ static void audio_cfg_trims_fixture(void)
     __atomic_store_n(&spa_trim_r_20, 0, __ATOMIC_RELEASE);
 
     voice_note_fixture(monoIn, outScratch);
+    spoken_content_fixture(monoIn, outScratch);
     send_playback_update(MSG_DIR_INCOMING, 0, 1);
     spa_rt_upmix_reset_locked();
 

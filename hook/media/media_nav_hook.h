@@ -35,6 +35,10 @@ const char *media_nav_resolve_url(const char *bundle_id);
 const char *media_nav_resolve_app_fallback_url(const char *bundle_id,
                                                int allow_category_fallback);
 
+/* Return 1 when bundle_id (case-insensitive) is a dedicated spoken-audio app
+ * (podcasts or audiobooks) in the verified CarPlay media table, 0 otherwise. */
+int media_nav_is_spoken_app(const char *bundle_id);
+
 /* Extract PlaybackAppBundleID (Group 1, Attr 0x0010) from an incoming iAP2 0x5001
  * (NowPlayingUpdate) payload. Writes NUL-terminated string into out[out_cap].
  * Returns 1 if a non-empty bundle ID was extracted, 0 otherwise. */

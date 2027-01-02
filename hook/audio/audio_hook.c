@@ -2272,6 +2272,18 @@ static void spa103_qsa_spans_push_locked(uint32_t frames, uint32_t startRTP, uin
     }
 }
 
+static int spa_audio_spoken_content(void);
+static int spa_audio_effective_upmix_level(void);
+
+static void spa103_reset_upmix_locked(void)
+{
+    spa_stereo_upmix_set_level(&spa103_render.stereoUpmix,
+                               spa_audio_effective_upmix_level());
+    spa_stereo_upmix_set_height_enabled(&spa103_render.stereoUpmix,
+                                        __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
+    (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+}
+
 static void spa103_height51_reset_locked(int resetUpmix)
 {
     size_t i;
@@ -2295,7 +2307,7 @@ static void spa103_height51_reset_locked(int resetUpmix)
     spa103_render.trimRGain = 1.0f;
     spa_native_height_reset(&spa103_render.nativeHeight);
     if (resetUpmix)
-        (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+        spa103_reset_upmix_locked();
 }
 
 static inline float spa103_sanitize_gain(const float *gain, size_t f)
@@ -2782,7 +2794,7 @@ static int spa103_render_start(uint32_t generation, int64_t formatIndex, int hav
     spa_env_bleed_cancel(&upmixConfig);
     spa_env_scene_lookahead(&upmixConfig);
     (void)spa_settings_reload();
-    upmixConfig.level = __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
+    upmixConfig.level = spa_audio_effective_upmix_level();
     if (upmixConfig.backend == SPA_STEREO_UPMIX_SCENE) {
         spa_apply_scene_mask_blob(&upmixConfig);
         spa_scene_mask_worker_attach(&spa103_render.sceneMaskWorker,
@@ -2941,7 +2953,7 @@ static void spa103_render_stop(void)
         spa103_render.codec->destroy(spa103_render.decoder);
         spa103_render.decoder = 0;
     }
-    (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+    spa103_reset_upmix_locked();
     spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
     spa103_height51_reset_locked(0);
     spa103_report_format_locked(SPA_BUS_FMT_NONE);
@@ -3067,7 +3079,7 @@ static void spa103_note_authenticated_sequence_locked(uint32_t sequence,
              * a lost packet): the renderer must not splice the 21 ms it still
              * holds of the old position onto the new one.  Same lock as the
              * render, same reset a prefix FLUSH or a cookie change does. */
-            (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+            spa103_reset_upmix_locked();
             spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
             spa103_height51_reset_locked(0);
             spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
@@ -3645,7 +3657,7 @@ static int spa103_render_flush(uint32_t generation, const spa_apap_flush_range_t
     if (prefixReset) {
         if (spa103_render.decoder && spa103_render.codec)
             spa103_render.codec->reset(spa103_render.decoder);
-        (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+        spa103_reset_upmix_locked();
         spa103_render.upmixLive = spa103_render.upmixResetPending = 0;
         spa103_height51_reset_locked(0);
         spa_height_bass_mgmt_reset(&spa103_render.heightBassMgmt);
@@ -4870,7 +4882,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
             size_t f;
             int ranHeightBassMgmt = 0;
             const int curSpatialEnable = __atomic_load_n(&spa_spatial_enable, __ATOMIC_RELAXED);
-            const int curUpmixLevel    = __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
+            const int curUpmixLevel    = spa_audio_effective_upmix_level();
             const int curHeight20      = __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED);
             const int curHeight51      = __atomic_load_n(&spa_height_51, __ATOMIC_RELAXED);
             const uint32_t D           = spa103_render.sessionDelayFrames;
@@ -5133,7 +5145,7 @@ static int spa103_render_frame_ex(const uint8_t *packet, size_t length, int from
             }
 
             if (resetUpmixAfter) {
-                (void)spa_stereo_upmix_reset(&spa103_render.stereoUpmix);
+                spa103_reset_upmix_locked();
                 spa103_stereo_gain_reset_locked();
             }
             if (resetNhAfter) {
@@ -5866,11 +5878,83 @@ static volatile uint32_t spa_rt_upmix_track_change;
  * music and voice notes. iAP2 PlaybackAttributes.Status (1/0) is separate
  * from that route and from the last known player bundle. */
 enum { SPA_NP_UNKNOWN = -1, SPA_NP_PLAYING = 1, SPA_NP_SEEK_BACKWARD = 4 };
+enum {
+    SPA_NP_SPOKEN_APP_BIT   = 1u << 0,
+    SPA_NP_SPOKEN_GENRE_BIT = 1u << 1
+};
 static int spa_rt_playback_status = SPA_NP_UNKNOWN;
+static pthread_mutex_t spa_np_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint32_t spa_np_spoken_mask = 0;
+static struct {
+    uint64_t lastItem;
+    int haveLastItem;
+    uint32_t lastDuration;
+    int haveLastDuration;
+    char lastTitle[96];
+    char lastApp[MEDIA_NAV_BUNDLE_MAX];
+} spa_np_state;
 
 static void spa_rt_clear_playback(void)
 {
     __atomic_store_n(&spa_rt_playback_status, SPA_NP_UNKNOWN, __ATOMIC_RELEASE);
+}
+
+static void spa_np_clear_content(void)
+{
+    pthread_mutex_lock(&spa_np_lock);
+    memset(&spa_np_state, 0, sizeof(spa_np_state));
+    __atomic_store_n(&spa_np_spoken_mask, 0u, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&spa_np_lock);
+}
+
+static int spa_audio_spoken_content(void)
+{
+    return __atomic_load_n(&spa_np_spoken_mask, __ATOMIC_ACQUIRE) != 0u;
+}
+
+static int spa_audio_effective_upmix_level(void)
+{
+    return spa_audio_spoken_content() ? SPA_UPMIX_LEVEL_OFF :
+        __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
+}
+
+static int spa_genre_is_spoken(const char *genre)
+{
+    if (!genre || !genre[0]) return 0;
+    return !strcasecmp(genre, "Podcast") ||
+           !strcasecmp(genre, "Podcasts") ||
+           !strcasecmp(genre, "Audiobook") ||
+           !strcasecmp(genre, "Audiobooks") ||
+           !strcasecmp(genre, "Books & Spoken") ||
+           !strcasecmp(genre, "Spoken Word") ||
+           !strcasecmp(genre, "Spoken & Audio");
+}
+
+static int spa_iap2_copy_string(const iap2_tlv_t *attr, char *out, size_t out_cap)
+{
+    const uint8_t *val;
+    size_t n;
+    const uint8_t *nul;
+
+    if (!attr || !out || out_cap < 2u) return 0;
+    out[0] = '\0';
+    val = attr->value;
+    n = attr->value_len;
+    if (!val || n == 0u) return 1;
+    nul = (const uint8_t *)memchr(val, '\0', n);
+    if (nul) n = (size_t)(nul - val);
+    while (n > 0u && (val[0] == ' ' || val[0] == '\t' || val[0] == '\r' || val[0] == '\n')) {
+        val++;
+        n--;
+    }
+    while (n > 0u && (val[n - 1u] == ' ' || val[n - 1u] == '\t' ||
+                      val[n - 1u] == '\r' || val[n - 1u] == '\n')) {
+        n--;
+    }
+    if (n >= out_cap) n = out_cap - 1u;
+    memcpy(out, val, n);
+    out[n] = '\0';
+    return 1;
 }
 /* One bucket per millisecond of upmix time; the last one is "8 ms or more". */
 #define SPA_RT_UPMIX_HISTOGRAM_BUCKETS 9u
@@ -5900,7 +5984,7 @@ static void spa_rt_upmix_reset_locked(void)
     if (!spa_rt_upmix.ready) return;
     spa_stereo_upmix_set_level(&spa_rt_upmix.upmix,
                                spa_rt_upmix.guard.disabled ? SPA_UPMIX_LEVEL_OFF :
-                               __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED));
+                               spa_audio_effective_upmix_level());
     spa_stereo_upmix_set_height_enabled(&spa_rt_upmix.upmix,
                                         __atomic_load_n(&spa_height_20, __ATOMIC_RELAXED));
     (void)spa_stereo_upmix_reset(&spa_rt_upmix.upmix);
@@ -5948,7 +6032,7 @@ static void spa_rt_upmix_start(snd_pcm_t *handle)
     spa_env_centre_gate(&upmixConfig);
     spa_env_bleed_cancel(&upmixConfig);
     (void)spa_settings_reload();
-    upmixConfig.level = __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
+    upmixConfig.level = spa_audio_effective_upmix_level();
     spa_apply_scene_mask_blob(&upmixConfig);
     spa_scene_mask_worker_attach(&spa_rt_upmix.sceneMaskWorker, &spa_rt_upmix.sceneMaskWorkerStarted,
                                  &upmixConfig, "rt", &spa_scene_voc_rt);
@@ -6117,7 +6201,8 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
          * FIFO (21 ms of music) and stepped every channel at once.  OFF fades
          * to the time-aligned dry signal over SPA_UPMIX_LEVEL_FADE_MS and then
          * costs no DSP at all, which is what the guard is for. */
-        const int effLevel = (guardOff || !mediaPlaying) ? SPA_UPMIX_LEVEL_OFF :
+        const int spoken = spa_audio_spoken_content();
+        const int effLevel = (guardOff || !mediaPlaying || spoken) ? SPA_UPMIX_LEVEL_OFF :
             __atomic_load_n(&spa_upmix_level, __ATOMIC_RELAXED);
         const float tC = (effLevel == SPA_UPMIX_LEVEL_OFF)
             ? 1.0f : spa_trim_db_to_gain(__atomic_load_n(&spa_trim_c_20, __ATOMIC_RELAXED));
@@ -6193,11 +6278,12 @@ static int spa_rt_upmix_period_locked(const int16_t *buffer, size_t frames,
             done += chunk;
         }
         if (!allZero && upmixed) {
-            int mode = !mediaPlaying ? 1 : effLevel == SPA_UPMIX_LEVEL_OFF ? 2 : 3;
+            int mode = !mediaPlaying ? 1 : spoken ? 2 : effLevel == SPA_UPMIX_LEVEL_OFF ? 3 : 4;
             if (mode != spa_rt_upmix.lastStereoMode) {
                 spa_rt_upmix.lastStereoMode = mode;
                 LOG_INFO(LOG_MODULE, "audio realtime: status=%d path=%s", status,
-                         !mediaPlaying ? "dry" : mode == 2 ? "media-off" : "scene");
+                         mode == 1 ? "dry" : mode == 2 ? "spoken-off" :
+                         mode == 3 ? "media-off" : "scene");
             }
         }
         if (!mediaPlaying && upmixed) {
@@ -11240,6 +11326,26 @@ static int spa103_http_process(void *connection, void *request)
             controlMethod = SPA103_CONTROL_FLUSH;
             controlMethodName = "FLUSHBUFFERED";
         } else {
+#if ENABLE_AUDIO_DIAGNOSTICS
+            if (log_verbose() && method && methodLength > 0u && methodLength < 64u &&
+                !spa103_method_equal(method, methodLength, "GET") &&
+                !spa103_method_equal(method, methodLength, "POST") &&
+                !spa103_method_equal(method, methodLength, "SETUP") &&
+                !spa103_method_equal(method, methodLength, "TEARDOWN") &&
+                !spa103_method_equal(method, methodLength, "RECORD") &&
+                !spa103_method_equal(method, methodLength, "OPTIONS") &&
+                !spa103_method_equal(method, methodLength, "FLUSH") &&
+                !spa103_method_equal(method, methodLength, "GET_PARAMETER") &&
+                !spa103_method_equal(method, methodLength, "SET_PARAMETER") &&
+                !spa103_method_equal(method, methodLength, "ANNOUNCE") &&
+                !spa103_method_equal(method, methodLength, "PAUSE")) {
+                char mname[64];
+                memcpy(mname, method, methodLength);
+                mname[methodLength] = '\0';
+                LOG_INFO(LOG_MODULE, "buffer103: passthrough method=%s",
+                         spa_log_token(mname));
+            }
+#endif
             return spa103_original_http_process(connection, request);
         }
         if (!spa_probe103_mode())
@@ -13229,7 +13335,10 @@ static void spa_on_teardown(void *session, void *request, int reason)
                 session, request ? "stream" : "full", reason);
     /* A live type-103 socket belongs to this session and must be stopped before
      * stock frees it, independent of altScreen and of the runtime marker. */
-    if (!request) spa_rt_clear_playback();
+    if (!request) {
+        spa_rt_clear_playback();
+        spa_np_clear_content();
+    }
     spa_teardown_buffered_receiver(session, request);
 }
 
@@ -13237,8 +13346,10 @@ static void spa_audio_on_state(hook_context_t *ctx, int event, void *data)
 {
     (void)ctx;
     (void)data;
-    if (event == HOOK_EVENT_IDENTIFY_START || event == HOOK_EVENT_DISCONNECT)
+    if (event == HOOK_EVENT_IDENTIFY_START || event == HOOK_EVENT_DISCONNECT) {
         spa_rt_clear_playback();
+        spa_np_clear_content();
+    }
 }
 
 /* Stop the type-103 receiver at process teardown.  Without this the receiver
@@ -13290,18 +13401,32 @@ static void audio_init(void)
  * stock StartNowPlayingUpdates subscribes, iap2_protocol.c) is a track change
  * for the SCENE renderer's song memory.  The realtime upmix state belongs to
  * stock's audio thread, so only the flag crosses (spa_rt_upmix_track_change);
- * the type-103 path has its own sample-exact signal (the APAP transition id). */
+ * the type-103 path has its own sample-exact signal (the APAP transition id).
+ * Also tracks dedicated spoken apps (group 1 attr 0x10) and exact spoken
+ * genres (group 0 attr 0x10) so podcasts/audiobooks smoothly fade stereo
+ * UpMix to dry stereo without altering the saved MMI UpMix level. */
 static bool spa_audio_on_message(hook_context_t *ctx, const iap2_frame_t *frame)
 {
-    static uint64_t lastItem;           /* Cinemo's receive thread only */
-    static int haveLastItem;
     iap2_tlv_t group, attribute;
     size_t offset = 0;
 
     int status = SPA_NP_UNKNOWN;
+    int hasItem = 0, hasTitle = 0, hasDuration = 0, hasApp = 0, hasGenre = 0;
+    uint64_t item = 0;
+    uint32_t duration = 0;
+    char title[sizeof(spa_np_state.lastTitle)] = { 0 };
+    char app[MEDIA_NAV_BUNDLE_MAX] = { 0 };
+    char genre[64] = { 0 };
+#if ENABLE_AUDIO_DIAGNOSTICS
+    int hasChapterCount = 0;
+    int chapterCount = -1;
+    uint32_t g1Mask = 0;
+#endif
+
     if (!ctx || !frame || ctx->direction != MSG_DIR_INCOMING ||
         frame->msgid != IAP2_MSG_NOW_PLAYING_UPDATE || !frame->payload)
         return false;
+
     while (offset < frame->payload_len &&
            iap2_parse_tlv(frame->payload + offset, frame->payload_len - offset, &group)) {
         size_t at = 0;
@@ -13312,40 +13437,148 @@ static bool spa_audio_on_message(hook_context_t *ctx, const iap2_frame_t *frame)
                iap2_parse_tlv(group.value + at, group.value_len - at, &attribute)) {
             at += attribute.len;
             if (group.id == 1u) {
+#if ENABLE_AUDIO_DIAGNOSTICS
+                if (attribute.id < 32u) g1Mask |= (1u << attribute.id);
+#endif
                 /* Partial updates (elapsed time, artwork) omit status. */
                 if (attribute.id == 0u) {
                     if (attribute.value_len != 1u || attribute.value[0] > SPA_NP_SEEK_BACKWARD ||
                         status != SPA_NP_UNKNOWN) return false;
                     status = attribute.value[0];
+                } else if (attribute.id == 0x10u) {
+                    char tmp[MEDIA_NAV_BUNDLE_MAX];
+                    if (spa_iap2_copy_string(&attribute, tmp, sizeof(tmp)) && tmp[0] != '\0') {
+                        memcpy(app, tmp, sizeof(app));
+                        hasApp = 1;
+                    }
                 }
                 continue;
             }
             if (attribute.id == 0u && attribute.value_len == 8u) {
-                uint64_t item = 0;
                 unsigned i;
 
+                item = 0;
                 for (i = 0; i < 8u; i++) item = item << 8 | attribute.value[i];
-                if (!haveLastItem || item != lastItem) {
-                    if (haveLastItem)
-                        (void)__sync_lock_test_and_set(&spa_rt_upmix_track_change, 1u);
-                    lastItem = item;
-                    haveLastItem = 1;
+                hasItem = 1;
+            } else if (attribute.id == 0x01u) {
+                char tmp[sizeof(title)];
+                if (spa_iap2_copy_string(&attribute, tmp, sizeof(tmp)) && tmp[0] != '\0') {
+                    memcpy(title, tmp, sizeof(title));
+                    hasTitle = 1;
                 }
+            } else if (attribute.id == 0x04u && attribute.value_len == 4u) {
+                duration = ((uint32_t)attribute.value[0] << 24) |
+                           ((uint32_t)attribute.value[1] << 16) |
+                           ((uint32_t)attribute.value[2] << 8) |
+                           (uint32_t)attribute.value[3];
+                hasDuration = 1;
+            } else if (attribute.id == 0x10u) {
+                if (spa_iap2_copy_string(&attribute, genre, sizeof(genre)))
+                    hasGenre = 1;
+#if ENABLE_AUDIO_DIAGNOSTICS
+            } else if (attribute.id == 0x1bu &&
+                       (attribute.value_len == 2u || attribute.value_len == 4u)) {
+                unsigned i;
+                uint32_t v = 0;
+
+                for (i = 0; i < attribute.value_len; i++) v = (v << 8) | attribute.value[i];
+                chapterCount = v > 65535u ? 65535 : (int)v;
+                hasChapterCount = 1;
+#endif
             }
         }
         if (at != group.value_len) return false;
     }
-    if (offset == frame->payload_len && status != SPA_NP_UNKNOWN &&
-        __atomic_exchange_n(&spa_rt_playback_status, status, __ATOMIC_ACQ_REL) != status) {
-        static const char *const kStatusNames[] = {
-            "stopped", "playing", "paused", "seek_fwd", "seek_bwd"
-        };
-        char player[MEDIA_NAV_BUNDLE_MAX] = { 0 };
-        const char *name = (status >= 0 && status <= SPA_NP_SEEK_BACKWARD) ?
-            kStatusNames[status] : "unknown";
-        media_nav_get_bundle_id(player, sizeof(player));
-        LOG_WARN(LOG_MODULE, "audio realtime: Now Playing status=%d (%s) app=%s",
-                 status, name, *player ? spa_log_token(player) : "<unknown>");
+    if (offset != frame->payload_len) return false;
+
+    {
+        char logApp[MEDIA_NAV_BUNDLE_MAX] = { 0 };
+        uint32_t prevMask, newMask;
+        int spokenApp, spokenGenre;
+
+        pthread_mutex_lock(&spa_np_lock);
+        prevMask = __atomic_load_n(&spa_np_spoken_mask, __ATOMIC_RELAXED);
+        spokenApp = (prevMask & SPA_NP_SPOKEN_APP_BIT) != 0u;
+        spokenGenre = (prevMask & SPA_NP_SPOKEN_GENRE_BIT) != 0u;
+
+        {
+            const int appChanged = hasApp && strcasecmp(app, spa_np_state.lastApp) != 0;
+            const int validPid = hasItem && item != 0u;
+            const int pidChanged = validPid &&
+                (!spa_np_state.haveLastItem || item != spa_np_state.lastItem);
+            const int fallbackChanged = !validPid && (
+                (hasTitle && spa_np_state.lastTitle[0] &&
+                 strcmp(title, spa_np_state.lastTitle) != 0) ||
+                (hasDuration && spa_np_state.haveLastDuration &&
+                 duration != spa_np_state.lastDuration));
+
+            if (hasItem) {
+                if (spa_np_state.haveLastItem && item != spa_np_state.lastItem)
+                    (void)__sync_lock_test_and_set(&spa_rt_upmix_track_change, 1u);
+                if (validPid) {
+                    spa_np_state.lastItem = item;
+                    spa_np_state.haveLastItem = 1;
+                }
+            }
+            if (appChanged || pidChanged) {
+                spa_np_state.lastTitle[0] = '\0';
+                spa_np_state.haveLastDuration = 0;
+            }
+            if (hasTitle) snprintf(spa_np_state.lastTitle, sizeof(spa_np_state.lastTitle), "%s", title);
+            if (hasDuration) {
+                spa_np_state.lastDuration = duration;
+                spa_np_state.haveLastDuration = 1;
+            }
+            if (hasApp) {
+                snprintf(spa_np_state.lastApp, sizeof(spa_np_state.lastApp), "%s", app);
+                spokenApp = media_nav_is_spoken_app(app);
+            }
+            if (hasGenre) {
+                spokenGenre = spa_genre_is_spoken(genre);
+            } else if (appChanged || pidChanged || fallbackChanged) {
+                spokenGenre = 0;
+            }
+            newMask = (spokenApp ? SPA_NP_SPOKEN_APP_BIT : 0u) |
+                      (spokenGenre ? SPA_NP_SPOKEN_GENRE_BIT : 0u);
+            __atomic_store_n(&spa_np_spoken_mask, newMask, __ATOMIC_RELEASE);
+            snprintf(logApp, sizeof(logApp), "%s", spa_np_state.lastApp);
+        }
+        pthread_mutex_unlock(&spa_np_lock);
+
+        if ((newMask != 0u) != (prevMask != 0u)) {
+            char playerBuf[MEDIA_NAV_BUNDLE_MAX];
+            snprintf(playerBuf, sizeof(playerBuf), "%s", logApp);
+            LOG_WARN(LOG_MODULE, "audio content: spoken=%d (app=%d genre=%d) player=%s",
+                     newMask != 0u ? 1 : 0, spokenApp, spokenGenre,
+                     playerBuf[0] ? spa_log_token(playerBuf) : "<unknown>");
+        }
+#if ENABLE_AUDIO_DIAGNOSTICS
+        if (log_verbose() && (hasApp || hasGenre || hasChapterCount)) {
+            char playerBuf[MEDIA_NAV_BUNDLE_MAX];
+            char genreBuf[sizeof(genre)];
+            snprintf(playerBuf, sizeof(playerBuf), "%s", logApp);
+            snprintf(genreBuf, sizeof(genreBuf), "%s", genre);
+            LOG_INFO(LOG_MODULE,
+                     "audio content meta: app=%s genre=%s ch=%d g1_mask=0x%x spoken=%d",
+                     playerBuf[0] ? spa_log_token(playerBuf) : "<unknown>",
+                     hasGenre ? (genreBuf[0] ? spa_log_token(genreBuf) : "<empty>") : "<omitted>",
+                     chapterCount, (unsigned)g1Mask, newMask != 0u ? 1 : 0);
+        }
+#endif
+
+        if (status != SPA_NP_UNKNOWN &&
+            __atomic_exchange_n(&spa_rt_playback_status, status, __ATOMIC_ACQ_REL) != status) {
+            static const char *const kStatusNames[] = {
+                "stopped", "playing", "paused", "seek_fwd", "seek_bwd"
+            };
+            char player[MEDIA_NAV_BUNDLE_MAX] = { 0 };
+            const char *name = (status >= 0 && status <= SPA_NP_SEEK_BACKWARD) ?
+                kStatusNames[status] : "unknown";
+            if (logApp[0]) snprintf(player, sizeof(player), "%s", logApp);
+            else media_nav_get_bundle_id(player, sizeof(player));
+            LOG_WARN(LOG_MODULE, "audio realtime: Now Playing status=%d (%s) app=%s",
+                     status, name, *player ? spa_log_token(player) : "<unknown>");
+        }
     }
     return false;                       /* stock keeps every message */
 }

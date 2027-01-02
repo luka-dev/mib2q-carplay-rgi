@@ -34,6 +34,7 @@ DEFINE_LOG_MODULE(MEDIA_NAV);
 typedef struct {
     const char *bundle_id;
     const char *url;
+    uint8_t     is_spoken; /* 1 = dedicated podcast/audiobook app */
 } media_nav_entry_t;
 
 /* Verified CarPlay audio app PlaybackAppBundleID -> requestUI URL mappings
@@ -41,102 +42,102 @@ typedef struct {
  * both via -[DBDashboard _handleSessionURL:] without Enhanced Integration). */
 static const media_nav_entry_t k_media_nav_table[] = {
     /* Apple */
-    { "com.apple.Music",                        "music:" },
-    { "com.apple.music.classical",              "classical:" },
-    { "com.apple.podcasts",                     "podcasts:" },
-    { "com.apple.iBooks",                       "ibooks:" },
+    { "com.apple.Music",                        "music:",                   0 },
+    { "com.apple.music.classical",              "classical:",               0 },
+    { "com.apple.podcasts",                     "podcasts:",                1 },
+    { "com.apple.iBooks",                       "ibooks:",                  1 },
 
     /* Global Streaming */
-    { "com.spotify.client",                     "spotify:" },
-    { "com.aspiro.TIDAL",                       "tidal:" },
-    { "com.google.ios.youtubemusic",            "youtubemusic:" },
-    { "com.google.ios.youtube",                 "youtube:" },
-    { "com.qobuz.music",                        "https://open.qobuz.com/" },
-    { "com.deezer.Deezer",                      "deezer:" },
-    { "com.soundcloud.TouchApp",                "soundcloud:" },
-    { "com.amazon.mp3.AmazonCloudPlayer",       "amznmp3:" },
-    { "com.amazon.mp3.CloudPlayer",             "amznmp3:" },
-    { "com.pandora",                            "pandora:" },
-    { "com.siriusxm.siriusxmonline",            "sxm:" },
-    { "com.clearchannel.iheartradio",           "iheartradio:" },
-    { "com.mixcloud.iphone",                    "mixcloud:" },
-    { "com.bandcamp.iosapp",                    "bandcamp:" },
-    { "com.rhapsody.iphone.Rhapsody3",          "rhapsody:" },
-    { "com.audiomack.iphone",                   "audiomack:" },
-    { "com.slacker.radio",                      "slacker:" },
-    { "net.nugs.multiband",                     "nugs:" },
-    { "com.myclassicworld.idagio.storeapp",     "idagio:" },
+    { "com.spotify.client",                     "spotify:",                 0 },
+    { "com.aspiro.TIDAL",                       "tidal:",                   0 },
+    { "com.google.ios.youtubemusic",            "youtubemusic:",            0 },
+    { "com.google.ios.youtube",                 "youtube:",                 0 },
+    { "com.qobuz.music",                        "https://open.qobuz.com/",  0 },
+    { "com.deezer.Deezer",                      "deezer:",                  0 },
+    { "com.soundcloud.TouchApp",                "soundcloud:",              0 },
+    { "com.amazon.mp3.AmazonCloudPlayer",       "amznmp3:",                 0 },
+    { "com.amazon.mp3.CloudPlayer",             "amznmp3:",                 0 },
+    { "com.pandora",                            "pandora:",                 0 },
+    { "com.siriusxm.siriusxmonline",            "sxm:",                     0 },
+    { "com.clearchannel.iheartradio",           "iheartradio:",             0 },
+    { "com.mixcloud.iphone",                    "mixcloud:",                0 },
+    { "com.bandcamp.iosapp",                    "bandcamp:",                0 },
+    { "com.rhapsody.iphone.Rhapsody3",          "rhapsody:",                0 },
+    { "com.audiomack.iphone",                   "audiomack:",               0 },
+    { "com.slacker.radio",                      "slacker:",                 0 },
+    { "net.nugs.multiband",                     "nugs:",                    0 },
+    { "com.myclassicworld.idagio.storeapp",     "idagio:",                  0 },
 
     /* CIS / RU (including App Store mirrors for Zvuk, VK, MTS, Litres) */
-    { "ru.yandex.mobile.music",                 "yandexmusic:" },
-    { "ru.plus.bookmate",                       "https://books.yandex.ru/" },
-    { "com.music.vk",                           "vkmusic:" },
-    { "com.vk.vkclient",                        "vk:" },
-    { "com.zvooq.app",                          "https://open.zvuk.com/" },
-    { "audio.silazvuka",                        "https://open.zvuk.com/" },
-    { "com.sound.power",                        "https://open.zvuk.com/" },
-    { "me.soundapp.zvyk",                       "https://open.zvuk.com/" },
-    { "me.unisound.openplay",                   "https://open.zvuk.com/" },
-    { "ru.mts.mobile.music",                    "https://music.mts.ru/" },
-    { "by.mts.music",                           "https://music.mts.ru/" },
-    { "ru.litres.app",                          "https://www.litres.ru/" },
-    { "ru.litres.audio",                        "https://www.litres.ru/" },
-    { "ru.mts.books",                           "stroki:" },
-    { "com.imobilco.Patephone",                 "patephone:" },
-    { "com.cronos.recordplayer",                "radiorecord:" },
+    { "ru.yandex.mobile.music",                 "yandexmusic:",             0 },
+    { "ru.plus.bookmate",                       "https://books.yandex.ru/", 1 },
+    { "com.music.vk",                           "vkmusic:",                 0 },
+    { "com.vk.vkclient",                        "vk:",                      0 },
+    { "com.zvooq.app",                          "https://open.zvuk.com/",   0 },
+    { "audio.silazvuka",                        "https://open.zvuk.com/",   0 },
+    { "com.sound.power",                        "https://open.zvuk.com/",   0 },
+    { "me.soundapp.zvyk",                       "https://open.zvuk.com/",   0 },
+    { "me.unisound.openplay",                   "https://open.zvuk.com/",   0 },
+    { "ru.mts.mobile.music",                    "https://music.mts.ru/",    0 },
+    { "by.mts.music",                           "https://music.mts.ru/",    0 },
+    { "ru.litres.app",                          "https://www.litres.ru/",   1 },
+    { "ru.litres.audio",                        "https://www.litres.ru/",   1 },
+    { "ru.mts.books",                           "stroki:",                  1 },
+    { "com.imobilco.Patephone",                 "patephone:",               1 },
+    { "com.cronos.recordplayer",                "radiorecord:",             0 },
 
     /* Podcasts & Audiobooks */
-    { "com.audible.iphone",                     "audible:" },
-    { "fm.overcast.overcast",                   "overcast:" },
-    { "au.com.shiftyjelly.podcasts",            "pktc:" },
-    { "co.supertop.Castro-2",                   "castro2:" },
-    { "com.jamawkinaw.downcast",                "downcast:" },
-    { "ai.topicfinder.podcastdiscovery",        "snipd:" },
-    { "com.podbean.app.podcast",                "podbean:" },
-    { "fm.castbox.audiobook.radio.podcast",     "castbox:" },
-    { "com.storytel.iphone",                    "https://www.storytel.com/" },
-    { "com.bookbeat.ios",                       "bookbeat:" },
-    { "com.nextory.nextoryapp",                 "nextory:" },
-    { "com.overdrive.dewey",                    "libby:" },
-    { "com.hoopladigital.hoopla",               "hoopladigital:" },
-    { "com.chipbooks.chirp",                    "chirp:" },
-    { "com.tortugapower.audiobookplayer",       "bookplayer:" },
-    { "me.charlick.prismbooks",                 "prologue:" },
-    { "me.wehrfritz.plappa",                    "plappa:" },
+    { "com.audible.iphone",                     "audible:",                 1 },
+    { "fm.overcast.overcast",                   "overcast:",                1 },
+    { "au.com.shiftyjelly.podcasts",            "pktc:",                    1 },
+    { "co.supertop.Castro-2",                   "castro2:",                 1 },
+    { "com.jamawkinaw.downcast",                "downcast:",                1 },
+    { "ai.topicfinder.podcastdiscovery",        "snipd:",                   1 },
+    { "com.podbean.app.podcast",                "podbean:",                 1 },
+    { "fm.castbox.audiobook.radio.podcast",     "castbox:",                 0 },
+    { "com.storytel.iphone",                    "https://www.storytel.com/", 1 },
+    { "com.bookbeat.ios",                       "bookbeat:",                1 },
+    { "com.nextory.nextoryapp",                 "nextory:",                 1 },
+    { "com.overdrive.dewey",                    "libby:",                   1 },
+    { "com.hoopladigital.hoopla",               "hoopladigital:",           0 },
+    { "com.chipbooks.chirp",                    "chirp:",                   1 },
+    { "com.tortugapower.audiobookplayer",       "bookplayer:",              1 },
+    { "me.charlick.prismbooks",                 "prologue:",                1 },
+    { "me.wehrfritz.plappa",                    "plappa:",                  1 },
 
     /* Hi-Fi / Local FLAC / Self-hosted */
-    { "tv.plex.labs.plexamp",                   "plexamp:" },
-    { "tv.plex.plexamp",                        "plexamp:" },
-    { "com.roon.onthego",                       "roonarc:" },
-    { "com.foobar2000.mobile",                  "foobar2000:" },
-    { "org.videolan.vlc-ios",                   "vlc:" },
-    { "com.leshko.flap",                        "lsflap:" },
-    { "com.leshko.cloudplayer",                 "lsevermusic:" },
-    { "com.neutroncode.NeutronMP",              "neutronmp:" },
-    { "com.adityarajveer.Marvis",               "marvis:" },
-    { "dk.mbh.play-Sub",                        "playsub:" },
-    { "com.reillywilkinson.NaviMus",            "arpeggi:" },
-    { "com.synology.DSaudio",                   "dsaudio:" },
+    { "tv.plex.labs.plexamp",                   "plexamp:",                 0 },
+    { "tv.plex.plexamp",                        "plexamp:",                 0 },
+    { "com.roon.onthego",                       "roonarc:",                 0 },
+    { "com.foobar2000.mobile",                  "foobar2000:",              0 },
+    { "org.videolan.vlc-ios",                   "vlc:",                     0 },
+    { "com.leshko.flap",                        "lsflap:",                  0 },
+    { "com.leshko.cloudplayer",                 "lsevermusic:",             0 },
+    { "com.neutroncode.NeutronMP",              "neutronmp:",               0 },
+    { "com.adityarajveer.Marvis",               "marvis:",                  0 },
+    { "dk.mbh.play-Sub",                        "playsub:",                 0 },
+    { "com.reillywilkinson.NaviMus",            "arpeggi:",                 0 },
+    { "com.synology.DSaudio",                   "dsaudio:",                 0 },
 
     /* Internet Radio */
-    { "com.tunein.TuneInRadio",                 "tunein:" },
-    { "com.alexanderben.RadioIn",               "tuneinpro:" },
-    { "fm.di.appleapp",                         "difm:" },
-    { "io.radio",                               "radionet:" },
-    { "mobi.digitalminds.itunerfree",           "mytuner:" },
-    { "com.simpleradio.SimpleRadioFree",        "simpleradio:" },
-    { "com.radioplayer.mobile",                 "radioplayer:" },
-    { "com.bbc.sounds",                         "bbcsounds:" },
-    { "de.ard.audiothek",                       "ardaudiothek:" },
+    { "com.tunein.TuneInRadio",                 "tunein:",                  0 },
+    { "com.alexanderben.RadioIn",               "tuneinpro:",               0 },
+    { "fm.di.appleapp",                         "difm:",                    0 },
+    { "io.radio",                               "radionet:",                0 },
+    { "mobi.digitalminds.itunerfree",           "mytuner:",                 0 },
+    { "com.simpleradio.SimpleRadioFree",        "simpleradio:",             0 },
+    { "com.radioplayer.mobile",                 "radioplayer:",             0 },
+    { "com.bbc.sounds",                         "bbcsounds:",               0 },
+    { "de.ard.audiothek",                       "ardaudiothek:",            0 },
 
     /* Asia / MENA */
-    { "com.tencent.QQMusic",                    "qqmusic:" },
-    { "com.netease.cloudmusic",                 "orpheus:" },
-    { "com.anghami.anghami",                    "anghami:" },
-    { "com.Saavn.Saavn",                        "jiosaavn:" },
-    { "com.kkbox.kkboxs",                       "kkbox:" },
-    { "com.kugou.iphone",                       "kugou:" },
-    { "com.til.gaana",                          "gaana:" },
+    { "com.tencent.QQMusic",                    "qqmusic:",                 0 },
+    { "com.netease.cloudmusic",                 "orpheus:",                 0 },
+    { "com.anghami.anghami",                    "anghami:",                 0 },
+    { "com.Saavn.Saavn",                        "jiosaavn:",                0 },
+    { "com.kkbox.kkboxs",                       "kkbox:",                   0 },
+    { "com.kugou.iphone",                       "kugou:",                   0 },
+    { "com.til.gaana",                          "gaana:",                   0 },
 };
 
 static const size_t k_media_nav_table_count =
@@ -220,6 +221,17 @@ const char *media_nav_resolve_app_fallback_url(const char *bundle_id,
         }
     }
     return NULL;
+}
+
+int media_nav_is_spoken_app(const char *bundle_id) {
+    size_t i;
+    if (!bundle_id || !bundle_id[0]) return 0;
+    for (i = 0; i < k_media_nav_table_count; i++) {
+        if (ascii_eq_ci(bundle_id, k_media_nav_table[i].bundle_id)) {
+            return k_media_nav_table[i].is_spoken ? 1 : 0;
+        }
+    }
+    return 0;
 }
 
 int media_nav_extract_bundle_id(const uint8_t *payload, size_t payload_len,
