@@ -87,6 +87,7 @@ public final class CarPlaySettingsAvailabilityTest {
         invoke(bank,"createModel",new Class[]{int.class},525);
         invoke(bank,"createModel",new Class[]{int.class},526);
         invoke(bank,"createModel",new Class[]{int.class},527);
+        invoke(bank,"createModel",new Class[]{int.class},535);
         ChoiceModel wiredRem=(ChoiceModel)field(UI,"wiredReminderOnlyModel").get(null);
         check(wiredRem!=null && wiredRem.getValue()==1,"wiredReminderOnlyModel must default ON");
         wiredRem.itemSelected(0,0);
@@ -120,6 +121,27 @@ public final class CarPlaySettingsAvailabilityTest {
         altScale.itemSelected(99,0);
         check(CarPlaySettingsUi.getAltScale()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"invalid itemSelected must clamp to Standard");
         check(altScale.getValue()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"model value must clamp to Standard");
+
+        /* #196 Speed Limit Sign: Off (default) | On | Follow iPhone, sent as CMD_ALT_CFG byte 5. */
+        ChoiceModel speedLimit=(ChoiceModel)field(UI,"altSpeedLimitModel").get(null);
+        check(speedLimit!=null && speedLimit.getValue()==CarPlaySettingsUi.ALT_SPEED_LIMIT_OFF,"altSpeedLimitModel must default to Off");
+        CarPlaySettingsUi.showAltSpeedLimit(CarPlaySettingsUi.ALT_SPEED_LIMIT_USER);
+        check(speedLimit.getValue()==CarPlaySettingsUi.ALT_SPEED_LIMIT_USER,"showAltSpeedLimit(2) must mirror to model");
+        CarPlaySettingsUi.showAltSpeedLimit(99);
+        check(speedLimit.getValue()==CarPlaySettingsUi.ALT_SPEED_LIMIT_OFF,"invalid showAltSpeedLimit must clamp to Off");
+        speedLimit.itemSelected(CarPlaySettingsUi.ALT_SPEED_LIMIT_ON,0);
+        check(CarPlaySettingsUi.getAltSpeedLimit()==CarPlaySettingsUi.ALT_SPEED_LIMIT_ON,"itemSelected(1) must set On");
+        check(speedLimit.getValue()==CarPlaySettingsUi.ALT_SPEED_LIMIT_ON,"model value must reflect On");
+        speedLimit.itemSelected(-1,0);
+        check(CarPlaySettingsUi.getAltSpeedLimit()==CarPlaySettingsUi.ALT_SPEED_LIMIT_OFF,"invalid itemSelected must clamp to Off");
+        check(speedLimit.getValue()==CarPlaySettingsUi.ALT_SPEED_LIMIT_OFF,"model value must clamp to Off");
+        /* The JAR puts the choice in byte 5 of the sticky CMD_ALT_CFG the hook replays. */
+        CarPlaySettingsUi.selectAltSpeedLimit(CarPlaySettingsUi.ALT_SPEED_LIMIT_USER);
+        byte[] altCfg=((byte[][])field(com.luka.carplay.bus.CarplayBus.class,"stickyOutbound")
+            .get(com.luka.carplay.bus.CarplayBus.getInstance()))[com.luka.carplay.bus.CarplayBus.CMD_ALT_CFG];
+        check(altCfg!=null && altCfg.length==6 && altCfg[5]==CarPlaySettingsUi.ALT_SPEED_LIMIT_USER,
+            "CMD_ALT_CFG must carry Speed Limit Sign in byte 5");
+        CarPlaySettingsUi.selectAltSpeedLimit(CarPlaySettingsUi.ALT_SPEED_LIMIT_OFF);
     }
     static final class Fixture {
         final MenuController menu=new MenuController();
@@ -132,10 +154,10 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(factory,"buildCarPlaySettingsScreen",new Class[]{Screen.class,int.class},screen,0);
             audio=(MenuItemController)screen.findViews(2500500)[0];
             mix=(MenuItemController)screen.findViews(2500501)[0];
-            final int expectedRows=31;
+            final int expectedRows=32;
             check(menu.getChildrenSize()==expectedRows,"all settings + 5 section headers must exist for amp "+amp+" (got "+menu.getChildrenSize()+")");
             // Verify all 5 non-focusable section headers (Connection, Audio, Cluster & Navigation, Touchpad, Buttons)
-            int[] headerIndices=new int[]{0,5,8,18,23};
+            int[] headerIndices=new int[]{0,5,8,19,24};
             int[] headerLabels=new int[]{
                 CarPlaySettingsUi.TEXT_SECTION_CONNECTION,
                 CarPlaySettingsUi.TEXT_SECTION_AUDIO,
@@ -173,6 +195,13 @@ public final class CarPlaySettingsAvailabilityTest {
             check(scaleRow.getType()==MenuItemController.TYPE_COMBO_BOX,"alt_scale must be a combo");
             check(menu.getChild(12)==scaleRow,"alt_scale must sit right after Apple Maps View under Cluster & Navigation");
             check(CarPlaySettingsUi.getAltScale()==CarPlaySettingsUi.ALT_SCALE_STANDARD,"alt_scale must default to Standard");
+            HMIView[] speedLimitViews=screen.findViews(CarPlaySettingsUi.MODEL_ALT_SPEED_LIMIT);
+            check(speedLimitViews!=null && speedLimitViews.length==1,"missing Speed Limit Sign row");
+            MenuItemController speedLimitRow=(MenuItemController)speedLimitViews[0];
+            check(speedLimitRow.getType()==MenuItemController.TYPE_COMBO_BOX,"Speed Limit Sign must be a combo");
+            check(speedLimitRow.getLabelId()==CarPlaySettingsUi.TEXT_SPEED_LIMIT,"Speed Limit Sign label");
+            check(menu.getChild(13)==speedLimitRow,"Speed Limit Sign must sit right after Cluster Scale");
+            check(CarPlaySettingsUi.getAltSpeedLimit()==CarPlaySettingsUi.ALT_SPEED_LIMIT_OFF,"Speed Limit Sign must default to Off");
             HMIView[] destViews=screen.findViews(CarPlaySettingsUi.MODEL_DEST_SHARING);
             check(destViews!=null && destViews.length==1,"missing destination sharing row");
             MenuItemController destRow=(MenuItemController)destViews[0];
@@ -189,24 +218,24 @@ public final class CarPlaySettingsAvailabilityTest {
             check(speedViews!=null && speedViews.length==1,"missing cursor speed row");
             MenuItemController speed=(MenuItemController)speedViews[0];
             check(speed.getType()==MenuItemController.TYPE_COMBO_BOX,"cursor speed must be a four-choice combo");
-            check(menu.getChild(19)==mode,"touchpad mode must sit directly under Touchpad");
-            check(menu.getChild(20)==speed,"cursor speed must sit right after touchpad mode");
+            check(menu.getChild(20)==mode,"touchpad mode must sit directly under Touchpad");
+            check(menu.getChild(21)==speed,"cursor speed must sit right after touchpad mode");
             HMIView[] physClickViews=screen.findViews(CarPlaySettingsUi.MODEL_CURSOR_PHYSICAL_CLICK);
             check(physClickViews!=null && physClickViews.length==1,"missing physical click row");
             MenuItemController physClick=(MenuItemController)physClickViews[0];
             check(physClick.getType()==MenuItemController.TYPE_CHECKBOX,"physical click must be a checkbox");
-            check(menu.getChild(21)==physClick,"physical click must sit right after cursor speed");
+            check(menu.getChild(22)==physClick,"physical click must sit right after cursor speed");
             HMIView[] doubleTapViews=screen.findViews(CarPlaySettingsUi.MODEL_CURSOR_DOUBLE_TAP);
             check(doubleTapViews!=null && doubleTapViews.length==1,"missing double-tap row");
             MenuItemController doubleTap=(MenuItemController)doubleTapViews[0];
             check(doubleTap.getType()==MenuItemController.TYPE_CHECKBOX,"double-tap must be a checkbox");
-            check(menu.getChild(22)==doubleTap,"double-tap must sit right after physical click");
+            check(menu.getChild(23)==doubleTap,"double-tap must sit right after physical click");
             /* One combo per console key (MENU, BACK, NAV, MEDIA, TEL, RADIO), then hold + favorites under Buttons. */
             int[] keyLabels=new int[]{CarPlaySettingsUi.TEXT_KEY_MENU,CarPlaySettingsUi.TEXT_KEY_BACK,
                 CarPlaySettingsUi.TEXT_KEY_NAV,CarPlaySettingsUi.TEXT_KEY_MEDIA,
                 CarPlaySettingsUi.TEXT_KEY_TEL,CarPlaySettingsUi.TEXT_KEY_RADIO};
             int[] keyDefaults=new int[]{0,0,2,3,5,4};
-            int keyPos=24;
+            int keyPos=25;
             for(int k=0;k<keyLabels.length;k++) {
                 if(k==1) {
                     check(screen.findViews(CarPlaySettingsUi.MODEL_KEY_ACTION_BASE+k)==null,"BACK key row must not exist");
@@ -223,8 +252,8 @@ public final class CarPlaySettingsAvailabilityTest {
             HMIView[] holdViews=screen.findViews(CarPlaySettingsUi.MODEL_KEY_HOLD);
             check(holdViews!=null && holdViews.length==1,"missing key hold row");
             MenuItemController keyHold=(MenuItemController)holdViews[0];
-            check(menu.getChild(29)==keyHold,"key hold must sit right after the key rows");
-            MenuItemController favBtns=(MenuItemController)menu.getChild(30);
+            check(menu.getChild(30)==keyHold,"key hold must sit right after the key rows");
+            MenuItemController favBtns=(MenuItemController)menu.getChild(31);
             check(favBtns.getType()==MenuItemController.TYPE_SUBMENU,"favorite buttons row must be TYPE_SUBMENU");
             check(favBtns.getLabelId()==CarPlaySettingsUi.TEXT_FAV_BUTTONS,"favorite buttons row wrong labelId");
             MenuItemController farTiming=(MenuItemController)screen.findViews(CarPlaySettingsUi.MODEL_RGI_FAR_TIMING)[0];
@@ -232,14 +261,17 @@ public final class CarPlaySettingsAvailabilityTest {
             invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(mapViewRow.isEnabled(),"alt_map_view must be enabled when CarPlay on Cluster is On");
             check(scaleRow.isEnabled(),"alt_scale must be enabled when CarPlay on Cluster is On");
+            check(speedLimitRow.isEnabled(),"Speed Limit Sign must be enabled when CarPlay on Cluster is On");
             put(UI,null,"currentAltScreen",Integer.valueOf(CarPlaySettingsUi.ALTSCREEN_OFF));
             invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(!mapViewRow.isEnabled(),"alt_map_view must grey out when CarPlay on Cluster is Off");
             check(!scaleRow.isEnabled(),"alt_scale must grey out when CarPlay on Cluster is Off");
+            check(!speedLimitRow.isEnabled(),"Speed Limit Sign must grey out when CarPlay on Cluster is Off");
             put(UI,null,"currentAltScreen",Integer.valueOf(CarPlaySettingsUi.ALTSCREEN_ON));
             invoke(null,"syncMenuEnabledStates",new Class[0]);
             check(mapViewRow.isEnabled(),"alt_map_view must re-enable when CarPlay on Cluster is On");
             check(scaleRow.isEnabled(),"alt_scale must re-enable when CarPlay on Cluster is On");
+            check(speedLimitRow.isEnabled(),"Speed Limit Sign must re-enable when CarPlay on Cluster is On");
             check(!farTiming.isEnabled(),"rgi_far_timing must grey out when Always next maneuver");
             put(UI,null,"currentRgiFar",CarPlaySettingsUi.RGI_FAR_HIDDEN);
             invoke(null,"syncMenuEnabledStates",new Class[0]);
@@ -279,7 +311,7 @@ public final class CarPlaySettingsAvailabilityTest {
             put(MenuController.class,menu,"focusedIndex",new MenuItemIndex(1,0));
         }
         void verify(boolean enabled) throws Exception {
-            final int expectedRows=31;
+            final int expectedRows=32;
             check(audio.isEnabled()==enabled && mix.isEnabled()==enabled,"wrong native enabled state");
             check(menu.getChildrenSize()==expectedRows && menu.getChild(6)==audio && menu.getChild(7)==mix,"rows removed/reordered");
             check(audio.getParent()==menu && mix.getParent()==menu,"row detached");
@@ -378,7 +410,7 @@ public final class CarPlaySettingsAvailabilityTest {
                 de.audi.app.terminalmode.SmartphoneManager.SmartphoneType.CARPLAY));
         mgr.onDeviceChanged(dev, true);
 
-        MenuItemController favBtns = (MenuItemController) f.menu.getChild(30);
+        MenuItemController favBtns = (MenuItemController) f.menu.getChild(31);
         Object nav = field(favBtns.getClass(), "owner").get(favBtns);
 
         /* Enter PAGE_PICK_APP via OEM main entry item ("Assign App to Favorite"). */
@@ -484,7 +516,7 @@ public final class CarPlaySettingsAvailabilityTest {
         check(Boolean.TRUE.equals(invoke(nav, "handleBack", new Class[0])), "Back to PAGE_MAIN");
         check(crumbLbl.getTextIds()[0] == 2500907, "original Options breadcrumb must be restored");
         check(titleLbl.getTextIds()[0] == CarPlaySettingsUi.TEXT_TITLE, "CarPlay settings title restored");
-        check(f.menu.getChildrenSize() == 31, "all 31 main items must be restored");
+        check(f.menu.getChildrenSize() == 32, "all 32 main items must be restored");
         check(f.menu.getChild(6) == f.audio && f.menu.getChild(7) == f.mix, "original main widgets must be preserved");
         mgr.onDeviceChanged(null, false);
 
