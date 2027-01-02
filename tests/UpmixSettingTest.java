@@ -97,6 +97,10 @@ public final class UpmixSettingTest {
             throw new AssertionError("alt_map_view default complementary(0)");
         if (CarPlaySettingsUi.getAltScale() != CarPlaySettingsUi.ALT_SCALE_STANDARD)
             throw new AssertionError("alt_scale default standard(0)");
+        if (CarPlaySettingsUi.getAltSpeedLimit() != CarPlaySettingsUi.ALT_SPEED_LIMIT_OFF)
+            throw new AssertionError("alt_speed_limit default off(0)");
+        if (CarPlaySettingsUi.getAltTraffic() != CarPlaySettingsUi.ALT_TRAFFIC_OFF)
+            throw new AssertionError("alt_traffic default off(0)");
         if (!CarPlaySettingsUi.isRgiEnabled()) throw new AssertionError("rgi default on");
         if (CarPlaySettingsUi.isRgiFarStraight()) throw new AssertionError("rgi_far default next maneuver");
         if (CarPlaySettingsUi.isRgiFarHidden()) throw new AssertionError("rgi_far default not hidden");

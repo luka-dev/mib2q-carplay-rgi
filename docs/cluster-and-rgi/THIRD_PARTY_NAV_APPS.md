@@ -143,6 +143,8 @@ Maps sends `suggestUI{urls}` (stock 210 answers −6714; we ignore it); CarKit s
 | `maneuverLayout=topAligned / leftAligned / rightAligned` | justification 1 / 2 / 3; anything else (including `no`) → 0 |
 | `mapsPresentation=anycontent / map / instructioncard` | itemType 3 / 1 / 2 (Maps-hosted content) |
 
+No traffic key appears in this parser. The experimental **Traffic** row (#218) appends `showTraffic=yes`, a guess named like the keys above; DashBoard ignores unknown keys when it builds the scene settings, so the expected result is no change unless Maps also reads the raw URL, which has not been checked. It is there so a tester can confirm that in a car with one menu change. Whatever traffic colouring Maps or a third-party app draws on its own cluster map is that app's choice. `[decompile]` / `[open]`
+
 Both inspected iOS 26.6 and 27 binaries contain the Maps URL query-to-setting path; the separate `nextGenHostedContent` branch has different query handling. This establishes display-policy parsing, not an exported numeric speed or on-car sign rendering. [Speed-limit investigation](CARPLAY_SPEED_LIMIT.md). `[decompile]` / `[open]`
 
 `CarPlay.framework` creates an app's cluster window only for itemType 1 or 3 (`updateSceneForNewItemTypeSetting`). `[decompile]`
@@ -155,8 +157,8 @@ For third-party apps the ETA and turn card are one platter drawn in the app proc
 
 URLs selected by `alt_cluster_url_for_mode()` in `hook/altscreen/altscreen_hook.c`: `[code]`
 
-- Cards visible (RGI off, or Hide Maneuver when RGI disabled): `maps:/car/instrumentcluster?showETA=yes&maneuverLayout=<layout>&showSpeedLimit=no`. Fullscreen uses the user's `leftAligned`, `topAligned` or `rightAligned` choice; Sport and Classic use `topAligned` without changing that saved choice.
-- Cards hidden (RGI active and Hide Maneuver when RGI enabled): `maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=no` in every zone. The root URL is "anyContent", and Maps kept drawing its turn card and ETA there even with `showETA=no` (seen 2026-09-19); maneuvers and ETA come from BAP/KDK instead. `[car]`
+- Cards visible (RGI off, or Hide Maneuver when RGI disabled): `maps:/car/instrumentcluster?showETA=yes&maneuverLayout=<layout>&showSpeedLimit=<no|yes|user>[&showTraffic=yes]`. Fullscreen uses the user's `leftAligned`, `topAligned` or `rightAligned` choice; Sport and Classic use `topAligned` without changing that saved choice.
+- Cards hidden (RGI active and Hide Maneuver when RGI enabled): `maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=topAligned&showSpeedLimit=<no|yes|user>[&showTraffic=yes]` in every zone. The root URL is "anyContent", and Maps kept drawing its turn card and ETA there even with `showETA=no` (seen 2026-09-19); maneuvers and ETA come from BAP/KDK instead. `[car]`
 
 The hidden URL deliberately specifies `topAligned`, not `no` or an omitted layout. Both of the latter select automatic layout. In the inspected Apple 26.6 / 27.0 code, side layouts reserve platter width even with turn cards disabled. ETA hiding targets `estimatesVC.view`, while `_updateClientSafeArea` tests its distinct child `contentView.isHidden`; trip updates can unhide that child. With turn cards and ETA disabled, the top layout adds zero extra insets. The 27.0 template host keeps the navigation controller for `/map` and applies the explicit layout override. ARM64 emulation confirmed the inset calculation for Fullscreen, Sport and Classic. The later LHD Google Maps drive on iOS 27.2.1 confirmed centring after the position settle described below. RHD vehicle behaviour remains open. `[decompile]` / `[test]` / `[car]`
 

@@ -98,7 +98,7 @@ The 27 setter goes through stub `0x260077a80`, whose selector is `setShowsSpeedL
 
 `CPInstrumentClusterController.speedLimitSetting` is a **display policy**, not a numeric road speed. The 26.1 controller stores the setting and notifies its delegate; the scene reads `showsSpeedLimit` from cluster settings.
 
-Our hook currently puts `showSpeedLimit=no` in both `ALT_CLUSTER_URL_RGI_OFF` and `ALT_CLUSTER_URL_RGI_ON`. The next bounded experiment is to request `yes`, then check Apple Maps with a known mapped limit in full and narrow VC zones, on each iOS version. No runtime setting, build, or deployment was changed during this investigation. `[code]` / `[open]`
+Until #196 the hook put `showSpeedLimit=no` in every cluster URL. The MMI row **CarPlay settings → Cluster & Navigation → Speed Limit Sign** now chooses the value: **Off** → `no` (default, unchanged behaviour), **On** → `yes`, **Follow iPhone** → `user`. Java sends it as the optional sixth byte of `CMD_ALT_CFG` (`0x011B`); a five-byte payload from an older Java still means `no`. `alt_cluster_url_for_mode()` picks one of twenty-four string literals (four URLs × three values × Traffic Off/On, #218), and a change re-sends `showUI` at once when CarPlay is on the cluster. The Right-aligned URL the hook sends first before a fullscreen Left or Center one (#212) carries the same values. Host tests cover every URL, the payload parsing and the re-send. Whether Maps then draws a sign is still the on-car experiment below. `[code]` / `[test]` / `[open]`
 
 ## 🧪 Proposed cluster sign experiment
 
@@ -107,14 +107,14 @@ This is the independent next experiment for the original speed-limit display goa
 | Step | Proposed action | Evidence to retain |
 |---|---|---|
 | Baseline | Capture the current Maps cluster scene with `showSpeedLimit=no` | iOS build, scene URL, VC mode and screenshot/frame |
-| Display request | In an experimental build, change both `ALT_CLUSTER_URL_RGI_OFF` and `ALT_CLUSTER_URL_RGI_ON` to request `showSpeedLimit=yes` | Exact build/source revision and requested URL |
+| Display request | Set **Speed Limit Sign** to **On** (then **Follow iPhone** with the iPhone's Maps speed-limit setting on and off) | Exact build/source revision and the `alt: showUI … url=` log line |
 | Full-zone check | Use Apple Maps at a location with a known mapped limit in the full VC map zone | Whether the sign appears; its placement and clipping |
 | Narrow-zone check | Repeat in the narrow VC map zone | Whether the sign remains visible after the layout change |
 | Version check | Repeat on 26.6 and 27, recording route-active state | Results for each build and geometry rather than a version-only assumption |
 
 If a sign is visible and the goal requires a numeric value, first establish an accessible decoded-frame path, then investigate OCR of the sign with its unit/context. No OCR implementation or accuracy result exists in this research. Failure to render a sign would not by itself overturn the verified URL-parser behavior; scene/client behavior, mapped data, route state, and geometry would still need examination. `[open]`
 
-The experiment above is saved as a plan. The hook still requests `no`; no test build or deployment was performed while saving these notes.
+The setting makes the experiment above a menu change instead of a test build. No result from a car has been recorded yet.
 
 ## 📚 Numeric extraction and limits of the result
 
