@@ -38,7 +38,7 @@ For the owner-facing steps and supported firmware list, use the
 > Older or unsupported software can brick the unit or leave it stuck at the Audi logo.
 > The installer does not update the MMI firmware.
 
-The installer reads the E2P train before replacing any payload file. An unreadable train or a unit outside Audi MHI2Q stops installation. An unverified Audi train and a conflicting mod each produce a warning on first detection. A repeat run in the same power cycle can acknowledge that warning. Each binary patch still uses its own compatibility checks.
+The installer reads the E2P train before replacing any payload file. An unreadable train or a unit outside Audi MHI2Q stops installation. An Audi train missing from `train_verified()` is refused on every run. A conflicting mod produces a warning on first detection, and a repeat run in the same power cycle can acknowledge that warning. Each binary patch still uses its own compatibility checks.
 
 For 5.1 / 5.1.2 and UpMix, `gate_audio` writes a single `AUDIO_AMP_MODE` (`stock`, `internal`, `external`, or `external_512`) into `/mnt/app/root/hooks/carplay.env`: external amplifier coding + `deva` selects `external` (6ch 5.1); external coding + `/HBpersistence/SWDL/amp_512` (installed by [amp_upgrade_SWUP](../../amp_upgrade_SWUP/README.txt)) atomically stages and activates the paired `deva_512` + `acdb_512` patches and selects `external_512` (8ch 5.1.2 Dolby Atmos); internal coding selects `internal` (stereo music with 48 kHz nav / 24 kHz voice rate upgrades). [Amplifier support](../audio/ODIS_AMP_MAPPING.md#external-amplifier-support)
 

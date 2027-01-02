@@ -59,7 +59,6 @@ AIRPLAY_PROFILE=/mnt/app/root/hooks/airplay210.profile
 MFI_DIR=/mnt/app/root/hooks/mfi
 WIRELESS_ACTIVE=0
 
-OLD_FW_MARK=/tmp/carplay_unverified_fw_ok
 FOREIGN_MARK=/tmp/carplay_foreign_mod_ok
 
 STOCK_BACKUPS="
@@ -1414,42 +1413,38 @@ install)
     repair_legacy_si_stock || { rm -f "$LIST"; exit 1; }
     check_stock || { rm -f "$LIST"; exit 1; }
     check_si_live_preflight || { rm -f "$LIST"; exit 1; }
+    # Every reported boot-logo hang came from a jar built for another firmware, so an
+    # unverified train is always refused. Support for a train starts in train_verified().
     if ! train_verified; then
-        if [ ! -f "$OLD_FW_MARK" ]; then
-            : > "$OLD_FW_MARK"
-            cat <<EOF
+        cat <<EOF
 
 
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
-WARNING: FIRMWARE $TRAIN
+FAILED: FIRMWARE $TRAIN
 IS NOT VERIFIED WITH THIS PATCH!
 
 UPDATE THE HEAD UNIT TO THE LATEST
 FIRMWARE FOR YOUR REGION FIRST:
-  MHI2Q_US_AUG22_P5087 (MU1316)
+  MHI2Q_US_AUG22_P5087 / P5145 (MU1316)
   MHI2Q_ER_AUG22_P5092 / P5152 (MU1329)
   MHI2Q_CN_AUG22_K1004 (MU1003) / P1002 (MU1002)
   MHI2Q_CN_AUG22_P1301 (MU1301) / P1404 (MU1404)
   MHI2Q_JP_AUG22_P1017 (MU1017)
 
-ON OLDER FIRMWARE THE MMI CAN STAY
+ON OTHER FIRMWARE THE MMI CAN STAY
 ON THE AUDI LOGO AFTER THE REBOOT.
 
-NOTHING WAS CHANGED.
-
-IF YOU ARE SURE: RUN THE INSTALL AGAIN.
-GOOD LUCK!
+NOTHING WAS CHANGED. RUNNING THE
+INSTALL AGAIN GIVES THE SAME RESULT.
 
 !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
 
 
 
 EOF
-            rm -f "$LIST"; exit 1
-        fi
-        echo "  WARN firmware $TRAIN is not verified - installing anyway (second run)"
+        rm -f "$LIST"; exit 1
     fi
     MODS=$(foreign_mods)
     if [ -n "$MODS" ]; then
