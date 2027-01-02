@@ -139,6 +139,10 @@ def run_case(
     calls: list[str] = []
     seen_set_profiles: list[bytes] = []
     srv_stop = threading.Event()
+    # clearNotification and unregister get no reply, so the program goes on (or exits) while the
+    # mock is still reading them.
+    wlan_unsubscribed = threading.Event()
+    unregistered = threading.Event()
     expected_hidden = pack_opt_profile(be, ssid_broadcast=False, enc=str_enc)
     expected_visible = pack_opt_profile(be, ssid_broadcast=True, enc=str_enc)
     initial_profile = expected_visible if ssid_broadcast else expected_hidden
@@ -218,6 +222,7 @@ def run_case(
         elif meth == 4:  # clearNotification(int[])
             assert args == struct.pack(ef_s + "BIi", 0, 1, 22), args.hex()
             calls.append("wlan:unsub=22")
+            wlan_unsubscribed.set()
         elif meth == 16:  # setProfile(Profile)
             seen_set_profiles.append(args)
             calls.append("wlan:setProfile")
@@ -228,6 +233,8 @@ def run_case(
 
     def h_pers(c, ef_s, meth, args):
         assert meth == 7 and args == b""
+        if "wlan:sub=22" in calls:
+            wlan_unsubscribed.wait(5)
         calls.append("pers:flush")
         send_frame(c, struct.pack(ef_s + "Bhhi", 6, 1, 35, 0))
 
@@ -282,6 +289,7 @@ def run_case(
                     assert stub == 77
                     if meth == 3:  # unregister
                         calls.append("broker:unregister")
+                        unregistered.set()
                         break
                     assert meth == 1  # lookupService
                     u, handle, _ = read_opt_idl_instance(m[5:], 0, be)
@@ -315,6 +323,7 @@ def run_case(
             assert seen_set_profiles == [expected_visible]
         else:
             assert res.returncode == 0, res.stderr
+            assert unregistered.wait(5), calls
             if ssid_broadcast:
                 assert calls == ["bt:restore", "wlan:role=1", "wlan:rf=1", "wlan:sub=22", "wlan:unsub=22", "pers:flush", "broker:unregister"], calls
                 assert not seen_set_profiles
