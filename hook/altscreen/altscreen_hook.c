@@ -504,7 +504,8 @@ typedef char alt_safe_centres_differ[
 enum {
     ALT_SCALE_STANDARD = 0,
     ALT_SCALE_BALANCED = 1,
-    ALT_SCALE_COMPACT  = 2
+    ALT_SCALE_COMPACT  = 2,
+    ALT_SCALE_STANDARD_WIFI_15 = 3
 };
 
 #define BALANCED_W                1792
@@ -677,19 +678,21 @@ fail:
 
 #define CLUSTER_DISPLAY_UUID "C1057E12-A0D1-4E20-B0C0-1057E12A0D10"
 
-static int alt_cluster_max_fps(void)
+static int alt_cluster_max_fps(int scale)
 {
     if (cp_dio_owner_is_wireless()) {
+        int fps = 30;
         const char *v = getenv("ALTSCREEN_WIRELESS_MAX_FPS");
         if (v && *v) {
             char *end = NULL;
             long n = strtol(v, &end, 10);
-            if (end && *end == '\0' && n >= 5 && n <= 60) return (int)n;
+            if (end && *end == '\0' && n >= 5 && n <= 60) fps = (int)n;
         }
         /* Post-Wave-1 wireless 2.4 GHz uap0 (WMM VI A-MPDU + BA 32/32, non-RED PF)
          * measures 20-32 Mbps usable capacity: 30 FPS matches the 30 Hz cluster
          * output cadence 1:1 without 4:5 pulldown judder (override via ALTSCREEN_WIRELESS_MAX_FPS). */
-        return 30;
+        /* Never increase a stricter per-installation limit. */
+        return scale == ALT_SCALE_STANDARD_WIFI_15 && fps > 15 ? 15 : fps;
     }
     return 30;
 }
@@ -699,6 +702,7 @@ static int alt_scale_get(void);
 
 static const alt_cluster_geom_t *alt_geom_for_scale(int s)
 {
+    /* The low-rate option uses the existing Standard geometry and safe areas. */
     if (s < ALT_SCALE_STANDARD || s > ALT_SCALE_COMPACT)
         s = ALT_SCALE_STANDARD;
     return &g_alt_geoms[s];
@@ -718,7 +722,7 @@ static void *build_cluster_dict_cfg(int night, int zone_mode, int map_view, int 
         set_i64(d, "type", 111) != 0 ||
         /* Both wired and wireless default to 30 FPS to match the 30 Hz VC encoder
          * (wireless remains overridable via ALTSCREEN_WIRELESS_MAX_FPS). */
-        set_i64(d, "maxFPS", alt_cluster_max_fps()) != 0 ||
+        set_i64(d, "maxFPS", alt_cluster_max_fps(scale)) != 0 ||
         set_i64(d, "widthPixels", g->w) != 0 ||
         set_i64(d, "heightPixels", g->h) != 0 ||
         set_i64(d, "widthPhysical", CLUSTER_PHYS_W) != 0 ||
@@ -1177,7 +1181,7 @@ static void alt_map_view_set(int v)
 static int alt_scale_get(void) { return __atomic_load_n(&g_alt_scale, __ATOMIC_ACQUIRE); }
 static void alt_scale_set(int v)
 {
-    if (v < ALT_SCALE_STANDARD || v > ALT_SCALE_COMPACT)
+    if (v < ALT_SCALE_STANDARD || v > ALT_SCALE_STANDARD_WIFI_15)
         v = ALT_SCALE_STANDARD;
     __atomic_store_n(&g_alt_scale, v, __ATOMIC_RELEASE);
 }
@@ -1308,6 +1312,17 @@ static int advert_published_state(void *session, int *zone_out)
     }
     pthread_mutex_unlock(&advert_lock);
     return ok;
+}
+
+/* The receiver can start after a different phone has replaced the advert. */
+static inline int advert_session_fps(void *session)
+{
+    int scale = -1;
+    pthread_mutex_lock(&advert_lock);
+    if (session && g_advert_published && g_advert_session == session)
+        scale = g_advert_scale;
+    pthread_mutex_unlock(&advert_lock);
+    return scale < 0 ? 0 : alt_cluster_max_fps(scale);
 }
 
 static int advert_ready_for_session(void *session)
@@ -1881,8 +1896,13 @@ static void alt_recv_loop(altslot_t *slot, int fd, uint32_t av_gen)
     aes_ready = use_aes;
 #if ENABLE_LOGGING || ENABLE_ALTSCREEN_PACE_TRACE
     if (sender_trace) sender_ready = alt_sender_parser_init(&sender_parser, RTLD_DEFAULT) == 0;
-    log_write(LOG_LEVEL_WARN, "altscreen", "111 pace begin gen=%u maxFPS=%d; times are mean/max microseconds",
-              (unsigned)av_gen, alt_cluster_max_fps());
+    int session_fps = advert_session_fps(slot->session);
+    if (session_fps)
+        log_write(LOG_LEVEL_WARN, "altscreen", "111 pace begin gen=%u maxFPS=%d; times are mean/max microseconds",
+                  (unsigned)av_gen, session_fps);
+    else
+        log_write(LOG_LEVEL_WARN, "altscreen", "111 pace begin gen=%u maxFPS=unknown; times are mean/max microseconds",
+                  (unsigned)av_gen);
 #endif
 
     /* iOS starts stream 111 with an IDR access unit; only ask for a keyframe
@@ -3651,7 +3671,7 @@ static void cfg_on_cmd(uint16_t type, uint8_t flags, const uint8_t *payload, uin
     url_mode = payload[1] ? 1 : 0;
     layout = (payload[2] <= 2) ? (int)payload[2] : ALT_LAYOUT_RIGHT;
     map_view = payload[3] ? ALT_MAP_VIEW_SYNCHRONIZED : ALT_MAP_VIEW_COMPLEMENTARY;
-    scale = (payload[4] <= ALT_SCALE_COMPACT) ? (int)payload[4] : ALT_SCALE_STANDARD;
+    scale = payload[4]; /* alt_scale_set validates the complete profile range */
     url_changed = (url_mode != alt_url_mode_get()) || (layout != alt_layout_get());
     alt_user_enable_set(en);
     alt_url_mode_set(url_mode);

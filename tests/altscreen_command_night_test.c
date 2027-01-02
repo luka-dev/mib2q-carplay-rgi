@@ -1031,6 +1031,50 @@ static void test_cluster_dict_and_modernize(void)
                alt_layout_get() == 2 && alt_map_view_get() == 0 &&
                alt_scale_get() == ALT_SCALE_COMPACT);
 
+        /* Fourth scale option retains Standard geometry. Only the wireless
+         * descriptor changes, without rewriting the existing FPS override. */
+        uint8_t low[5] = { 1, 0, 2, 0, 3 };
+        cfg_on_cmd(CMD_ALT_CFG, 0, low, sizeof(low), NULL);
+        unsetenv("ALTSCREEN_WIRELESS_MAX_FPS");
+        unsetenv("CARPLAY_DIO_OWNER_MODE");
+        d = build_cluster_dict(0, 0);
+        assert(d && mock_get_i64(d, "maxFPS") == 30);
+        t_rel(d);
+        setenv("CARPLAY_DIO_OWNER_MODE", "wireless", 1);
+        d = build_cluster_dict(0, 0);
+        assert(d && mock_get_i64(d, "widthPixels") == 1440 && mock_get_i64(d, "heightPixels") == 542);
+        assert(mock_get_i64(d, "maxFPS") == 15);
+        t_rel(d);
+        setenv("ALTSCREEN_WIRELESS_MAX_FPS", "10", 1);
+        d = build_cluster_dict(0, 0);
+        assert(d && mock_get_i64(d, "maxFPS") == 10);
+        t_rel(d);
+        setenv("ALTSCREEN_WIRELESS_MAX_FPS", "24", 1);
+        d = build_cluster_dict(0, 0);
+        assert(d && mock_get_i64(d, "maxFPS") == 15);
+        t_rel(d);
+        cfg_on_cmd(CMD_ALT_CFG, 0, cfg_compact, sizeof(cfg_compact), NULL);
+        d = build_cluster_dict(0, 0);
+        assert(d && mock_get_i64(d, "maxFPS") == 24 && mock_get_i64(d, "widthPixels") == 1920);
+        t_rel(d);
+        unsetenv("ALTSCREEN_WIRELESS_MAX_FPS");
+        unsetenv("CARPLAY_DIO_OWNER_MODE");
+        assert(live_dicts_get() == live);
+
+        /* An old receiver must not borrow a newer phone's rate. */
+        int old_session, new_session;
+        setenv("CARPLAY_DIO_OWNER_MODE", "wireless", 1);
+        alt_scale_set(3);
+        set_advert_state(&old_session, NULL, NULL, NULL, 1, 1);
+        alt_scale_set(0);
+        assert(advert_session_fps(&old_session) == 15);
+        set_advert_state(&new_session, NULL, NULL, NULL, 1, 1);
+        assert(advert_session_fps(&old_session) == 0);
+        assert(advert_session_fps(&new_session) == 30);
+        advert_clear_for_session(&new_session);
+        assert(advert_session_fps(&new_session) == 0);
+        unsetenv("CARPLAY_DIO_OWNER_MODE");
+
         /* Out-of-range 5th byte (0xff and 9) clamps back to Standard. */
         cfg_on_cmd(CMD_ALT_CFG, 0, cfg_ff, sizeof(cfg_ff), NULL);
         assert(alt_scale_get() == ALT_SCALE_STANDARD);

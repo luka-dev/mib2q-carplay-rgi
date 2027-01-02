@@ -172,10 +172,12 @@ public final class CarPlaySettingsUi {
     /* Cluster render scale (#190):
      * 0 = Standard (1440x542 native, 1:1)
      * 1 = Medium   (1792x672, 1.24x, 128x32 aligned, downscaled with 8-tap RGSS+CAS)
-     * 2 = Compact  (1920x720, 1.33x, MIB3-native, downscaled with 8-tap RGSS+CAS) */
+     * 2 = Compact  (1920x720, 1.33x, MIB3-native, downscaled with 8-tap RGSS+CAS)
+     * 3 = Standard geometry with a wireless-only ceiling of 15 fps. */
     public static final int ALT_SCALE_STANDARD = 0;
     public static final int ALT_SCALE_BALANCED = 1;
     public static final int ALT_SCALE_COMPACT  = 2;
+    public static final int ALT_SCALE_STANDARD_WIFI_15 = 3;
     public static final int ALT_SCALE_DEFAULT  = ALT_SCALE_STANDARD;
 
     public static final int RGI_ENABLED_OFF = 0;
@@ -428,6 +430,8 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_WIRELESS_SSID_HIDDEN_WARN    = 2501602;
     public static final int TEXT_WLAN_SSID_HIDDEN_POPUP       = 2501603;
     private static final int TEXT_LAST                        = TEXT_WLAN_SSID_HIDDEN_POPUP;
+    /* Numeric, language-independent choice provided by this screen's factory. */
+    private static final int TEXT_STANDARD_WIFI_15 = 2501612;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -983,7 +987,7 @@ public final class CarPlaySettingsUi {
             currentAltUrl = readBounded(KEY_ALT_URL, ALT_URL_DEFAULT, 0, 1);
             currentAltLayout = readBounded(KEY_ALT_LAYOUT, ALT_LAYOUT_DEFAULT, 0, 2);
             currentAltMapView = readBounded(KEY_ALT_MAP_VIEW, ALT_MAP_VIEW_DEFAULT, 0, 1);
-            currentAltScale = readBounded(KEY_ALT_SCALE, ALT_SCALE_DEFAULT, 0, ALT_SCALE_COMPACT);
+            currentAltScale = readBounded(KEY_ALT_SCALE, ALT_SCALE_DEFAULT, 0, ALT_SCALE_STANDARD_WIFI_15);
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 2);
             currentRgiFarTiming = readBounded(KEY_RGI_FAR_TIMING, RGI_FAR_TIMING_DEFAULT, 0, 2);
@@ -1140,9 +1144,9 @@ public final class CarPlaySettingsUi {
         Log.i(TAG, "selected alt_map_view " + mode + (sent ? "" : " (queued for next hook connect)"));
     }
 
-    /** The user picked Cluster Scale (0=1440x542, 1=1792x672, 2=1920x720; next CarPlay session). */
+    /** Cluster Scale 3 uses Standard geometry and caps wireless 111 at 15 fps on reconnect. */
     public static void selectAltScale(int scale) {
-        if (scale < ALT_SCALE_STANDARD || scale > ALT_SCALE_COMPACT) return;
+        if (scale < ALT_SCALE_STANDARD || scale > ALT_SCALE_STANDARD_WIFI_15) return;
         currentAltScale = scale;
         pendingAltScale = scale;
         storeKey(KEY_ALT_SCALE, scale);
@@ -1585,7 +1589,7 @@ public final class CarPlaySettingsUi {
 
     public static void showAltScale(int scale) {
         try {
-            int v = (scale >= ALT_SCALE_STANDARD && scale <= ALT_SCALE_COMPACT)
+            int v = (scale >= ALT_SCALE_STANDARD && scale <= ALT_SCALE_STANDARD_WIFI_15)
                 ? scale : ALT_SCALE_DEFAULT;
             pendingAltScale = v;
             ChoiceModel m = altScaleModel;
@@ -1859,7 +1863,7 @@ public final class CarPlaySettingsUi {
                 m.setChoiceListener(new DefaultChoiceListener() {
                     public void itemSelected(int id, int value, int unused, int terminal) {
                         try {
-                            int v = (value >= ALT_SCALE_STANDARD && value <= ALT_SCALE_COMPACT)
+                            int v = (value >= ALT_SCALE_STANDARD && value <= ALT_SCALE_STANDARD_WIFI_15)
                                 ? value : ALT_SCALE_DEFAULT;
                             m.setValue(v);
                             selectAltScale(v);
@@ -2563,6 +2567,7 @@ public final class CarPlaySettingsUi {
         }
 
         public String getText(int id) {
+            if (id == TEXT_STANDARD_WIFI_15) return "1440x542 (Wi-Fi 15 FPS)";
             String dyn = AppLinksSettingsMenu.getDynamicText(id);
             if (dyn != null) {
                 return dyn;
@@ -2575,7 +2580,7 @@ public final class CarPlaySettingsUi {
         }
 
         public int getTextStatus(int id) {
-            if (AppLinksSettingsMenu.hasDynamicText(id)) {
+            if (id == TEXT_STANDARD_WIFI_15 || AppLinksSettingsMenu.hasDynamicText(id)) {
                 return 8;
             }
             int st = super.getTextStatus(id);
@@ -2586,7 +2591,7 @@ public final class CarPlaySettingsUi {
         }
 
         public String getAltText(int id) {
-            if (AppLinksSettingsMenu.hasDynamicText(id)) {
+            if (id == TEXT_STANDARD_WIFI_15 || AppLinksSettingsMenu.hasDynamicText(id)) {
                 return getText(id);
             }
             String s = super.getAltText(id);
@@ -2597,7 +2602,7 @@ public final class CarPlaySettingsUi {
         }
 
         public int getAltTextStatus(int id) {
-            if (AppLinksSettingsMenu.hasDynamicText(id)) {
+            if (id == TEXT_STANDARD_WIFI_15 || AppLinksSettingsMenu.hasDynamicText(id)) {
                 return 8;
             }
             int st = super.getAltTextStatus(id);
@@ -2881,7 +2886,7 @@ public final class CarPlaySettingsUi {
 
             MenuItemController altScaleItem = createComboItem(terminal, MODEL_ALT_SCALE,
                 TEXT_ALT_SCALE, new int[]{
-                    TEXT_ALT_SCALE_STANDARD, TEXT_ALT_SCALE_BALANCED, TEXT_ALT_SCALE_COMPACT
+                    TEXT_ALT_SCALE_STANDARD, TEXT_ALT_SCALE_BALANCED, TEXT_ALT_SCALE_COMPACT, TEXT_STANDARD_WIFI_15
                 }, TEXT_ALT_SCALE_HINT, INTERNAL_ID_ALT_SCALE);
             registerScreenView(screen, MODEL_ALT_SCALE, altScaleItem);
             menu.addWithPosition(altScaleItem, pos++);

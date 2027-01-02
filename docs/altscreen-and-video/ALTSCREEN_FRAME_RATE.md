@@ -6,6 +6,10 @@
 
 ## 📋 Summary
 
+The optional **1440x542 (Wi-Fi 15 FPS)** choice under **Cluster Scale** keeps the Standard geometry and limits the next wireless cluster advert to 15 fps. A lower valid `ALTSCREEN_WIRELESS_MAX_FPS` still wins. Wired sessions retain 30 fps. Select Standard and reconnect to restore the normal advert. This fourth choice reuses byte 5 of `CMD_ALT_CFG` and storage key 1044. Earlier hooks fall back to Standard. The original three choices and the default are unchanged.
+
+At 15 fps the nominal interval doubles from 33.3 to 66.7 ms. Motion may look less smooth. A lower ceiling does not guarantee lower latency, packet loss or bitrate. Compare matched driving scenes and check arrival intervals separately from spatial detail. Neither loader timing nor audio settings change with this choice.
+
 The cluster stream (type 111) is advertised with `maxFPS = 30` (`hook/altscreen/altscreen_hook.c:408-412`). Recorded input ran at **20–27 fps**. Static RE of the iOS 26.6 and 27.0 sender found **no fixed 20 fps cap**. Several independent mechanisms can each lower the delivered count, and in the saved windows the lower count was already present **before** our decoder. **[decompile]** / **[car]**
 
 The current source keeps OEM-ABI decoder-order setup, explicit `xFramerate = 30<<16`, swap interval 2 and a presenter outside the OMX callback. It adds shared recovery, idle EOF/status, owned conversion, vector I/O, origin-aware compressed backlog and decoded-output mailbox selection. All six changes passed offline validation; no decoded-output age filter was added. **[code]** The live per-stage measurement that would identify the pacing limit remains **[open]**. See [Video Pipeline](VIDEO_PIPELINE.md) for the current protocol and buffer-ownership diagrams.
