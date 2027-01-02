@@ -756,6 +756,8 @@ Peer review corrected decoded descriptor identity, allocation precharge and
 output-owner overlap before freeze. Production supervisor/qualification remains.
 
 **Private role-review frontend/API implemented, not yet served from NAS.**
+(Later note: `tools/teacher-review-ui` was removed; it is last present in commit
+`049fc0e4`, without the q2 files named below.)
 New `tools/teacher-review-ui/app/q2/page.tsx` and `lib/q2-listening.ts`, existing
 teacher UI untouched. New `q2_role_review_server.py` defaults readonly and NEVER
 creates a journal; writes require separate existing journal+trusted externalhead.
