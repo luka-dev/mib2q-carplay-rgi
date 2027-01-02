@@ -24,13 +24,13 @@ const RECONNECT_POLL_MS: u64 = 250;
 /// `TerminalModeBapCombi.init()` after `DSISmartphoneIntegration` registers).
 static HMI_SETTINGS_CONNECTED_AT: OnceLock<Instant> = OnceLock::new();
 
-/// How long ago the first snapshot arrived. The bridge loop can start more than
-/// a second after it, so the cold-boot gate must not time its settle from its
-/// own first look.
-pub fn hmi_connected_age_ms() -> Option<u64> {
-    HMI_SETTINGS_CONNECTED_AT
-        .get()
-        .map(|at| at.elapsed().as_millis() as u64)
+/// How long ago the first settings snapshot was applied. The bridge loop can
+/// start after the settings client connects (and even before `daemon_start`),
+/// so the cold-boot gate compares this monotonic `Duration` directly instead of
+/// reconstructing a synthetic timestamp from `now_ms`.
+#[cfg_attr(not(all(target_os = "nto", not(feature = "native-api-lab"))), allow(dead_code))]
+pub fn hmi_connected_age() -> Option<Duration> {
+    HMI_SETTINGS_CONNECTED_AT.get().map(Instant::elapsed)
 }
 
 pub const SI_POL_WIRELESS: u8 = 0x01;
@@ -64,24 +64,38 @@ impl Default for SettingsSnapshot {
 
 impl SettingsSnapshot {
     pub fn parse(text: &str) -> Self {
+        Self::parse_checked(text).unwrap_or_default()
+    }
+
+    /// Parses a settings block, returning `None` if no recognized settings key
+    /// was present (so unknown/garbage lines never synthesize defaults or latch
+    /// HMI readiness).
+    fn parse_checked(text: &str) -> Option<Self> {
         let mut s = Self::default();
+        let mut matched = false;
         for line in text.lines() {
             let line = line.trim();
             if let Some(v) = line.strip_prefix("wireless_carplay=") {
                 s.wireless_carplay = v.trim() != "0";
+                matched = true;
             } else if let Some(v) = line.strip_prefix("usb_carplay=") {
                 s.usb_carplay = v.trim() != "0";
+                matched = true;
             } else if let Some(v) = line.strip_prefix("wifi_internet=") {
                 s.wifi_internet = matches!(v.trim(), "1" | "true" | "on");
+                matched = true;
             } else if let Some(v) = line.strip_prefix("auto_connect=") {
                 s.auto_connect = v.trim() != "0";
+                matched = true;
             } else if let Some(v) = line.strip_prefix("hfp_active=") {
                 s.hfp_active = matches!(v.trim(), "1" | "true" | "on");
+                matched = true;
             } else if let Some(v) = line.strip_prefix("standby=") {
                 s.standby = matches!(v.trim(), "1" | "true" | "on");
+                matched = true;
             }
         }
-        s
+        matched.then_some(s)
     }
 
     pub fn policy_flags(self) -> u8 {
@@ -109,16 +123,19 @@ enum SettingsEvent {
     Wake,
 }
 
+const MAX_BLOCK_BYTES: usize = 2048;
+
 fn read_snapshots<R: BufRead>(reader: &mut R, mut on_event: impl FnMut(SettingsEvent)) {
     let mut block = String::new();
     let mut line = String::new();
+    let mut overflowed = false;
     loop {
         line.clear();
         match reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {
                 if line.trim() == "---" {
-                    if !block.is_empty() {
+                    if !overflowed && !block.is_empty() {
                         let mut settings_lines = String::new();
                         for raw in block.lines() {
                             let trimmed = raw.trim();
@@ -139,13 +156,19 @@ fn read_snapshots<R: BufRead>(reader: &mut R, mut on_event: impl FnMut(SettingsE
                                 settings_lines.push('\n');
                             }
                         }
-                        if !settings_lines.is_empty() {
-                            on_event(SettingsEvent::Snapshot(SettingsSnapshot::parse(&settings_lines)));
+                        if let Some(snap) = SettingsSnapshot::parse_checked(&settings_lines) {
+                            on_event(SettingsEvent::Snapshot(snap));
                         }
-                        block.clear();
                     }
-                } else if block.len() + line.len() <= 2048 {
+                    block.clear();
+                    overflowed = false;
+                } else if overflowed {
+                    // Discard the rest of an overlong block through the next "---" delimiter.
+                } else if block.len() + line.len() <= MAX_BLOCK_BYTES {
                     block.push_str(&line);
+                } else {
+                    block.clear();
+                    overflowed = true;
                 }
             }
             Err(_) => break,
@@ -177,10 +200,10 @@ pub fn start(policy: PolicySender) {
                 };
                 let _ = stream.set_nodelay(true);
                 let mut reader = BufReader::new(stream);
-                let mut got_snapshot = false;
+                let mut got_event = false;
                 read_snapshots(&mut reader, |event| {
-                    if !got_snapshot {
-                        got_snapshot = true;
+                    if !got_event {
+                        got_event = true;
                         logged_wait = false;
                         crate::wlog!("[settings-client] connected to {addr}");
                     }
@@ -194,7 +217,9 @@ pub fn start(policy: PolicySender) {
                                 );
                             }
                             policy.set_policy(snap.policy_flags());
-                            let _ = HMI_SETTINGS_CONNECTED_AT.set(Instant::now());
+                            if HMI_SETTINGS_CONNECTED_AT.set(Instant::now()).is_ok() {
+                                crate::wlog!("[settings-client] first HMI settings snapshot applied");
+                            }
                         }
                         SettingsEvent::ForgetPeer(key) => {
                             policy.forget_peer(key);
@@ -205,7 +230,7 @@ pub fn start(policy: PolicySender) {
                         }
                     }
                 });
-                if got_snapshot {
+                if got_event {
                     crate::wlog!("[settings-client] disconnected from {addr}; reconnecting");
                 } else if !logged_wait {
                     crate::wlog!("[settings-client] waiting for Java settings server on {addr}");
@@ -330,5 +355,43 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert!(seen[0].wireless_carplay);
         assert!(!seen[1].wireless_carplay);
+    }
+
+    #[test]
+    fn ignores_unknown_only_partial_eof_and_overlong_blocks() {
+        let mut payload = String::new();
+        // Unknown-key-only block must not synthesize default settings.
+        payload.push_str("unknown_key=1\nfoo=bar\n---\n");
+        // Overlong block must be discarded completely through its "---" delimiter.
+        for i in 0..100 {
+            payload.push_str(&format!("pad_{i:03}=0123456789abcdef0123456789abcdef\n"));
+        }
+        payload.push_str("wireless_carplay=0\n---\n");
+        // Subsequent valid block must still parse cleanly.
+        payload.push_str("usb_carplay=0\n---\n");
+        // Unterminated trailing block at EOF must be ignored.
+        payload.push_str("wireless_carplay=1\n");
+
+        let mut reader = BufReader::new(payload.as_bytes());
+        let mut seen = Vec::new();
+        read_snapshots(&mut reader, |event| match event {
+            SettingsEvent::Snapshot(snap) => seen.push(snap),
+            other => panic!("unexpected event: {other:?}"),
+        });
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].wireless_carplay);
+        assert!(!seen[0].usb_carplay);
+    }
+
+    #[test]
+    fn once_lock_latches_first_snapshot_and_keeps_monotonic_age() {
+        let latch: OnceLock<Instant> = OnceLock::new();
+        assert!(latch.get().is_none());
+        let t0 = Instant::now();
+        assert!(latch.set(t0).is_ok());
+        let t1 = t0 + Duration::from_secs(5);
+        // Repeated snapshots must never reset the first latched instant.
+        assert!(latch.set(t1).is_err());
+        assert_eq!(*latch.get().unwrap(), t0);
     }
 }

@@ -886,12 +886,12 @@ impl HmiStartupGate {
         }
     }
 
-    #[cfg(all(target_os = "nto", not(feature = "native-api-lab")))]
+    #[cfg(all(target_os = "nto", not(feature = "native-api-lab"), not(test)))]
     fn is_waiting(&mut self, now_ms: u64) -> bool {
-        self.is_waiting_with(
-            now_ms,
-            settings_client::hmi_connected_age_ms().map(|age| now_ms.saturating_sub(age)),
-        )
+        if self.ready {
+            return false;
+        }
+        self.is_waiting_with(now_ms, settings_client::hmi_connected_age())
     }
 
     #[cfg(test)]
@@ -899,7 +899,11 @@ impl HmiStartupGate {
         self.is_waiting_with(now_ms, None)
     }
 
-    fn is_waiting_with(&mut self, now_ms: u64, settings_connected_at: Option<u64>) -> bool {
+    fn is_waiting_with(
+        &mut self,
+        now_ms: u64,
+        settings_age: Option<std::time::Duration>,
+    ) -> bool {
         if self.ready {
             return false;
         }
@@ -908,8 +912,8 @@ impl HmiStartupGate {
             crate::wlog!("[wireless-bt] HMI startupFinishedFlag seen; cold-boot connect enabled");
             return false;
         }
-        if let Some(seen_at) = settings_connected_at {
-            if now_ms >= seen_at.saturating_add(HMI_SETTINGS_SETTLE_MS) {
+        if let Some(age) = settings_age {
+            if age >= std::time::Duration::from_millis(HMI_SETTINGS_SETTLE_MS) {
                 self.ready = true;
                 crate::wlog!(
                     "[wireless-bt] Java HMI settings connected (+{}s settle); cold-boot connect enabled",
@@ -5032,20 +5036,30 @@ mod tests {
         // Java SettingsSrv (:19811) connected opens the gate after HMI_SETTINGS_SETTLE_MS (2s).
         let mut settings_gate = HmiStartupGate::new(flag.clone(), 10_000);
         assert!(settings_gate.is_waiting_with(27_000, None));
-        assert!(settings_gate.is_waiting_with(28_000, Some(28_000)));
-        assert!(settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS - 1, Some(28_000)));
-        assert!(!settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS, Some(28_000)));
+        assert!(settings_gate.is_waiting_with(28_000, Some(Duration::from_millis(0))));
+        assert!(settings_gate.is_waiting_with(
+            28_000 + HMI_SETTINGS_SETTLE_MS - 1,
+            Some(Duration::from_millis(HMI_SETTINGS_SETTLE_MS - 1)),
+        ));
+        assert!(!settings_gate.is_waiting_with(
+            28_000 + HMI_SETTINGS_SETTLE_MS,
+            Some(Duration::from_millis(HMI_SETTINGS_SETTLE_MS)),
+        ));
         assert!(!settings_gate.is_waiting_with(28_000 + HMI_SETTINGS_SETTLE_MS + 1, None));
 
-        // The settle runs from the connect itself, not from the gate's first look.
+        // The settle runs from the first snapshot itself, not from the gate's first look.
         let mut late_gate = HmiStartupGate::new(flag.clone(), 9_000);
-        assert!(late_gate.is_waiting_with(9_120, Some(7_975)));
-        assert!(late_gate.is_waiting_with(9_974, Some(7_975)));
-        assert!(!late_gate.is_waiting_with(9_975, Some(7_975)));
+        assert!(late_gate.is_waiting_with(9_120, Some(Duration::from_millis(1_145))));
+        assert!(late_gate.is_waiting_with(9_974, Some(Duration::from_millis(1_999))));
+        assert!(!late_gate.is_waiting_with(9_975, Some(Duration::from_millis(2_000))));
 
-        // A connect that settled before the first look opens at once.
-        let mut settled_gate = HmiStartupGate::new(flag.clone(), 9_000);
-        assert!(!settled_gate.is_waiting_with(12_000, Some(7_975)));
+        // A snapshot that arrived before daemon_start (age > now_ms) still opens at once.
+        let mut pre_epoch_gate = HmiStartupGate::new(flag.clone(), 0);
+        assert!(!pre_epoch_gate.is_waiting_with(500, Some(Duration::from_millis(2_500))));
+
+        // A recreated bridge gate inherits an already-settled snapshot immediately.
+        let mut recreated_gate = HmiStartupGate::new(flag.clone(), 40_000);
+        assert!(!recreated_gate.is_waiting_with(40_100, Some(Duration::from_millis(15_000))));
 
         // Explicit manual HMI tap opens the gate immediately.
         let mut manual_gate = HmiStartupGate::new(flag, 10_000);

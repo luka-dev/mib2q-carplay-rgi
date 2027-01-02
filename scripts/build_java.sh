@@ -126,6 +126,12 @@ with ZipFile(stock) as original, ZipFile(jar) as patch:
                      "de/audi/app/terminalmode/device/TMDeviceControl$SM$BaseState$DiscoveredState$ReadyForConnect.class",
                      "de/audi/app/terminalmode/device/TMDeviceControl.class")
     }
+    startup_domain_retry_classes = {
+        name: {"stock_sha256": digest(original.read(name)),
+               "patch_sha256": digest(patch.read(name))}
+        for name in ("de/audi/atip/startup/DomainHandler.class",
+                     "de/audi/atip/startup/DomainHandler$Domain.class")
+    }
 receipt = {
     "jar": str(jar), "bytes": jar.stat().st_size,
     "sha256": hashlib.sha256(jar.read_bytes()).hexdigest(), "build_id": build_id,
@@ -138,6 +144,10 @@ receipt = {
         "tools/java/ThreeDModePatch.java", "tools/java/PresetPatch.java",
         "tools/java/DomainStartPatch.java",
         "tools/java/SDSCombiPatch.java"])),
+    "startup_domain_retry": {
+        "stock_jar_sha256": digest(stock.read_bytes()),
+        "classes": startup_domain_retry_classes,
+    },
     "transport_ui": {
         "stock_jar_sha256": digest(stock.read_bytes()), "classes": transport_classes,
         "sources": {name: digest((pathlib.Path(root) / name).read_bytes()) for name in (
