@@ -1,5 +1,39 @@
 #include "altscreen_present_fixture.h"
 
+/* Texture rows and columns actually sampled, in stream pixels. */
+static void show(int w, int h, float left, float top, float right, float bottom) {
+    presenter.src_width = w; presenter.src_height = h;
+    memset(video_uv, 0, sizeof(video_uv));
+    assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
+    assert(fabsf(video_uv[0] * w - left) < 0.01f && fabsf(video_uv[4] * w - left) < 0.01f);
+    assert(fabsf(video_uv[2] * w - right) < 0.01f && fabsf(video_uv[6] * w - right) < 0.01f);
+    assert(fabsf(video_uv[5] * h - top) < 0.01f && fabsf(video_uv[7] * h - top) < 0.01f);
+    assert(fabsf(video_uv[1] * h - bottom) < 0.01f && fabsf(video_uv[3] * h - bottom) < 0.01f);
+}
+static void test_android_auto_viewport(void) {
+    unsigned cached;
+    presenter.attr_uv = presenter.ds_attr_uv = 5;
+    /* CarPlay streams are all picture. */
+    show(1440, 542, 0, 0, 1440, 542); assert(active_program == 22);
+    show(1920, 720, 0, 0, 1920, 720); assert(active_program == 44);
+    assert(fabsf(dst_texel[0] * 1440 - 1.0f) < 1e-5f && fabsf(dst_texel[1] * 542 - 1.0f) < 1e-5f);
+    show(1792, 672, 0, 0, 1792, 672);
+    /* Wired Android Auto: one stream pixel per screen pixel, no filter. */
+    show(1920, 1080, 240, 269, 1680, 811); assert(active_program == 22);
+    /* Wireless: enlarged. */
+    show(1280, 720, 0, 120, 1280, 600); assert(active_program == 22);
+    /* On a smaller plane the filter steps by output pixels inside the picture. */
+    presenter.width = 960; presenter.height = 360;
+    show(1920, 1080, 240, 270, 1680, 810); assert(active_program == 44);
+    assert(fabsf(dst_texel[0] * 1920 - 1.5f) < 1e-4f && fabsf(dst_texel[1] * 1080 - 1.5f) < 1e-4f);
+    presenter.width = 1440; presenter.height = 542;
+    /* The Apple flight is not drawn over a cropped stream. */
+    presenter.transition_program = 33; presenter.transition_fbo = 44;
+    presenter.transition_pending = 1; cached = cache_draws;
+    show(1920, 1080, 240, 269, 1680, 811);
+    assert(!presenter.transition_active && !presenter.transition_pending && cache_draws == cached);
+    presenter.transition_program = 0;
+}
 int main(void) {
     GLuint texture = 77;
     EGLImageKHR image = (void *)3;
@@ -142,6 +176,8 @@ int main(void) {
     presenter.src_width = 1792; presenter.src_height = 672;
     assert(screen_egl_present_frame(&presenter, 0, 1024) == 0);
     assert(active_program == 44);
+
+    test_android_auto_viewport();
 
     pthread_mutex_destroy(&presenter.gl_lock);
     puts("altscreen_present_test: loader stops/joins, one-pass video, RGSS+CAS auto-select, no loader redraw, UV/lifetime barrier, reconnect PASS");

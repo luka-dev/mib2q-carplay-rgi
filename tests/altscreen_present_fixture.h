@@ -19,6 +19,7 @@ static unsigned recovery_intervals, recovery_destroyed;
 static _Atomic uint64_t fake_now_ns;
 static uint64_t finish_delay_ns, swap_delay_ns;
 static float first_loader_time = -1.0f;
+static float video_uv[8], dst_texel[2];
 
 static int test_clock_gettime(clockid_t clock_id, struct timespec *now) {
     uint64_t ns = fake_now_ns;
@@ -72,13 +73,13 @@ void glFinish(void) {
     if (fake_now_ns) fake_now_ns += finish_delay_ns;
 }
 void glViewport(GLint x,GLint y,GLsizei w,GLsizei h)
-{ assert(x == 0 && y == 0 && ((w == 1440 && h == 542) || (w == PRISM_CACHE_WIDTH && h == PRISM_CACHE_HEIGHT))); }
+{ assert(x == 0 && y == 0 && ((w == presenter.width && h == presenter.height) || (w == PRISM_CACHE_WIDTH && h == PRISM_CACHE_HEIGHT))); }
 void glDisable(GLenum c) { (void)c; }
 void glUniform1i(GLint l,GLint v) { (void)l;(void)v; }
 void glUniform1f(GLint l,GLfloat v) {
     if(active_program==11 && l==7 && first_loader_time<0.0f)first_loader_time=v;
 }
-void glUniform2f(GLint l,GLfloat x,GLfloat y) { (void)l;(void)x;(void)y; }
+void glUniform2f(GLint l,GLfloat x,GLfloat y) { (void)l; if (active_program == 44) { dst_texel[0]=x; dst_texel[1]=y; } }
 void glUniform4fv(GLint l,GLsizei count,const GLfloat *v)
 {
     assert(count==1 && v);
@@ -93,7 +94,7 @@ void glBindTexture(GLenum t,GLuint id) { (void)t;(void)id; }
 void glEnableVertexAttribArray(GLuint i) { (void)i; }
 void glDisableVertexAttribArray(GLuint i) { (void)i; }
 void glVertexAttribPointer(GLuint i,GLint n,GLenum t,GLboolean b,GLsizei s,const void *p)
-{ (void)i;(void)n;(void)t;(void)b;(void)s;assert(p); }
+{ (void)n;(void)t;(void)b;(void)s;assert(p); if (i == 5) memcpy(video_uv, p, sizeof(video_uv)); }
 void glDrawArrays(GLenum mode,GLint first,GLsizei count)
 {
     assert(first==0);
