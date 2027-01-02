@@ -12,6 +12,9 @@ from build_launch_candidate import ANCHOR, LAUNCH, OUT, RC_LOCAL, REQUIRED
 
 
 HERE = Path(__file__).resolve().parent
+if not RC_LOCAL.is_file():
+    print(f"SKIP (no unit rc.local at {RC_LOCAL})")
+    raise SystemExit(0)
 subprocess.run(["python3", str(HERE / "build_launch_candidate.py")], check=True)
 source = RC_LOCAL.read_text()
 candidate = (OUT / "rc.local.wireless.offline.sh").read_text()

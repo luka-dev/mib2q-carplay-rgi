@@ -138,7 +138,12 @@ jdk_candidates = [
 jdk = next((p for p in jdk_candidates if p and (p/'bin/javac').is_file()), None)
 if jdk is None:
     raise RuntimeError("No JDK 8 found; set JAVA8_HOME")
-cp=':'.join(map(str,[ROOT/'build/carplay_hook.jar',tools/'out/MU1316-final.jar',tools/'libs/org.osgi.framework-1.10.0.jar',tools/'libs/org.osgi.util.tracker-1.5.4.jar']))
+# Without a jxe2jar checkout, the committed stock classes serve the same purpose.
+stock = tools/'out/MU1316-final.jar'
+if not stock.is_file():
+    stock = ROOT/'java_stock/US_MU1316_lsd.jar'
+osgi = ROOT/'toolchain/java'
+cp=':'.join(map(str,[ROOT/'build/carplay_hook.jar',stock,osgi/'org.osgi.framework-1.10.0.jar',osgi/'org.osgi.util.tracker-1.5.4.jar']))
 subprocess.run([str(jdk/'bin/javac'),'-encoding','UTF-8','-cp',cp,'-d',str(BUILD),str(ROOT/'tests/ManeuverChainAudit.java'),str(BUILD/'NativeInputProbe.java')],check=True)
 result=subprocess.run([str(jdk/'bin/java'),'-Xverify:none','-cp',str(BUILD)+':'+cp,'NativeInputProbe',*map(str,frames)],check=True,text=True,capture_output=True)
 (BUILD/'native-input-result.txt').write_text(result.stdout)

@@ -17,7 +17,11 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL ($1): $2"; exit 1; }
 shells=
 for s in /bin/ksh /bin/mksh "$(command -v mksh 2>/dev/null)" /bin/sh; do [ -x "$s" ] && shells="$shells $s"; done
+tested=
 for sh in $shells; do
+    # stock_guard.sh needs base-N arithmetic, which pdksh on the unit has and dash does not
+    [ "$("$sh" -c 'echo $((16#4d))' 2>/dev/null)" = 77 ] || { echo "SKIP $sh (no base-N arithmetic)"; continue; }
+    tested="$tested $sh"
     # Truncated names and KR strings below are synthetic negative-test inputs,
     # not an inventory of real firmware releases.
     for case in MHI2Q_US_AUG22_P508:carplay_hook.jar MHI2Q_ER_AUG22_P509:carplay_hook.jar MHI2Q_JP_AUG22_P101:carplay_hook.jar \
@@ -173,4 +177,5 @@ EOF
         grep -qx "AUDIO_SPATIAL_ATMOS_MODE=passthrough" "$T/amp512-env" && grep -qx "AUDIO_UPMIX_PROFILE=clear_512" "$T/amp512-env" ||
         fail amp512-policy "external_512 did not derive full 5.1.2 Atmos + clear_512 policy"
 done
-echo "Firmware gates (Java variant by E2P region, verified trains, E2P train parse, amplifier coding):$shells PASS"
+[ -n "$tested" ] || fail "no shell" "install ksh or mksh"
+echo "Firmware gates (Java variant by E2P region, verified trains, E2P train parse, amplifier coding):$tested PASS"

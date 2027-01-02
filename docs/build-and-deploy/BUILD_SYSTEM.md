@@ -44,6 +44,7 @@ The BSP client libraries (`libscreen`, `libEGL`, `libGLESv2`, `libOmxCore`) expo
 | `scripts/apac_flags.sh` | — | — | The single source of the APAC compiler flags. The hook core and `apac_decoder/bench/build_qnx_bench.sh` both source it. |
 | `scripts/test_all.sh [--fast] [group ...]` | Entire repository (`checks`, `amp`, `hook`, `renderers`, `java`, `wireless`, `installer`) | — | Single-entry host test runner across C/C++, Rust, Java, Python, amp contract and installer E2E suites. `--fast` skips the long libFuzzer runs. |
 | `scripts/run_tests.sh` | `hook/`, `tests/` | — | Core hook & audio host tests (also invoked by `scripts/test_all.sh hook`). |
+| `.github/workflows/tests.yml` | — | — | Runs `scripts/test_all.sh --fast` on every push and pull request, one job per group. The runner has no unpacked firmware, QNX toolchain or jxe2jar output: tests that need them print `SKIP`, listed in the job summary. |
 
 ## 🔧 The hook build and its verify
 

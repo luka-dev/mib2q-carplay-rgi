@@ -164,11 +164,15 @@ openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:1024 \
     -out "$OUT/fm_rsa.pem" 2>/dev/null
 openssl req -new -x509 -key "$OUT/fm_rsa.pem" -subj "/CN=MHI2Q file MFi test" \
     -days 1 -sha256 -outform DER -out "$OUT/fm_rsa_cert.der" 2>/dev/null
-openssl pkey -in "$OUT/fm_rsa.pem" -outform DER -out "$OUT/fm_rsa_key.der" 2>/dev/null
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
-    -outform DER -out "$OUT/fm_ec2.der" 2>/dev/null
+    -out "$OUT/fm_ec2.pem" 2>/dev/null
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
-    -outform DER -out "$OUT/fm_rsa2048.der" 2>/dev/null
+    -out "$OUT/fm_rsa2048.pem" 2>/dev/null
+# OpenSSL 3.0 writes "-outform DER" keys as PKCS#1 or SEC1; ask for PKCS#8 explicitly.
+for key in rsa:rsa_key ec2:ec2 rsa2048:rsa2048; do
+    openssl pkcs8 -topk8 -nocrypt -in "$OUT/fm_${key%%:*}.pem" \
+        -outform DER -out "$OUT/fm_${key#*:}.der" 2>/dev/null
+done
 openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-384 \
     -out "$OUT/fm_ec384.pem" 2>/dev/null
 openssl req -new -x509 -key "$OUT/fm_ec384.pem" -subj "/CN=MHI2Q P-384 test" \
