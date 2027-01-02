@@ -13,6 +13,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail() { echo "FAIL ($1): $2"; exit 1; }
 
 { echo 'set -u'
+  sed -n '/^SWITCH=$/p;/^MADE=/p;/^activate()/,/^}/p;/^made()/p;/^current()/,/^}/p' "$SRC"
   sed -n '/^mode_for()/,/^}/p;/^count_char()/,/^}/p;/^backup_once()/,/^}/p;/^commit_patched()/,/^}/p;/^stock_text_src()/,/^}/p' "$SRC"
   sed -n "/^NCM_MARK=/p;/^same_text()/p" "$SRC"
   sed -n '/^ncm_known()/,/^}/p;/^ncm_lua()/,/^}/p;/^backup_from()/,/^}/p' "$SRC"

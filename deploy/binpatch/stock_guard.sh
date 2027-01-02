@@ -71,7 +71,7 @@ clean_leftovers() {
     for _d in $_a/root $_a/root/hooks $_a/root/hooks/mfi $_a/root/si-wireless $_a/eso/bin/apps $_a/eso/lib \
               $_a/eso/hmi/lsd/jars $_a/eso/hmi/lsd/images $_a/eso/hmi/lsd/images/HMIEarlyAppsEvoHigh \
               $_a/armle/lib/dll $_a/armle/usr/sbin $_e $_e/boot $_e/scripts $_e/eso/production $_e/acdb/mmx2_8064; do
-        for _l in $_d/*.carplay-new $_d/*.carplay-new.* $_d/*.carplay-chk $_d/*.carplay-prev8.* \
+        for _l in $_d/*.carplay-staged $_d/*.carplay-new $_d/*.carplay-new.* $_d/*.carplay-chk $_d/*.carplay-prev8.* \
                   $_d/*.carplay-stock.tmp.* $_d/*.carplay-stock.repair.* $_d/.carplay-stock-train.tmp.* \
                   $_d/*.carplay-tmp.* $_d/*.carplay-scaf.* $_d/*.carplay-clean.*; do
             [ -f "$_l" ] || continue
