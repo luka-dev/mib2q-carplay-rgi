@@ -62,6 +62,9 @@ if [ "${1:-}" = "--local" ]; then
     ifconfig uap0 > "$OUT/ifconfig_uap0.txt" 2>&1 || true
 
     HOOK_LOG=/tmp/carplay_hook.log
+    RENDER_LOG=/tmp/altscreen_render.log
+    RENDER_LINE0=0
+    [ -f "$RENDER_LOG" ] && RENDER_LINE0=$(wc -l < "$RENDER_LOG" 2>/dev/null || echo 0)
     W_LOG=/tmp/carplay_wireless.log
     HOOK_LINE0=0
     [ -f "$HOOK_LOG" ] && HOOK_LINE0=$(wc -l < "$HOOK_LOG" 2>/dev/null || echo 0)
@@ -101,7 +104,10 @@ if [ "${1:-}" = "--local" ]; then
     snap_wifi "$OUT/wifi_after.txt"
 
     if [ -f "$HOOK_LOG" ]; then
-        tail -n "+$((HOOK_LINE0 + 1))" "$HOOK_LOG" 2>/dev/null | grep -E '110 stats|111 pace|WMEDIA|WAUDIO|screen|jitter' > "$OUT/media_logs.txt" || true
+        tail -n "+$((HOOK_LINE0 + 1))" "$HOOK_LOG" 2>/dev/null | grep -E '110 stats|111 pace|111 sender|forward pace|WMEDIA|WAUDIO|screen|jitter' > "$OUT/media_logs.txt" || true
+    fi
+    if [ -f "$RENDER_LOG" ]; then
+        tail -n "+$((RENDER_LINE0 + 1))" "$RENDER_LOG" 2>/dev/null | grep -E 'altscreen_render.* timing ' > "$OUT/altscreen_render.txt" || true
     fi
     if [ -f "$W_LOG" ]; then
         tail -n "+$((W_LINE0 + 1))" "$W_LOG" 2>/dev/null > "$OUT/wireless_logs.txt" || true
