@@ -74,6 +74,15 @@ typedef struct {
  *   [45]     u8   progress_mode  (0=off, 1=on; legacy mode 2 has no phase, treated as off)
  */
 /* CMD_MANEUVER flags (in cr_cmd_t.flags) */
+/* Joined arrow (#232): the maneuver after the current one, drawn as part of the
+ * current arrow when the two come back to back.  Same layout as CMD_MANEUVER:
+ * flags byte BAP_GEOMETRY / SNAP_TO_ROAD, payload[0..41] icon, direction, exit
+ * angle, driving side and junction angles; icon NONE = no joined pair.
+ *   [42] u8 icon, [43] i8 direction, [44..45] i16 exit angle (same units) of
+ *        the current maneuver it belongs to: a packet for another turn never joins.
+ * Old renderers ignore the command; CLEAR and disconnect drop the pair. */
+#define CMD_JOINED       0x0f
+
 #define MAN_FLAG_SET_PERSP    0x01    /* Set perspective after transition: payload[43] = 0 (2D) / 1 (3D) */
 #define MAN_FLAG_PROGRESS     0x02    /* Progress level/mode in payload[44..45] */
 #define MAN_FLAG_REFRESH      0x08    /* replace latest maneuver geometry, preserve transition */

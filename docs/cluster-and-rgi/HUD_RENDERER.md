@@ -61,6 +61,7 @@ Fixed 48-byte packets `{cmd, flags, payload[46]}`, integers big-endian. Java is 
 | `CMD_VISIBLE_AREA` | 0x08 | `[0..7]` x, y, w, h as BE u16 source pixels, top-left origin |
 | retired scene-road | 0x09…0x0b | lane-road experiment only |
 | `LANES_BEGIN/LANE/COMMIT` | 0x0c…0x0e | independent lane batch, see [Lane Guidance](LANE_GUIDANCE.md) |
+| `CMD_JOINED` | 0x0f | the maneuver after the current one, in the `CMD_MANEUVER` layout `[0..41]` (flags `BAP_GEOMETRY`, `SNAP_TO_ROAD`); `[42]` icon, `[43]` i8 direction, `[44..45]` i16 exit angle of the current maneuver it belongs to; icon 0 = no pair; see [Joined arrow](#joined-arrow) |
 
 | MANEUVER flag | Meaning |
 |---|---|
@@ -79,7 +80,7 @@ Renderer → Java events: `EVT_HEARTBEAT` 0x80 every 1 s (Java treats 5 s of sil
 
 After `9720844` "dirty" means "still needs publishing", not "changed in the last frame". `[code]`
 
-- `RendererServer` queue: 32 entries (`RendererServer.java:49`). Accepted MANEUVER and CLEAR are never evicted by progress; progress coalesces only after the last MANEUVER/CLEAR (never across an identity boundary), and a new maneuver carries its initial progress. Old viewport and lane snapshots are replaced by the newest. A fully critical queue returns failure and the worker retries after 500 ms (`RouteGuidance.java:63`); backpressure never drops a live socket.
+- `RendererServer` queue: 32 entries (`RendererServer.java:49`). Accepted MANEUVER and CLEAR are never evicted by progress; progress coalesces only after the last MANEUVER/CLEAR (never across an identity boundary), and a new maneuver carries its initial progress. Old viewport, lane and joined-arrow snapshots are replaced by the newest. A fully critical queue returns failure and the worker retries after 500 ms (`RouteGuidance.java:63`); backpressure never drops a live socket.
 - The geometry cache updates only on a successful enqueue, so an accepted geometry is not replayed as a second camera travel. A HUD or enqueue failure keeps its flags until a retry succeeds; a following distance-only frame does not erase a pending maneuver; the worker can replay the cached snapshot without new iOS activity.
 - Losing the peer resets readiness; a new session gets a primer plus the cached snapshot. First entry to ctx 80 needs a successful publish **and** a ready frame; on peer loss ctx 81 returns. A temporary BAP error does not hide an already confirmed view while the renderer lives.
 - Enqueue success is not hardware confirmation. There is no distributed HUD+VC atomic frame.
@@ -133,6 +134,25 @@ stateDiagram-v2
 
 Sources: `ARROW_PROGRESS_EXPERIMENT`, `SCENE_ENGINE`, `LANE_ROAD_EXPERIMENT`
 
+<a id="joined-arrow"></a>
+
+## 🧭 Joined arrow (Following Turn)
+
+Issue #232, from the review on #288. With **Following Turn** on (default off), when the turn after the current one comes straight after it, the cockpit arrow runs through both junctions as one route. Otherwise the normal arrow shows, unchanged. `[code]`
+
+- **When.** The gap between the two turns is at most 200 m, or the second turn comes at most 15 s after the first at `v`. `v` is the live wheel speed; until it is known, the route average (`distDestM / timeRemainingSeconds`), else 50 km/h; clamped to 4…31 m/s, so a known 0 gives the 4 m/s floor. The decision latches once per current/next pair (slot, version, route generation, source), so speed changes cannot make the arrow switch back and forth. A change in an exact gap of more than 20 % (a reroute) re-arms it. (`java_patch/com/luka/carplay/rgd/JoinedTurn.java`)
+- **Gap.** The first one found of:
+  1. `mDistance[next]` (iAP2 *DistanceBetweenManeuver*, `0x5202` TLV `0x05`);
+  2. that entry's display string and units (`m%u_distance_str` / `m%u_distance_units`, TLVs `0x06` / `0x07`). Apps that leave the number empty (Google Maps sends −1/0) may still send the string. The parser reads `0.3` + miles, `1,2 km`, `1,200 ft`, `1 200 m` and `½ mi`; the unit suffix (Latin or Cyrillic) is used when the units field is missing;
+  3. when the following entry is the final arrival (last in the list): `distDestM − distManeuverM`.
+
+  With none of them nothing joins: the gap is never guessed. Gaps from 2 and 3 are rounded by the app, so only a new pair re-arms their latch. Whether Google sends the string has not been confirmed on a car yet. "Then continue" (follow road, approach) never joins, and nothing joins during the far-straight preview (*Follow road when far*), where the arrow is a stand-in.
+- **Wire.** Java sends `CMD_JOINED` with the second maneuver's renderer mapping and the current maneuver it belongs to. The renderer joins only while that current maneuver is shown, outside a push and CLEAR. A drop (icon 0) follows when the pair ends, the setting is turned off, or a kept surface starts a new route; a failed send retries on the next update and never holds back maneuver delivery. A once-a-second tick on the RouteGuidance presentation worker re-evaluates the pair, because iOS may send nothing while the speed changes. The tick runs while the setting is on, and after it is turned off until the drop is accepted. Off sends no `CMD_JOINED` at all; an old renderer ignores the command. The HUD and BAP outputs are unchanged.
+- **Drawing.** The second maneuver's built-in painter is placed on the first one's exit line with a short connector. Both masks and the route share one transform, and the camera dollies and shifts so both junctions and the arrowhead (or the arrival flag, height included in 3D) fit the visible area above the lane panel. On the push into the first turn the camera glides to the second junction while the first fades out, then the normal commit makes the second turn the current maneuver. (`maneuver_render/maneuver.c`, `maneuver_render/main.c`)
+- **Pairs that keep the normal arrow.** `maneuver_render/joined_rule.h` refuses pairs that do not read as one route: an arrival or nothing as the first maneuver; nothing or *leave roundabout* (the same roundabout) as the second; any turn past 150°; and after a U-turn, a second maneuver that turns toward the car's own approach road (its arrow would lie on the blue lane), a roundabout or another U-turn. When the first maneuver doubles back (a U-turn or a turn of 120° or more), the second junction drops its side roads on the far side from its turn, because they point back across the first junction and read as one more crossing; its straight-on road stays. The rule is mirror-symmetric, so mirrored pairs and left-hand traffic get the same answer. It was set from a render of every first × second pair (11 × 18, both crops, 2D and 3D, plus edge cases); see #288.
+
+Not yet seen in a car: the 15 s / 200 m threshold in real traffic and the push handoff in motion. `[open]`
+
 ## ⚙️ Viewport and camera
 
 - Source size stays **328×181**: 180 content rows plus one ECC annotation row (`protocol.h:111-112`). Never fix placement by raising resolution, changing aspect/FOV or pulling the camera far back. `[code]`
@@ -170,7 +190,7 @@ All offline; none of these runs is an on-car proof of the current binaries (the 
 | `bash scripts/test_route_info.sh` | Java 1.4 build, presentation (1,363 checks), maneuver parity (957–977), stock BAP serializer, blink phases, viewport, parser |
 | `bash scripts/test_java_transports.sh` | loopback transport, backpressure, CLEAR ordering, 30 restarts |
 | `python3 scripts/check_local_protocols.py` | 38 Java/C protocol constant matches |
-| `bash scripts/test_maneuver_native.sh` | ASan/UBSan: all families, partial meshes, retraced paths, 40 Hz retargets, 200 Hz duplicates, 30/60 Hz equivalence, TCP FIN/RST, half-degrees, refresh, coalescing, NONE, ±160° lift |
+| `bash scripts/test_maneuver_native.sh` | ASan/UBSan: `CMD_JOINED` decoder and the joined-arrow pair rule over every matrix pair, mirrored and in left-hand traffic (`tests/joined_rule_test.c`); all families, partial meshes, retraced paths, 40 Hz retargets, 200 Hz duplicates, 30/60 Hz equivalence, TCP FIN/RST, half-degrees, refresh, coalescing, NONE, ±160° lift |
 | `make -C tools/maneuver-preview all test`, `capture.py`, `capture_lanes.py`, `test_lane_transport.py` | 32 scenes × 2 stages, 64 GPU stills, 10 camera/progress handoffs with exact settled endpoints and no recompilation during travel |
 | `python3 tests/test_rgd_native_contract.py` | real TLV parser + reset/slot writer + Java + stock BAP sender |
 | `bash scripts/build_renderers.sh`, `bash scripts/build_hook.sh`, `bash scripts/build_java.sh` | production ARM artefacts (ARM ELF, no emutls); 107 shipping classes at bytecode 48.0 |

@@ -28,4 +28,32 @@ static inline void cr_decode_maneuver(const cr_cmd_t *cmd, maneuver_state_t *out
     out->junction_angle_count = count;
     for (i = 0; i < count; i++) out->junction_angles[i] = CR_MAN_JUNC_ANGLE(p, i) * scale;
 }
+
+/* CMD_JOINED (#232): the following maneuver, and the current one it belongs to. */
+typedef struct {
+    maneuver_state_t next;
+    int first_icon, first_direction;
+    float first_exit_angle;
+} cr_joined_t;
+
+/* Returns 1 when the packet carries a pair. */
+static inline int cr_decode_joined(const cr_cmd_t *cmd, cr_joined_t *out) {
+    const uint8_t *p = cmd->payload;
+    float scale = (cmd->flags & MAN_FLAG_BAP_GEOMETRY) ? 0.5f : 1.0f;
+    memset(out, 0, sizeof(*out));
+    cr_decode_maneuver(cmd, &out->next);
+    out->first_icon = p[42];
+    out->first_direction = (int8_t)p[43];
+    out->first_exit_angle = (float)(int16_t)((p[44] << 8) | p[45]) * scale;
+    if (out->next.icon == ICON_NONE) memset(out, 0, sizeof(*out));
+    return out->next.icon != ICON_NONE;
+}
+
+/* The pair was sent for this current maneuver. */
+static inline int cr_joined_belongs(const cr_joined_t *j, const maneuver_state_t *current) {
+    return j->next.icon != ICON_NONE && current->icon == j->first_icon
+        && current->direction == j->first_direction
+        && current->exit_angle == j->first_exit_angle;
+}
+
 #endif

@@ -51,6 +51,25 @@ static int t_clock_gettime(clockid_t id, struct timespec *ts) {
 #include <stdio.h>
 #include <string.h>
 
+/* Joined arrow (#232): a pair belongs to the current maneuver it was sent for,
+ * and CLEAR drops it. */
+static int t_joined_clear(void) {
+    cr_cmd_t cmd;
+    maneuver_state_t cur;
+    int fails = 0;
+    memset(&cmd, 0, sizeof(cmd)); memset(&cur, 0, sizeof(cur));
+    cmd.cmd = CMD_JOINED; cmd.flags = MAN_FLAG_BAP_GEOMETRY;
+    cmd.payload[0] = ICON_TURN; cmd.payload[2] = 0xff; cmd.payload[3] = 0x4c;   /* -180 = left */
+    cmd.payload[42] = ICON_TURN; cmd.payload[44] = 0; cmd.payload[45] = 180;     /* 90 = right */
+    cur.icon = ICON_TURN; cur.exit_angle = 90;
+    if (!cr_decode_joined(&cmd, &g_joined)) { printf("joined: pair not decoded\n"); fails++; }
+    if (!cr_joined_belongs(&g_joined, &cur) || !cr_joined_pair_ok(&cur, &g_joined.next))
+        { printf("joined: right > left refused\n"); fails++; }
+    clear_maneuver();
+    if (g_joined.next.icon != ICON_NONE) { printf("joined: CLEAR kept the pair\n"); fails++; }
+    return fails;
+}
+
 /* ------------------------------------------------------------------ */
 /* Recording state                                                     */
 /* ------------------------------------------------------------------ */
@@ -208,13 +227,24 @@ void maneuver_draw(const maneuver_state_t *s, const maneuver_state_t *n) {
 }
 int maneuver_is_animating(void) { return 0; }
 int maneuver_is_debug(void) { return 0; }
-int maneuver_is_pushing(void) { return 0; }
+/* Pushes finish at once, except in the joined runs, which hold each push for a few
+ * calls so the render pass sees ENGINE_PUSHING. */
+static int t_slow_push, t_push_left;
+int maneuver_is_pushing(void) { return t_push_left > 0 ? t_push_left-- : 0; }
 int maneuver_needs_redraw(void) { return 0; }
 void maneuver_prepare_frame(const maneuver_state_t *s, const maneuver_state_t *n) { (void)s; (void)n; }
 void maneuver_set_scene_provider(const maneuver_scene_provider_t *p) { (void)p; }
 void maneuver_set_slide(float t) { (void)t; }
-void maneuver_start_push(void) {}
+void maneuver_start_push(void) { if (t_slow_push) t_push_left = 6; }
 void maneuver_toggle_debug(void) {}
+/* Joined arrow (#232): the sequences never join; the last request is recorded. */
+static int t_joined_showing, t_joined_pushes, t_joined_in_push;
+void maneuver_set_joined(const maneuver_state_t *f, const maneuver_state_t *s, float r) {
+    (void)f; (void)r;
+    t_joined_showing = s != NULL;
+    if (g_engine.phase == ENGINE_PUSHING) { t_joined_pushes++; if (s) t_joined_in_push++; }
+}
+int maneuver_joined_showing(void) { return t_joined_showing; }
 
 /* scenes / lane panel */
 cr_scene_t *cr_scene_create(void) { return (t_scene_toggle++ & 1) ? &t_scene_b : &t_scene_a; }
@@ -277,6 +307,20 @@ static void t_op(cr_cmd_t *c, char op) {
     case 'l': t_prog(c, CR_PROGRESS_BLINK_LOW, 0); break;
     case 'h': t_prog(c, CR_PROGRESS_BLINK_HIGH, 0); break;
     case 'o': t_prog(c, CR_PROGRESS_OFF, 16); break;
+    case 'S':                                            /* joined for a straight-on current */
+        memset(c, 0, sizeof(*c));
+        c->cmd = CMD_JOINED; c->flags = MAN_FLAG_BAP_GEOMETRY;
+        c->payload[0] = ICON_TURN; c->payload[2] = 0xFF; c->payload[3] = 0x4C;
+        c->payload[42] = ICON_APPROACH;                 /* direction 0, angle 0 */
+        break;
+    case 'J':                                            /* joined: maneuver 0 (right), then left */
+        memset(c, 0, sizeof(*c));
+        c->cmd = CMD_JOINED; c->flags = MAN_FLAG_BAP_GEOMETRY;
+        c->payload[0] = ICON_TURN; c->payload[1] = (uint8_t)0xFF;
+        c->payload[2] = 0xFF; c->payload[3] = 0x4C;     /* -180 half-degrees = left */
+        c->payload[42] = ICON_TURN; c->payload[43] = 1;
+        c->payload[44] = 0x00; c->payload[45] = 180;    /* 90 = maneuver 0 */
+        break;
     default:  memset(c, 0, sizeof(*c)); c->cmd = CMD_CLEAR; break;   /* 'C' */
     }
 }
@@ -356,6 +400,38 @@ static void t_run(const char *seq, int packing, const char *packing_name) {
         t_fail(seq, packing_name, "FRAME_READY not re-announced after last FRAME_CLEARED");
     else if (mans_after_clear == 1 && g_arrow.state != exp_state)
         t_fail(seq, packing_name, "arrow progress state differs from last MANEUVER/PROGRESS");
+}
+
+/* Joined arrow through the real loop: one command per frame; only the join is checked. */
+static void t_joined_run(const char *seq, int expect) {
+    int len = (int)strlen(seq), i;
+    char *argv[2];
+    memset(t_batches, 0, sizeof(t_batches));
+    for (i = 0; i < len; i++) { t_op(&t_batches[i].c[0], seq[i]); t_batches[i].n = 1; }
+    t_nb = len + T_TRAIL;
+    t_iter = t_cur = t_qpos = 0;
+    t_seq = t_last_clear_seq = t_last_ready_seq = t_ready_count = t_clear_count = 0;
+    t_alpha = 0.0f; t_draws = 0; t_draw_alpha = 0.0f;
+    memset(&t_draw_state, 0, sizeof(t_draw_state));
+    g_anim_prev_rendered = 0;
+    t_joined_showing = t_joined_pushes = t_joined_in_push = 0;
+    t_slow_push = 1; t_push_left = 0;
+    argv[0] = (char *)"maneuver_render"; argv[1] = NULL;
+    renderer_application_main(1, argv);
+    t_slow_push = 0; t_push_left = 0;
+    if (t_joined_in_push) {
+        t_failures++;
+        printf("maneuver_reroute_clear: REPRODUCED joined %s: joined during a push (maneuver.c owns the handoff)\n", seq);
+    }
+    if (strchr(seq, 'B') && !t_joined_pushes) {
+        t_failures++;
+        printf("maneuver_reroute_clear: REPRODUCED joined %s: the push was never rendered\n", seq);
+    }
+    if (t_joined_showing != expect) {
+        t_failures++;
+        printf("maneuver_reroute_clear: REPRODUCED joined %s: %s\n", seq,
+               expect ? "the pair for the current maneuver did not join" : "joined when it must not");
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -547,6 +623,18 @@ int main(void) {
     t_cap_run("captured-omitted-distance-cold/first-ever", "M", 0);
     t_failures += t_cap_failures;
     runs += 6;
+    if (t_joined_showing) { printf("joined: a sequence joined\n"); t_failures++; }
+    t_failures += t_joined_clear();
+    /* The pair joins only while it belongs to the current maneuver and nothing cleared it. */
+    t_joined_run("AJ", 1);      /* pair for the current maneuver */
+    t_joined_run("JA", 1);      /* pair ahead of its maneuver */
+    t_joined_run("AJC", 0);     /* CLEAR drops it */
+    t_joined_run("ACJ", 0);     /* a late pair after CLEAR, before the next maneuver */
+    t_joined_run("AJCA", 0);    /* the same maneuver again needs a new pair */
+    t_joined_run("AJB", 0);     /* another maneuver: the pair is not for it */
+    t_joined_run("AJBA", 1);    /* back to it: the kept pair matches again */
+    t_joined_run("ACS", 0);     /* a late straight-on pair must not join the cleared stub */
+    runs += 8;
 
     t_surface_run("window-lost-while-idle", 0, 0, 0);
     t_surface_run("window-lost-recreate-delayed", 3, 1, 1);

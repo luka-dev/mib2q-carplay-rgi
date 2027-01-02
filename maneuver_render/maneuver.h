@@ -100,6 +100,14 @@ void maneuver_start_push(void);       /* begin push-out (slide 1->2) */
 int  maneuver_is_pushing(void);       /* 1 while push-out running */
 void maneuver_commit_pushed_state(const maneuver_state_t *state);
 
+/* Joined arrow (#232): draw the current maneuver joined with the following
+ * turn (one arrow through both junctions). second=NULL turns it off. Call once
+ * per frame before maneuver_prepare_frame; reserve_px keeps the bottom rows
+ * (lane panel) clear. A push started while joined becomes a camera handoff. */
+void maneuver_set_joined(const maneuver_state_t *first, const maneuver_state_t *second,
+                         float reserve_px);
+int  maneuver_joined_showing(void);
+
 /* Debug overlay toggle. */
 void maneuver_toggle_debug(void);     /* toggle path debug overlay */
 int  maneuver_is_debug(void);         /* 1 if debug overlay active */

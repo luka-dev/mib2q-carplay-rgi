@@ -38,7 +38,8 @@ CLASSPATH="$PATCH_JAR:$STOCK_JAR:$OSGI_CP"
     "$PROJECT_DIR/tests/LaneGuidanceTransportTest.java" \
     "$PROJECT_DIR/tests/LaneGuidanceLifecycleTest.java" \
     "$PROJECT_DIR/tests/RgiDeliveryRecoveryTest.java" \
-    "$PROJECT_DIR/tests/RendererMapperDirectionTest.java"
+    "$PROJECT_DIR/tests/RendererMapperDirectionTest.java" \
+    "$PROJECT_DIR/tests/JoinedTurnTest.java"
 "$JDK_DIR/bin/javac" -encoding UTF-8 -cp "$CLASSPATH" -d "$TEST_DIR" \
     "$PROJECT_DIR/tests/NavigationStackTest.java"
 # No checkout resources or font files are visible through the working directory.
@@ -47,6 +48,7 @@ CLASSPATH="$PATCH_JAR:$STOCK_JAR:$OSGI_CP"
     com.luka.carplay.rgd.VCTextScrollTest ${VC_UNICODE_TEST_DIR:+"$VC_UNICODE_TEST_DIR"})
 "$JDK_DIR/bin/java" -cp "$TEST_DIR:$CLASSPATH" RouteInfoPresentationTest
 "$JDK_DIR/bin/java" -cp "$TEST_DIR:$CLASSPATH" RendererMapperDirectionTest
+"$JDK_DIR/bin/java" -cp "$TEST_DIR:$CLASSPATH" com.luka.carplay.rgd.JoinedTurnTest
 "$JDK_DIR/bin/java" -cp "$TEST_DIR:$CLASSPATH" RouteGuidanceDeltaTest
 # This probe loads additional IBM J9 classes reconstructed from the stock JXE.
 # Their invokespecial bytecode is rejected by the HotSpot verifier; disable it

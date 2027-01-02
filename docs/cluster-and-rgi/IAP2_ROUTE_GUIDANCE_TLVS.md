@@ -57,7 +57,7 @@ ManeuverUpdate is fully covered: our `MAN_TLV_*` match Apple `ACCNav_MIUpdate_*`
 | 0x02 | ManeuverDescription |
 | 0x03 | ManeuverType |
 | 0x04 | AfterManeuverRoadName |
-| 0x05 / 0x06 / 0x07 | DistanceBetweenManeuver / DisplayString / DisplayUnits |
+| 0x05 / 0x06 / 0x07 | DistanceBetweenManeuver / DisplayString / DisplayUnits (Java reads the string and units only as the [joined arrow](HUD_RENDERER.md#joined-arrow) gap fallback when the number is missing) |
 | 0x08 | DrivingSide |
 | 0x09 | JunctionType |
 | 0x0A | JunctionElementAngle |

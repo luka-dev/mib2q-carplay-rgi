@@ -82,6 +82,8 @@ void render_circle(float cx, float cy, float radius, float thickness, int segmen
 
 /* Toggle perspective on/off. enabled=0 -> flat (no perspective). */
 void render_set_perspective(int enabled);
+/* The perspective target set above (0 flat, 1 perspective). */
+int render_get_perspective(void);
 
 /* Debug grid: colored checkerboard + red popup crop outline. */
 void render_set_debug_grid(int on);
@@ -115,6 +117,10 @@ void render_set_content_framing(float x,float y,float dolly);
 void render_reset_content_offset(void);
 void render_get_content_framing(float *x,float *y,float *dolly);
 void render_build_framing_matrix(float out[16],float aspect,float dolly);
+/* Joined arrow (#232): extra framing (source-pixel shift + dolly) applied on
+ * top of the lane framing, and a camera matrix for fitting a posed view. */
+void render_set_joined_framing(float x,float y,float dolly);
+void render_build_camera_matrix(float out[16],float aspect,float pan_x,float pan_y,float rot,float dolly);
 
 /* Select the shading preset used by subsequent 3D geometry draws. */
 void render_set_material(render_material_t material);

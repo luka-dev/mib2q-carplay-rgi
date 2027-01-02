@@ -63,7 +63,7 @@ public final class ManeuverFieldArrivalTest {
     }
     private static final class Renderer extends RendererServer {
         int icon = -1, direction, angle, writes, failures, progressLevel, progressMode, progressState;
-        int progressOnFollow;
+        int progressOnFollow, joins;
         int[] junctionAngles;
         boolean snapToRoad;
         public boolean isReady() { return true; }
@@ -72,6 +72,12 @@ public final class ManeuverFieldArrivalTest {
         public boolean everConnected() { return true; }
         public boolean sendVisibleArea(int x, int y, int w, int h) { return true; }
         boolean sendLaneGuidance(LaneGuidanceSnapshot lanes) { return true; }
+        JoinedTurn lastJoined;
+        boolean joinedFails;
+        boolean sendJoined(JoinedTurn joined) {
+            if (joinedFails) return false;
+            joins++; lastJoined = joined; return true;
+        }
         public boolean sendProgress(int level, int mode, int state) {
             if (icon == RendererMapper.ICON_APPROACH && mode != 0) progressOnFollow++;
             progressLevel = level; progressMode = mode; progressState = state; return true;
@@ -121,6 +127,7 @@ public final class ManeuverFieldArrivalTest {
             m.setAccessible(true); m.invoke(rg);
         }
         void close() throws Exception {
+            check(renderer.joins == 0, "Following Turn is off by default: no CMD_JOINED may be sent");
             set(rg, RouteGuidance.class, "running", Boolean.FALSE);
             Thread blink = (Thread) field(BAPBridge.class, "actionBlinkThread").get(bridge);
             bridge.onStop();
@@ -901,8 +908,55 @@ public final class ManeuverFieldArrivalTest {
         AltScreenModule.setFarHold(false);
         com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
     }
+    /* #232: turning Following Turn off mid-route must drop a joined pair on the next
+     * worker tick, without waiting for an iOS delta; turning it on must wake the worker. */
+    private static void joinedTurnSettingChange() throws Exception {
+        Fixture f = new Fixture();
+        Class<?> ui = com.luka.carplay.connectivity.CarPlaySettingsUi.class;
+        Object rgiWas = field(ui, "currentRgiEnabled").get(null);
+        Object joinedWas = field(ui, "currentJoinedTurn").get(null);
+        set(null, ui, "currentRgiEnabled", com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_ENABLED_ON);
+        set(null, ui, "currentJoinedTurn", com.luka.carplay.connectivity.CarPlaySettingsUi.JOINED_TURN_OFF);
+        check(!com.luka.carplay.connectivity.CarPlaySettingsUi.getJoinedTurn(), "Off reads as off");
+        RendererMapper.Mapping a = new RendererMapper.Mapping(), b = new RendererMapper.Mapping();
+        a.icon = b.icon = RendererMapper.ICON_TURN; a.exitAngle = 180; b.exitAngle = -180;
+        JoinedTurn shown = new JoinedTurn(a, b);
+        check(shown.joined(), "fixture pair must be joined");
+        set(f.bridge, BAPBridge.class, "lastJoinedManeuver", ManeuverPresentation.NONE);
+        set(f.bridge, BAPBridge.class, "lastCrJoined", shown);
+        set(f.bridge, BAPBridge.class, "crJoinedMaySend", Boolean.TRUE);
+        /* A failed drop keeps ticking so it is retried. */
+        f.renderer.joinedFails = true;
+        check(f.bridge.tickRendererJoined(f.state) == BAPBridge.JOINED_TICK_MS, "a failed drop must retry on the next tick");
+        f.renderer.joinedFails = false;
+        check(f.bridge.tickRendererJoined(f.state) == -1L, "after the drop the tick must stop while Off");
+        check(f.renderer.joins == 1 && f.renderer.lastJoined != null && !f.renderer.lastJoined.joined(),
+            "Off mid-route must send exactly one drop");
+        check(f.bridge.tickRendererJoined(f.state) == -1L && f.renderer.joins == 1, "nothing more to send while Off");
+        /* On again: selecting it wakes the presentation worker. */
+        set(null, RouteGuidance.class, "activeInstance", f.rg);
+        Object lock = field(RouteGuidance.class, "presentationLock").get(f.rg);
+        synchronized (lock) { set(f.rg, RouteGuidance.class, "presentationWake", Boolean.FALSE); }
+        com.luka.carplay.connectivity.CarPlaySettingsUi.selectJoinedTurn(com.luka.carplay.connectivity.CarPlaySettingsUi.JOINED_TURN_ON);
+        synchronized (lock) {
+            check(Boolean.TRUE.equals(field(RouteGuidance.class, "presentationWake").get(f.rg)),
+                "selecting Following Turn must wake the presentation worker");
+        }
+        check(com.luka.carplay.connectivity.CarPlaySettingsUi.getJoinedTurn(), "On reads as on");
+        check(f.bridge.tickRendererJoined(f.state) == BAPBridge.JOINED_TICK_MS, "the tick must run again while On");
+        check(f.renderer.joins == 1, "no pair, nothing new to send");
+        set(null, ui, "currentRgiEnabled", com.luka.carplay.connectivity.CarPlaySettingsUi.RGI_ENABLED_OFF);
+        check(!com.luka.carplay.connectivity.CarPlaySettingsUi.getJoinedTurn(), "Route Guidance off turns it off");
+        set(null, RouteGuidance.class, "activeInstance", null);
+        set(null, ui, "currentJoinedTurn", joinedWas);
+        set(null, ui, "currentRgiEnabled", rgiWas);
+        f.renderer.joins = 0;
+        f.close();
+    }
+
     public static void main(String[] args) throws Exception {
         Log.setLevel(-1);
+        joinedTurnSettingChange();
         sourceStacks();
         missingJunction();
         farStraightTransition();

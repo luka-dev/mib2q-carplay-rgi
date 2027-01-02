@@ -10,6 +10,7 @@
  *   7. Turn Preview       (3-choice: Always next turn | Straight arrow when far | Hidden -> KEY_RGI_FAR 1006, rgi_far=0|1|2)
  *   8. Preview Timing     (3-choice: Early | Medium | Late -> KEY_RGI_FAR_TIMING 1026, rgi_far_timing=0|1|2)
  *   8. Cockpit Turn Card  (2-choice: Always visible | Auto-hide when far -> KEY_RGI_VC 1007, rgi_vc=0|1)
+ *   9. Following Turn     (checkbox -> KEY_JOINED_TURN 1054, joined_turn=0|1; joined arrow for close turn pairs, #232)
  * Each row carries a native MMI Infoline hint shown on focus.
  *
  * Stored in the stock HMI persistence (IStorageAccess, namespace 1009) and flushed
@@ -122,6 +123,8 @@ public final class CarPlaySettingsUi {
     private static final int KEY_CURSOR_PHYSICAL_CLICK = 1048;
     private static final int KEY_CURSOR_DOUBLE_TAP     = 1049;
     /* 1050 reserved (formerly KEY_TOUCHPAD_TYPE; touchpad geometry is auto-detected via KbdService). */
+    /* 1051..1053 are taken by open pull request #255. */
+    private static final int KEY_JOINED_TURN      = 1054;
 
     /* Return-to-Sound navigation when CarPlay settings was opened from Sound (HMIToneEvoHigh). */
     private static final int EVENT_HK_RETURN = 1741; // SMEventSystem.HK_RETURN (verified US MU1316 + CN MU1003)
@@ -192,6 +195,11 @@ public final class CarPlaySettingsUi {
     public static final int RGI_FAR_TIMING_LATE = 2;
     public static final int RGI_FAR_TIMING_DEFAULT = RGI_FAR_TIMING_MEDIUM;
 
+    /* Following Turn (#232): joins a close turn pair into one cockpit arrow. Off by default. */
+    public static final int JOINED_TURN_OFF = 0;
+    public static final int JOINED_TURN_ON = 1;
+    public static final int JOINED_TURN_DEFAULT = JOINED_TURN_OFF;
+
     public static final int DEST_SHARING_AUDI_NAV = 0;
     public static final int DEST_SHARING_STAY_CARPLAY = 1;
     public static final int DEST_SHARING_DEFAULT = DEST_SHARING_AUDI_NAV;
@@ -251,6 +259,7 @@ public final class CarPlaySettingsUi {
     public static final int MODEL_CURSOR_PHYSICAL_CLICK = 2500528;     // module 25, index 528
     public static final int MODEL_CURSOR_DOUBLE_TAP     = 2500529;     // module 25, index 529
     /* 2500530 reserved (formerly MODEL_TOUCHPAD_TYPE). */
+    public static final int MODEL_JOINED_TURN           = 2500534;     // module 25, index 534 (531..533: open PR #255; 530 reserved)
 
     private static final int INDEX_SPATIAL          = MODEL_SPATIAL % 100000;
     private static final int INDEX_UPMIX            = MODEL_UPMIX % 100000;
@@ -273,6 +282,7 @@ public final class CarPlaySettingsUi {
     private static final int INDEX_WIRED_REMINDER_ONLY   = MODEL_WIRED_REMINDER_ONLY % 100000;
     private static final int INDEX_CURSOR_PHYSICAL_CLICK = MODEL_CURSOR_PHYSICAL_CLICK % 100000;
     private static final int INDEX_CURSOR_DOUBLE_TAP     = MODEL_CURSOR_DOUBLE_TAP % 100000;
+    private static final int INDEX_JOINED_TURN           = MODEL_JOINED_TURN % 100000;
 
     /* Stock ConnectivityModelBank WLAN switches (identical across US/EU/CN jars).
      * Not added to EXTRA_MODELS — already registered in ConnectivityModelBank.modelIDs. */
@@ -315,6 +325,8 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_CURSOR_PHYSICAL_CLICK = 2509953;
     private static final int INTERNAL_ID_CURSOR_DOUBLE_TAP     = 2509954;
     /* 2509955 reserved (formerly INTERNAL_ID_TOUCHPAD_TYPE). */
+    /* 2509955..2509958 are taken by open pull requests (#198, #255). */
+    private static final int INTERNAL_ID_JOINED_TURN           = 2509959;
     private static final int INTERNAL_ID_SEC_CONNECTION   = 2509930;
     private static final int INTERNAL_ID_SEC_AUDIO        = 2509931;
     private static final int INTERNAL_ID_SEC_CLUSTER      = 2509932;
@@ -322,7 +334,7 @@ public final class CarPlaySettingsUi {
     private static final int INTERNAL_ID_SEC_TOUCHPAD     = 2509934;
     private static final int INTERNAL_ID_SEC_BUTTONS      = 2509935;
 
-    // HMIConnectivityEvoHigh string table slots 1500..1603 (text ids 2501500..2501603)
+    // HMIConnectivityEvoHigh string table slots 1500..1605 (text ids 2501500..2501605)
     public static final int TEXT_TITLE                  = 2501500;
     public static final int TEXT_SPATIAL                = 2501501;
     public static final int TEXT_SPATIAL_HINT           = 2501502;
@@ -427,7 +439,9 @@ public final class CarPlaySettingsUi {
     public static final int TEXT_CURSOR_DOUBLE_TAP_HINT       = 2501601;
     public static final int TEXT_WIRELESS_SSID_HIDDEN_WARN    = 2501602;
     public static final int TEXT_WLAN_SSID_HIDDEN_POPUP       = 2501603;
-    private static final int TEXT_LAST                        = TEXT_WLAN_SSID_HIDDEN_POPUP;
+    public static final int TEXT_JOINED_TURN                  = 2501604;
+    public static final int TEXT_JOINED_TURN_HINT             = 2501605;
+    private static final int TEXT_LAST                        = TEXT_JOINED_TURN_HINT;
 
     /* Rows and choices in ConsoleKeyCarPlay.KEY_* / ACTION_* order; Off shares the UpMix text. */
     private static final int[] KEY_LABEL_TEXTS = new int[]{
@@ -540,7 +554,9 @@ public final class CarPlaySettingsUi {
         "Double-Tap to Click",
         "Double-tap the touchpad to click under the cursor",
         "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
-        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay."
+        "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay.",
+        "Following Turn",
+        "Join two close turns into one cockpit arrow"
     };
 
     private static final int[] SUBMENU_BITMAPS = new int[]{39, 39, 39, 39};
@@ -558,6 +574,7 @@ public final class CarPlaySettingsUi {
     private static volatile ChoiceModel altLayoutModel;
     private static volatile ChoiceModel altMapViewModel;
     private static volatile ChoiceModel altScaleModel;
+    private static volatile ChoiceModel joinedTurnModel;
     private static volatile ChoiceModel rgiEnabledModel;
     private static volatile ChoiceModel rgiFarModel;
     private static volatile ChoiceModel rgiFarTimingModel;
@@ -582,6 +599,7 @@ public final class CarPlaySettingsUi {
     private static volatile MenuItemController rgiFarMenuItem;
     private static volatile MenuItemController rgiFarTimingMenuItem;
     private static volatile MenuItemController wirelessCarPlayMenuItem;
+    private static volatile MenuItemController joinedTurnMenuItem;
     private static volatile MenuItemController wifiInternetMenuItem;
     private static volatile MenuItemController cursorSpeedMenuItem;
     private static volatile MenuItemController cursorPhysicalClickMenuItem;
@@ -598,6 +616,7 @@ public final class CarPlaySettingsUi {
     private static volatile int pendingRgiEnabled      = RGI_ENABLED_DEFAULT;
     private static volatile int pendingRgiFar          = RGI_FAR_DEFAULT;
     private static volatile int pendingRgiFarTiming    = RGI_FAR_TIMING_DEFAULT;
+    private static volatile int pendingJoinedTurn      = JOINED_TURN_DEFAULT;
     private static volatile int pendingDestSharing     = DEST_SHARING_DEFAULT;
     private static volatile int pendingWirelessCarPlay = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int pendingUsbCarPlay      = USB_CARPLAY_DEFAULT;
@@ -619,6 +638,7 @@ public final class CarPlaySettingsUi {
     private static volatile int currentRgiEnabled         = RGI_ENABLED_DEFAULT;
     private static volatile int currentRgiFar             = RGI_FAR_DEFAULT;
     private static volatile int currentRgiFarTiming       = RGI_FAR_TIMING_DEFAULT;
+    private static volatile int currentJoinedTurn         = JOINED_TURN_DEFAULT;
     private static volatile int currentDestSharing        = DEST_SHARING_DEFAULT;
     private static volatile int currentWirelessCarPlay    = WIRELESS_CARPLAY_DEFAULT;
     private static volatile int currentUsbCarPlay         = USB_CARPLAY_DEFAULT;
@@ -813,6 +833,11 @@ public final class CarPlaySettingsUi {
         return currentRgiFarTiming;
     }
 
+    /** Following Turn: join close turn pairs into one arrow. False unless Route Guidance is on. */
+    public static boolean getJoinedTurn() {
+        return currentRgiEnabled == RGI_ENABLED_ON && currentJoinedTurn == JOINED_TURN_ON;
+    }
+
     public static int getDestSharingMode() {
         return currentDestSharing;
     }
@@ -946,6 +971,7 @@ public final class CarPlaySettingsUi {
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_ENABLED);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR);
                 FlushValuesDict.register(NAMESPACE, KEY_RGI_FAR_TIMING);
+                FlushValuesDict.register(NAMESPACE, KEY_JOINED_TURN);
                 FlushValuesDict.register(NAMESPACE, KEY_DEST_SHARING);
                 FlushValuesDict.register(NAMESPACE, KEY_SOUND_PROCESSING);
                 FlushValuesDict.register(NAMESPACE, KEY_WIRELESS_CARPLAY);
@@ -987,6 +1013,7 @@ public final class CarPlaySettingsUi {
             currentRgiEnabled = readBounded(KEY_RGI_ENABLED, RGI_ENABLED_DEFAULT, 0, 1);
             currentRgiFar = readBounded(KEY_RGI_FAR, RGI_FAR_DEFAULT, 0, 2);
             currentRgiFarTiming = readBounded(KEY_RGI_FAR_TIMING, RGI_FAR_TIMING_DEFAULT, 0, 2);
+            currentJoinedTurn = readBounded(KEY_JOINED_TURN, JOINED_TURN_DEFAULT, 0, 1);
             currentDestSharing = readBounded(KEY_DEST_SHARING, DEST_SHARING_DEFAULT, 0, 1);
             currentWirelessCarPlay = readBounded(KEY_WIRELESS_CARPLAY, WIRELESS_CARPLAY_DEFAULT, 0, 1);
             wirelessCarPlayLoaded = true;
@@ -1022,6 +1049,7 @@ public final class CarPlaySettingsUi {
             showRgiEnabled(currentRgiEnabled);
             showRgiFar(currentRgiFar);
             showRgiFarTiming(currentRgiFarTiming);
+            showJoinedTurn(currentJoinedTurn);
             showDestSharing(currentDestSharing);
             showWirelessCarPlay(currentWirelessCarPlay);
             showUsbCarPlay(currentUsbCarPlay);
@@ -1053,6 +1081,7 @@ public final class CarPlaySettingsUi {
                 + ", alt_url=" + currentAltUrl + ", alt_layout=" + currentAltLayout
                 + ", alt_map_view=" + currentAltMapView + ", alt_scale=" + currentAltScale
                 + ", rgi=" + currentRgiEnabled + ", rgi_far=" + currentRgiFar
+                + ", joined_turn=" + currentJoinedTurn
                 + ", keys=" + formatKeyActions(keyActions) + ", key_hold=" + currentKeyHold
                 + ", touchpad_mode=" + (currentTouchpadMode == TOUCHPAD_MODE_CURSOR ? "cursor" : "dpad")
                 + ", cursor_speed=" + currentCursorSpeed
@@ -1170,6 +1199,20 @@ public final class CarPlaySettingsUi {
         syncMenuEnabledStates();
         RouteGuidance.onRgiSettingsChanged();
         Log.i(TAG, "selected rgi_far " + mode);
+    }
+
+    /** The user toggled Following Turn (0=Off, 1=On). */
+    public static void selectJoinedTurn(int on) {
+        if (on != JOINED_TURN_OFF && on != JOINED_TURN_ON) return;
+        currentJoinedTurn = on;
+        pendingJoinedTurn = on;
+        storeKey(KEY_JOINED_TURN, on);
+        Log.i(TAG, "selected joined_turn " + on);
+        /* Wake the presentation worker so the arrow joins or splits now, not at the next
+         * iOS delta (its tick also stops while the setting is off). Like the other RGI
+         * settings this goes through a presentation check, which replays the cached
+         * BAP snapshot; that replay is idempotent. */
+        RouteGuidance.onRgiSettingsChanged();
     }
 
     /** The user picked Preview Timing (0=Early, 1=Medium, 2=Late). */
@@ -1378,6 +1421,8 @@ public final class CarPlaySettingsUi {
             if (farItem != null) farItem.setEnabled(rgiOn);
             MenuItemController timingItem = rgiFarTimingMenuItem;
             if (timingItem != null) timingItem.setEnabled(rgiOn && currentRgiFar != RGI_FAR_NEXT);
+            MenuItemController joinedItem = joinedTurnMenuItem;
+            if (joinedItem != null) joinedItem.setEnabled(rgiOn);
             boolean cursorOn = (currentTouchpadMode == TOUCHPAD_MODE_CURSOR);
             MenuItemController speedItem = cursorSpeedMenuItem;
             if (speedItem != null) speedItem.setEnabled(cursorOn);
@@ -1611,6 +1656,15 @@ public final class CarPlaySettingsUi {
         } catch (Throwable t) { /* UI mirror only */ }
     }
 
+    public static void showJoinedTurn(int on) {
+        try {
+            int v = on != 0 ? JOINED_TURN_ON : JOINED_TURN_OFF;
+            pendingJoinedTurn = v;
+            ChoiceModel m = joinedTurnModel;
+            if (m != null) m.setValue(v);
+        } catch (Throwable t) { /* UI mirror only */ }
+    }
+
     public static void showRgiFarTiming(int timing) {
         try {
             int v = (timing < RGI_FAR_TIMING_EARLY || timing > RGI_FAR_TIMING_LATE)
@@ -1723,6 +1777,7 @@ public final class CarPlaySettingsUi {
         private static final int[] EXTRA_MODELS = new int[]{
             MODEL_SPATIAL, MODEL_UPMIX, MODEL_ALTSCREEN, MODEL_ALT_URL,
             MODEL_ALT_LAYOUT, MODEL_ALT_MAP_VIEW, MODEL_ALT_SCALE, MODEL_RGI_ENABLED, MODEL_RGI_FAR, MODEL_RGI_FAR_TIMING,
+            MODEL_JOINED_TURN,
             MODEL_DEST_SHARING,
             MODEL_WIRELESS_CARPLAY, MODEL_USB_CARPLAY,
             MODEL_TOUCHPAD_MODE, MODEL_WIFI_INTERNET, MODEL_WIRED_REMINDER_ONLY, MODEL_CURSOR_SPEED,
@@ -1733,7 +1788,7 @@ public final class CarPlaySettingsUi {
         };
 
         Bank() {
-            int need = INDEX_CURSOR_DOUBLE_TAP + 1;
+            int need = Math.max(INDEX_CURSOR_DOUBLE_TAP, INDEX_JOINED_TURN) + 1;
             if (this.models.length < need) {
                 HMIModel[] grown = new HMIModel[need];
                 System.arraycopy(this.models, 0, grown, 0, this.models.length);
@@ -1869,6 +1924,23 @@ public final class CarPlaySettingsUi {
                 m.setValue(pendingAltScale);
                 this.models[i] = m;
                 altScaleModel = m;
+                return;
+            }
+            if (i == INDEX_JOINED_TURN) {
+                if (this.models[i] != null) return;
+                final ChoiceModel m = new ChoiceModel(MODEL_JOINED_TURN);
+                m.setChoiceListener(new DefaultChoiceListener() {
+                    public void itemSelected(int id, int value, int unused, int terminal) {
+                        try {
+                            int v = value != 0 ? 1 : 0;
+                            m.setValue(v);
+                            selectJoinedTurn(v);
+                        } catch (Throwable t) { /* never into the HMI thread */ }
+                    }
+                });
+                m.setValue(pendingJoinedTurn);
+                this.models[i] = m;
+                joinedTurnModel = m;
                 return;
             }
             if (i == INDEX_RGI_ENABLED) {
@@ -2914,6 +2986,12 @@ public final class CarPlaySettingsUi {
             registerScreenView(screen, MODEL_RGI_FAR_TIMING, rgiFarTimingItem);
             menu.addWithPosition(rgiFarTimingItem, pos++);
             rgiFarTimingMenuItem = rgiFarTimingItem;
+
+            MenuItemController joinedTurnItem = createCheckboxItem(terminal, MODEL_JOINED_TURN,
+                TEXT_JOINED_TURN, TEXT_JOINED_TURN_HINT, INTERNAL_ID_JOINED_TURN);
+            registerScreenView(screen, MODEL_JOINED_TURN, joinedTurnItem);
+            menu.addWithPosition(joinedTurnItem, pos++);
+            joinedTurnMenuItem = joinedTurnItem;
 
             MenuItemController destSharingItem = createComboItem(terminal, MODEL_DEST_SHARING,
                 TEXT_DEST_SHARING, new int[]{TEXT_DEST_SHARING_AUDI_NAV, TEXT_DEST_SHARING_CARPLAY},

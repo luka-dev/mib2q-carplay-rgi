@@ -178,6 +178,17 @@ public final class VehicleDataModule implements Module {
         }
     }
 
+    /** Live wheel speed in cm/s: a sample fresher than 1 s, else 0 while DSI reports
+     *  standstill (the speed stream may only report changes), else -1 (unknown). */
+    int freshSpeedCms() {
+        synchronized (state) {
+            if (!running) return -1;
+            long age = System.currentTimeMillis() - speedAt;
+            if (speedCms >= 0 && age >= 0 && age <= SPEED_FRESH_MS) return speedCms;
+            return standstill ? 0 : -1;
+        }
+    }
+
     private void sendLoop() {
         int loggedValid = -1;
         long nextLog = 0;

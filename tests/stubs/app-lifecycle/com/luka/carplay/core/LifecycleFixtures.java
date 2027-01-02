@@ -54,6 +54,7 @@ final class SteeringWheelInputModule extends LifecycleTestModule { SteeringWheel
 final class VehicleDataModule extends LifecycleTestModule {
     VehicleDataModule() { super(3); }
     boolean moving() { return false; }
+    int freshSpeedCms() { return -1; }
 }
 final class DestinationSharingModule extends LifecycleTestModule { DestinationSharingModule() { super(4); } }
 final class AltscreenControlServer { static void start() { } }

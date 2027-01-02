@@ -112,6 +112,7 @@ valid queued state. See [Input commands](../altscreen-and-video/ALTSCREEN_INPUT_
 | 1043 | `alt_map_view` | 0 Complementary (`showsInstruments`), 1 Synchronized; fourth byte of `CMD_ALT_CFG` |
 | 1044 | `alt_scale` | 0 Standard (`1440×542`), 1 Medium (`1792×672`), 2 Compact (`1920×720`); fifth byte of `CMD_ALT_CFG` |
 | 1045–1046 | `SoundProcessingProfiles` | Centre management for CarPlay 5.1 and 5.1.2 respectively. Stored 1 Off, 2 On, absent defaults to On. |
+| 1054 | `joined_turn` | Following Turn: 0 Off, 1 On (joined arrow for close turn pairs); Java route-guidance policy, sent to the renderer as `CMD_JOINED` (#232) |
 
 `CMD_ALT_CFG 0x011B` is **five bytes**: `[enable, url_mode, layout, map_view, scale]`; the native handler rejects payloads shorter than five bytes. RGI policy also invokes Java module callbacks; do not invent a separate native command for it. `spa_settings_reload()` restores audio boot values, while AltScreen reads its own fields. See [current audio controls](../audio/STEREO_TO_5_1_UPMIX.md#mmi-level), [CarPlaySettingsUi.java](../../java_patch/com/luka/carplay/connectivity/CarPlaySettingsUi.java), [SoundProcessingProfiles.java](../../java_patch/com/luka/carplay/tone/SoundProcessingProfiles.java) and `cfg_on_cmd` in [altscreen_hook.c](../../hook/altscreen/altscreen_hook.c). **[code]**
 

@@ -15,8 +15,10 @@
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
+#include <stdlib.h>
 #include "render.h"
 #include "maneuver.h"
+#include "joined_rule.h"
 #include "route_path.h"
 #include "visual_style.h"
 
@@ -161,6 +163,18 @@ static int   g_tip_morph_active = 0; /* 1 when morph animation is running */
 #define TIP_MORPH_SPEED  0.07f       /* per frame (~0.5s at 30fps) */
 static int   g_flag_active = 0;      /* 1 when showing arrived icon (flag animating) */
 static int   g_masks_only_mode = 0;   /* append masks without composite/route draw */
+/* Joined-arrow mask overrides (only set while painting a joined pair):
+ * the first junction drops its active-exit fade, the second junction starts its
+ * entry road at the connector instead of fading back over the first junction. */
+static int   g_mask_no_exit_fade = 0;
+static int   g_mask_entry_trim = 0;   /* second junction: entry road starts at g_mask_entry_y */
+static float g_mask_entry_y = 0.0f;
+#define ENTRY_Y      (g_mask_entry_trim ? g_mask_entry_y : SHAFT_BOT)
+#define ENTRY_FADE_Y (g_mask_entry_trim ? g_mask_entry_y : SHAFT_BOT - FADE_LEN)
+static void joined_prepare_frame(int combined);
+static void joined_on_push(void);
+static void joined_reset(void);
+static int  joined_needs_redraw(void);
 static int   g_combined_window_active = 0;
 static float g_combined_start_tail_dist = 0.0f;
 static float g_combined_start_head_dist = 0.0f;
@@ -280,7 +294,8 @@ int maneuver_is_animating(void) {
 
 int maneuver_needs_redraw(void) {
     return g_route_animating || g_flag_active || g_cam_settle_active
-        || g_light_settle_active || (g_tip_morph_active && g_tip_morph_t < 1.0f);
+        || g_light_settle_active || (g_tip_morph_active && g_tip_morph_t < 1.0f)
+        || joined_needs_redraw();
 }
 
 int maneuver_is_presentationally_settled(void) {
@@ -297,6 +312,7 @@ void maneuver_set_slide(float t) {
     g_route_animating = 0;
     g_flag_active = 0;
     g_tip_morph_active = 0;
+    joined_reset();
     clear_combined_transition();
     clear_camera_settle();
     clear_light_settle();
@@ -316,6 +332,7 @@ void maneuver_start_push(void) {
     clear_camera_settle();
     clear_light_settle();
     g_camera_prepared_this_frame = 0;
+    joined_on_push();
 }
 
 int maneuver_is_pushing(void) {
@@ -849,6 +866,7 @@ void maneuver_prepare_frame(const maneuver_state_t *s, const maneuver_state_t *n
     int combined = (next_state != NULL && maneuver_is_pushing());
 
     g_camera_prepared_this_frame = 0;
+    render_set_joined_framing(0.0f, 0.0f, 0.0f);
 
     if (s == NULL)
         return;
@@ -867,6 +885,7 @@ void maneuver_prepare_frame(const maneuver_state_t *s, const maneuver_state_t *n
         { float e = maneuver_elevation(s); rpath_set_elevation(e, e); }
         g_camera_prepared_this_frame = 1;
     }
+    joined_prepare_frame(combined);
 
 }
 
@@ -1625,8 +1644,10 @@ static void draw_approach(const float *side_angles, int side_count) {
             accepted[n_accepted++] = deg;
     }
 
-    fades[n_fades++] = (fade_road_t){0, SHAFT_BOT, 0, SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f};
-    fades[n_fades++] = (fade_road_t){0, SIDE_TOP, 0, SIDE_TOP + FADE_LEN, SIDE_T, 1.0f};
+    float fwd_top = SIDE_TOP;
+    fades[n_fades++] = (fade_road_t){0, ENTRY_Y, 0, ENTRY_FADE_Y, SIDE_T, 1.0f};
+    if (!g_mask_no_exit_fade)
+        fades[n_fades++] = (fade_road_t){0, SIDE_TOP, 0, SIDE_TOP + FADE_LEN, SIDE_T, 1.0f};
     for (i = 0; i < n_accepted; i++) {
         float rad = accepted[i] * (float)M_PI / 180.0f;
         float sx = ROAD_LEN * sinf(rad), sy = ROAD_LEN * cosf(rad);
@@ -1639,7 +1660,7 @@ static void draw_approach(const float *side_angles, int side_count) {
 
     render_begin_outline_mask();
     draw_fading_roads_batch(fades, n_fades);
-    render_thick_line(0, SHAFT_BOT, 0, SIDE_TOP, OL_T, WHITE);
+    render_thick_line(0, ENTRY_Y, 0, fwd_top, OL_T, WHITE);
     for (i = 0; i < n_accepted; i++) {
         float rad = accepted[i] * (float)M_PI / 180.0f;
         float sx = ROAD_LEN * sinf(rad), sy = ROAD_LEN * cosf(rad);
@@ -1648,7 +1669,7 @@ static void draw_approach(const float *side_angles, int side_count) {
     if (n_accepted > 0)
         render_disc(0, 0, OL_T * 0.5f, JOINT_SEG, WHITE);
 
-    render_thick_line(0, SHAFT_BOT, 0, SIDE_TOP, SIDE_T, SIDE);
+    render_thick_line(0, ENTRY_Y, 0, fwd_top, SIDE_T, SIDE);
     for (i = 0; i < n_accepted; i++) {
         float rad = accepted[i] * (float)M_PI / 180.0f;
         float sx = ROAD_LEN * sinf(rad), sy = ROAD_LEN * cosf(rad);
@@ -1720,10 +1741,12 @@ static void draw_turn(float angle_deg, const float *side_angles, int side_count)
             accepted[n_accepted++] = deg;
     }
 
+    float entry_bot = ENTRY_Y;
     if (fwd)
         fades[n_fades++] = (fade_road_t){0, SIDE_TOP, 0, SIDE_TOP + FADE_LEN, SIDE_T, 1.0f};
-    fades[n_fades++] = (fade_road_t){0, SHAFT_BOT, 0, SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f};
-    if (active_has_own_stub)
+    if (!g_mask_entry_trim)
+        fades[n_fades++] = (fade_road_t){0, ENTRY_Y, 0, ENTRY_FADE_Y, SIDE_T, 1.0f};
+    if (active_has_own_stub && !g_mask_no_exit_fade)
         fades[n_fades++] = (fade_road_t){stub_x, stub_y, fade_x, fade_y, SIDE_T, 1.0f};
     for (i = 0; i < n_accepted; i++) {
         float rad = accepted[i] * (float)M_PI / 180.0f;
@@ -1739,7 +1762,7 @@ static void draw_turn(float angle_deg, const float *side_angles, int side_count)
     draw_fading_roads_batch(fades, n_fades);
     if (fwd)
         render_thick_line(0, 0, 0, SIDE_TOP, OL_T, WHITE);
-    render_thick_line(0, SHAFT_BOT, 0, 0, OL_T, WHITE);
+    render_thick_line(0, entry_bot, 0, 0, OL_T, WHITE);
     if (active_has_own_stub)
         render_thick_line(0, 0, stub_x, stub_y, OL_T, WHITE);
     for (i = 0; i < n_accepted; i++) {
@@ -1751,7 +1774,7 @@ static void draw_turn(float angle_deg, const float *side_angles, int side_count)
 
     if (fwd)
         render_thick_line(0, 0, 0, SIDE_TOP, SIDE_T, SIDE);
-    render_thick_line(0, SHAFT_BOT, 0, 0, SIDE_T, SIDE);
+    render_thick_line(0, entry_bot, 0, 0, SIDE_T, SIDE);
     if (active_has_own_stub)
         render_thick_line(0, 0, stub_x, stub_y, SIDE_T, SIDE);
     for (i = 0; i < n_accepted; i++) {
@@ -1792,21 +1815,21 @@ static void draw_uturn(int go_left) {
     float top_y   = UTURN_TOP;
     float arrow_y = UTURN_ARROW;
     fade_road_t fades[2] = {
-        {enter_x, SHAFT_BOT, enter_x, SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f},
-        {exit_x,  SHAFT_BOT, exit_x,  SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f}
+        {enter_x, ENTRY_Y, enter_x, ENTRY_FADE_Y, SIDE_T, 1.0f},
+        {exit_x, ENTRY_Y, exit_x, ENTRY_FADE_Y, SIDE_T, 1.0f}
     };
 
     render_set_raised(0);
 
     render_begin_outline_mask();
     draw_fading_roads_batch(fades, 2);
-    render_thick_line(enter_x, SHAFT_BOT, enter_x, top_y, OL_T, WHITE);
+    render_thick_line(enter_x, ENTRY_Y, enter_x, top_y, OL_T, WHITE);
     render_arc(0, top_y, UTURN_GAP, OL_T, 0, (float)M_PI, UTURN_SEG, WHITE);
-    render_thick_line(exit_x, top_y, exit_x, SHAFT_BOT, OL_T, WHITE);
+    render_thick_line(exit_x, top_y, exit_x, ENTRY_Y, OL_T, WHITE);
 
-    render_thick_line(enter_x, SHAFT_BOT, enter_x, top_y, SIDE_T, SIDE);
+    render_thick_line(enter_x, ENTRY_Y, enter_x, top_y, SIDE_T, SIDE);
     render_arc(0, top_y, UTURN_GAP, SIDE_T, 0, (float)M_PI, UTURN_SEG, SIDE);
-    render_thick_line(exit_x, top_y, exit_x, SHAFT_BOT, SIDE_T, SIDE);
+    render_thick_line(exit_x, top_y, exit_x, ENTRY_Y, SIDE_T, SIDE);
     render_disc(exit_x, top_y, SIDE_T * 0.5f, JOINT_SEG, SIDE);
     render_disc(enter_x, top_y, SIDE_T * 0.5f, JOINT_SEG, SIDE);
     render_end_outline_mask();
@@ -1987,8 +2010,8 @@ static void draw_roundabout(float exit_angle_deg, int driving_side,
 
     fade_road_t fades[MAX_JUNCTION_ANGLES + 2];
     int n_fades = 0;
-    fades[n_fades++] = (fade_road_t){0, SHAFT_BOT, 0, SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f};
-    if (!exit_dup) {
+    fades[n_fades++] = (fade_road_t){0, ENTRY_Y, 0, ENTRY_FADE_Y, SIDE_T, 1.0f};
+    if (!exit_dup && !g_mask_no_exit_fade) {
         float ef_x0 = cx + (ring_r + stub) * cosf(exit_rad);
         float ef_y0 = cy + (ring_r + stub) * sinf(exit_rad);
         float ef_x1 = cx + (ring_r + stub + stub_fade) * cosf(exit_rad);
@@ -2010,7 +2033,7 @@ static void draw_roundabout(float exit_angle_deg, int driving_side,
     /* === ROAD MASK (fades -> solid outlines -> solid fills) === */
     render_begin_outline_mask();
     draw_fading_roads_batch(fades, n_fades);
-    render_rect(-ring_ol * 0.5f, SHAFT_BOT, ring_ol, entry_top - SHAFT_BOT, WHITE);
+    render_rect(-ring_ol * 0.5f, ENTRY_Y, ring_ol, entry_top - ENTRY_Y, WHITE);
     if (!exit_dup)
         render_thick_line(ex0_x, ex0_y, ex_ol_x, ex_ol_y, exit_ol, WHITE);
     for (i = 0; i < n_sides; i++) {
@@ -2026,7 +2049,7 @@ static void draw_roundabout(float exit_angle_deg, int driving_side,
 
     {
         float side_t = SIDE_T;
-        render_rect(-side_t * 0.5f, SHAFT_BOT, side_t, entry_top - SHAFT_BOT, SIDE);
+        render_rect(-side_t * 0.5f, ENTRY_Y, side_t, entry_top - ENTRY_Y, SIDE);
         render_disc(0, entry_top, side_t * 0.5f, JOINT_SEG, SIDE);
         if (!exit_dup) {
             render_thick_line(ex0_x, ex0_y, ex_ol_x, ex_ol_y, exit_w, SIDE);
@@ -2108,15 +2131,15 @@ static void draw_arrived(int dir) {
     render_begin_outline_mask();
     /* Fading shaft extension first so it never overwrites solid curb/fill */
     {
-        fade_road_t fade = {0, SHAFT_BOT, 0, SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f};
+        fade_road_t fade = {0, ENTRY_Y, 0, ENTRY_FADE_Y, SIDE_T, 1.0f};
         draw_fading_roads_batch(&fade, 1);
     }
     /* Outline pass — road shaft + outer ring + inner circle (white disc) */
-    render_thick_line(0, SHAFT_BOT, 0, ARRIVE_ROAD_TOP, OL_T, WHITE);
+    render_thick_line(0, ENTRY_Y, 0, ARRIVE_ROAD_TOP, OL_T, WHITE);
     render_circle(0, ARRIVE_CENTER_Y, ARRIVE_OUTER_R, OL_W, ARRIVE_SEG, WHITE);
     render_disc(0, ARRIVE_CENTER_Y, ARRIVE_INNER_R, ARRIVE_SEG, WHITE);
     /* Fill pass — road grey + inner circle grey (leaves OL_W white border) */
-    render_thick_line(0, SHAFT_BOT, 0, ARRIVE_ROAD_TOP, SIDE_T, SIDE);
+    render_thick_line(0, ENTRY_Y, 0, ARRIVE_ROAD_TOP, SIDE_T, SIDE);
     render_disc(0, ARRIVE_ROAD_TOP, SIDE_T * 0.5f, ARRIVE_SEG, SIDE);
     render_disc(0, ARRIVE_CENTER_Y, ARRIVE_INNER_R - OL_W, ARRIVE_SEG, SIDE);
     render_end_outline_mask();
@@ -2154,25 +2177,26 @@ static void draw_exit(int go_left, int through_road) {
     fade_road_t fades[3];
     int n_fades = 0;
 
-    fades[n_fades++] = (fade_road_t){0, SHAFT_BOT, 0, SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f};
+    fades[n_fades++] = (fade_road_t){0, ENTRY_Y, 0, ENTRY_FADE_Y, SIDE_T, 1.0f};
     if (through_road)
         fades[n_fades++] = (fade_road_t){0, SIDE_TOP, 0, SIDE_TOP + FADE_LEN, SIDE_T, 1.0f};
-    fades[n_fades++] = (fade_road_t){shift, SIDE_TOP, shift, SIDE_TOP + FADE_LEN, SIDE_T, 1.0f};
+    if (!g_mask_no_exit_fade)
+        fades[n_fades++] = (fade_road_t){shift, SIDE_TOP, shift, SIDE_TOP + FADE_LEN, SIDE_T, 1.0f};
 
     render_set_raised(0);
 
     render_begin_outline_mask();
     draw_fading_roads_batch(fades, n_fades);
     /* Outline -- white, OL_T */
-    if (through_road) render_thick_line(0, SHAFT_BOT, 0, SIDE_TOP, OL_T, WHITE);
-    render_thick_line(0, SHAFT_BOT, 0, bend_lo, OL_T, WHITE);
+    if (through_road) render_thick_line(0, ENTRY_Y, 0, SIDE_TOP, OL_T, WHITE);
+    render_thick_line(0, ENTRY_Y, 0, bend_lo, OL_T, WHITE);
     render_thick_line(0, bend_lo, shift, bend_hi, OL_T, WHITE);
     render_disc(0, bend_lo, OL_T * 0.5f, JOINT_SEG, WHITE);
     render_disc(shift, bend_hi, OL_T * 0.5f, JOINT_SEG, WHITE);
     render_thick_line(shift, bend_hi, shift, SIDE_TOP, OL_T, WHITE);
     /* Fill -- grey, SIDE_T (overwrites interior) */
-    if (through_road) render_thick_line(0, SHAFT_BOT, 0, SIDE_TOP, SIDE_T, SIDE);
-    render_thick_line(0, SHAFT_BOT, 0, bend_lo, SIDE_T, SIDE);
+    if (through_road) render_thick_line(0, ENTRY_Y, 0, SIDE_TOP, SIDE_T, SIDE);
+    render_thick_line(0, ENTRY_Y, 0, bend_lo, SIDE_T, SIDE);
     render_thick_line(0, bend_lo, shift, bend_hi, SIDE_T, SIDE);
     render_disc(0, bend_lo, SIDE_T * 0.5f, JOINT_SEG, SIDE);
     render_disc(shift, bend_hi, SIDE_T * 0.5f, JOINT_SEG, SIDE);
@@ -2208,9 +2232,9 @@ static void draw_merge(int go_right) {
     float bend_lo = MERGE_BEND_LO;
     float bend_hi = BEND_HI;
     fade_road_t fades[3] = {
-        {0, SHAFT_BOT, 0, SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f},
-        {0, SIDE_TOP,  0, SIDE_TOP + FADE_LEN,  SIDE_T, 1.0f},
-        {start_x, SHAFT_BOT, start_x, SHAFT_BOT - FADE_LEN, SIDE_T, 1.0f}
+        {0, ENTRY_Y, 0, ENTRY_FADE_Y, SIDE_T, 1.0f},
+        {0, SIDE_TOP,  0, SIDE_TOP + (g_mask_no_exit_fade ? 0.0f : FADE_LEN),  SIDE_T, 1.0f},
+        {start_x, ENTRY_Y, start_x, ENTRY_FADE_Y, SIDE_T, 1.0f}
     };
 
     render_set_raised(0);
@@ -2218,15 +2242,15 @@ static void draw_merge(int go_right) {
     render_begin_outline_mask();
     draw_fading_roads_batch(fades, 3);
     /* Outline -- white, OL_T */
-    render_thick_line(0, SHAFT_BOT, 0, SIDE_TOP, OL_T, WHITE);
-    render_thick_line(start_x, SHAFT_BOT, start_x, bend_lo, OL_T, WHITE);
+    render_thick_line(0, ENTRY_Y, 0, SIDE_TOP, OL_T, WHITE);
+    render_thick_line(start_x, ENTRY_Y, start_x, bend_lo, OL_T, WHITE);
     render_thick_line(start_x, bend_lo, 0, bend_hi, OL_T, WHITE);
     render_disc(start_x, bend_lo, OL_T * 0.5f, JOINT_SEG, WHITE);
     render_disc(0, bend_hi, OL_T * 0.5f, JOINT_SEG, WHITE);
     render_thick_line(0, bend_hi, 0, SHAFT_TOP, OL_T, WHITE);
     /* Fill -- grey, SIDE_T (overwrites interior) */
-    render_thick_line(0, SHAFT_BOT, 0, SIDE_TOP, SIDE_T, SIDE);
-    render_thick_line(start_x, SHAFT_BOT, start_x, bend_lo, SIDE_T, SIDE);
+    render_thick_line(0, ENTRY_Y, 0, SIDE_TOP, SIDE_T, SIDE);
+    render_thick_line(start_x, ENTRY_Y, start_x, bend_lo, SIDE_T, SIDE);
     render_thick_line(start_x, bend_lo, 0, bend_hi, SIDE_T, SIDE);
     render_disc(start_x, bend_lo, SIDE_T * 0.5f, JOINT_SEG, SIDE);
     render_disc(0, bend_hi, SIDE_T * 0.5f, JOINT_SEG, SIDE);
@@ -2262,7 +2286,7 @@ static void draw_roundabout_departure(int side) {
         float width = pass ? SIDE_T : OL_T;
         float color[] = { WHITE };
         if (pass) { float side[] = { SIDE }; memcpy(color, side, sizeof(color)); }
-        render_thick_line(0, SHAFT_BOT, 0, d.cy, width, color[0], color[1], color[2], color[3]);
+        render_thick_line(0, ENTRY_Y, 0, d.cy, width, color[0], color[1], color[2], color[3]);
         render_arc(d.cx, d.cy, d.r, width, 0, (float)M_PI, RAB_RING_SEG, color[0], color[1], color[2], color[3]);
         render_thick_line(d.x0, d.y0,
             d.tip_x + 0.05f * cosf(d.heading), d.tip_y + 0.05f * sinf(d.heading), width, color[0], color[1], color[2], color[3]);
@@ -2297,6 +2321,641 @@ static void draw_supplied_scene(const maneuver_state_t *s,float tx,float ty,floa
     route_extrude_body();render_composite();route_draw_with_fade();
 }
 
+/* ================================================================
+ * Joined arrow (#232, review idea on #288)
+ *
+ * When Java sends the following turn as close (CMD_JOINED, for the current
+ * maneuver) and joined_rule.h accepts the pair, the main arrow runs
+ * through the first junction, a short connecting road and the second turn,
+ * ending in one arrowhead. Both junctions use the ordinary built-in mask
+ * painters and the same 2D rigid join the push transition uses (second
+ * maneuver placed on the first's exit line, masks via
+ * render_push_mask_transform, route via rpath_xform_append), only with a
+ * short connector instead of the two animation extensions. The camera is
+ * zoomed/shifted so both junctions fit the visible area.
+ *
+ *   join-in : head grows from the first arrow to the second, camera eases out
+ *   handoff : on the next push the camera glides to the second junction, the
+ *             first junction and the old route tail fade out, then the normal
+ *             commit makes the second turn the standalone current maneuver.
+ * ================================================================ */
+#define JOINED_LINK          0.20f          /* exit point -> second vertex */
+#define JOINED_IN_SPEED      (1.0f / 24.0f) /* ~0.8 s at 30 fps */
+#define JOINED_HANDOFF_SPEED (1.0f / 30.0f) /* ~1.0 s at 30 fps */
+#define JOINED_MARGIN        8.0f           /* source px around the fit */
+#define JOINED_POI_R         0.40f          /* road stub length kept on screen */
+#define JOINED_MAX_POI       160
+
+typedef struct { float tx, ty, rot, cos_r, sin_r; } joined_xf_t;
+
+static int   g_joined_req = 0;
+static maneuver_state_t g_joined_first, g_joined_second;
+static float g_joined_reserve = 0.0f;
+static int   g_joined_drawn = 0;
+static float g_join_in_t = 1.0f;
+static int   g_join_in_active = 0;
+static int   g_joined_handoff = 0;
+static float g_handoff_t = 0.0f;
+static maneuver_state_t g_handoff_first, g_handoff_second;
+static float g_joined_pose[6];   /* applied: pan x/y, rot, shift x/y, dolly */
+static float g_handoff_from[6];
+
+static float joined_link(void) { return JOINED_LINK; }
+
+/* Entry length of the second maneuver before its own geometry starts (its
+ * junction centre, ring, bend or circle); the connector ends there. */
+static float joined_entry_clear(const maneuver_state_t *b) {
+    switch (b->icon) {
+    case ICON_ROUNDABOUT: return -RAB_RING_R - SHAFT_BOT;
+    case ICON_ARRIVED: return (ARRIVE_CENTER_Y - ARRIVE_OUTER_R) - SHAFT_BOT;
+    case ICON_EXIT: case ICON_LANE_CHANGE: return BEND_LO - SHAFT_BOT;
+    case ICON_MERGE: return MERGE_BEND_LO - SHAFT_BOT;
+    case ICON_UTURN: return UTURN_TOP - SHAFT_BOT;
+    case ICON_ROUNDABOUT_EXIT: return roundabout_departure(b->driving_side).cy - SHAFT_BOT;
+    default: return -SHAFT_BOT;   /* turn, approach: the junction centre */
+    }
+}
+
+/* Second-local y where its entry road starts (the first maneuver's exit point). */
+static float joined_entry_y(const maneuver_state_t *b) {
+    return SHAFT_BOT + joined_entry_clear(b) - joined_link();
+}
+
+/* Where the connector starts. Straight on stops its own arrow just past the
+ * junction; joined, it runs the full road length so the first crossing stays
+ * visible and the second junction does not land on it. */
+static maneuver_exit_t joined_exit(const maneuver_state_t *first) {
+    maneuver_exit_t ex = maneuver_get_exit(first);
+    if (first->icon == ICON_APPROACH) ex.y = BLUE_LEN;
+    return ex;
+}
+
+static joined_xf_t joined_transform(const maneuver_state_t *first, const maneuver_state_t *second) {
+    maneuver_exit_t ex = joined_exit(first);
+    route_path_t bp;
+    maneuver_exit_t st;
+    joined_xf_t xf;
+    float off = joined_link() - joined_entry_clear(second);
+    float px = ex.x + cosf(ex.heading) * off, py = ex.y + sinf(ex.heading) * off;
+    maneuver_build_route(second, &bp);
+    st = route_path_get_start_pose(&bp);
+    xf.rot = ex.heading - st.heading;
+    xf.cos_r = cosf(xf.rot);
+    xf.sin_r = sinf(xf.rot);
+    xf.tx = px - (xf.cos_r * st.x - xf.sin_r * st.y);
+    xf.ty = py - (xf.sin_r * st.x + xf.cos_r * st.y);
+    return xf;
+}
+
+static void joined_pt(const joined_xf_t *xf, float x, float y, float *ox, float *oy) {
+    *ox = xf->cos_r * x - xf->sin_r * y + xf->tx;
+    *oy = xf->sin_r * x + xf->cos_r * y + xf->ty;
+}
+
+static int joined_pair_ok(const maneuver_state_t *a, const maneuver_state_t *b) {
+    return cr_joined_pair_ok(a, b);
+}
+
+/* Built-in painters only: the joined pair never uses the retained scene. */
+static void draw_builtin(const maneuver_state_t *st) {
+    switch (st->icon) {
+    case ICON_APPROACH: draw_approach(st->junction_angles, st->junction_angle_count); break;
+    case ICON_TURN: draw_turn((float)st->exit_angle, st->junction_angles, st->junction_angle_count); break;
+    case ICON_UTURN: {
+        int go_left = st->driving_side == 0;
+        if (st->direction != 0) go_left = st->direction < 0;
+        draw_uturn(go_left);
+    } break;
+    case ICON_MERGE: draw_merge(st->direction > 0); break;
+    case ICON_EXIT: draw_exit(st->direction < 0, 1); break;
+    case ICON_LANE_CHANGE: draw_exit(st->direction < 0, 0); break;
+    case ICON_ROUNDABOUT_EXIT: draw_roundabout_departure(st->driving_side); break;
+    case ICON_ROUNDABOUT:
+        draw_roundabout((float)st->exit_angle, st->driving_side, st->junction_angles,
+                        st->junction_angle_count, st->bap_geometry);
+        break;
+    case ICON_ARRIVED: draw_arrived(st->direction); break;
+    default: break;
+    }
+}
+
+/* First route up to its exit line, connector, then the second route.
+ * out_split: path length before the connector line (unextended). */
+static int build_joined_route(const maneuver_state_t *a, const maneuver_state_t *b,
+                              const joined_xf_t *xf, route_path_t *out, float *out_split) {
+    route_path_t second, rest, head;
+    float ax, ay, cx, cy;
+    int i, last_line;
+    maneuver_build_route(a, out);
+    maneuver_build_route(b, &second);
+    if (out->seg_count < 1 || second.seg_count < 1 || second.segs[0].type != RSEG_LINE) return 0;
+    last_line = out->segs[out->seg_count - 1].type == RSEG_LINE;
+    if (out_split) {
+        head = *out;
+        if (last_line) head.seg_count--;
+        rpath_densify(&head);
+        *out_split = head.seg_count > 0 ? head.total_length : 0.0f;
+    }
+    joined_pt(xf, second.segs[0].x1, second.segs[0].y1, &cx, &cy);
+    if (last_line) {
+        out->segs[out->seg_count - 1].x1 = cx;
+        out->segs[out->seg_count - 1].y1 = cy;
+    } else {
+        maneuver_exit_t ex = joined_exit(a);
+        rpath_add_line(out, ex.x, ex.y, cx, cy);
+    }
+    rest = second;
+    for (i = 1; i < second.seg_count; i++) rest.segs[i - 1] = second.segs[i];
+    rest.seg_count = second.seg_count - 1;
+    if (rest.seg_count > 0)
+        rpath_xform_append(out, &rest, xf->tx, xf->ty, xf->cos_r, xf->sin_r, xf->rot);
+    joined_pt(xf, second.arrow_x, second.arrow_y, &ax, &ay);
+    rpath_set_arrow(out, ax, ay, second.arrow_angle + xf->rot);
+    return 1;
+}
+
+static int joined_add_dir(float *px, float *py, int n, float cx, float cy, float deg, float r,
+                          const joined_xf_t *xf) {
+    float rad = deg * (float)M_PI / 180.0f;
+    float x = cx + r * sinf(rad), y = cy + r * cosf(rad);
+    if (n >= JOINED_MAX_POI) return n;
+    if (xf) joined_pt(xf, x, y, &px[n], &py[n]);
+    else { px[n] = x; py[n] = y; }
+    return n + 1;
+}
+
+/* Height above the road of each fit point (an upright flag); reset per fit. */
+static float g_joined_ph[JOINED_MAX_POI];
+
+static int joined_poi(float *px, float *py, int n, const joined_xf_t *xf, float x, float y) {
+    if (n >= JOINED_MAX_POI) return n;
+    g_joined_ph[n] = 0.0f;
+    if (xf) joined_pt(xf, x, y, &px[n], &py[n]);
+    else { px[n] = x; py[n] = y; }
+    return n + 1;
+}
+
+static void joined_flag_local(int dir, float *x, float *y) {
+    if (dir < 0) { *x = -ARRIVE_OUTER_R; *y = ARRIVE_CENTER_Y; }
+    else if (dir > 0) { *x = ARRIVE_OUTER_R; *y = ARRIVE_CENTER_Y; }
+    else { *x = 0.0f; *y = ARRIVE_CENTER_Y + ARRIVE_OUTER_R; }
+}
+
+/* Road stubs and outlines of one maneuver; first: also its entry. */
+static int joined_icon_pois(const maneuver_state_t *m, const joined_xf_t *xf, int first,
+                            float *px, float *py, int n) {
+    const float R = JOINED_POI_R, H = OL_T * 0.5f;
+    int i, k;
+    switch (m->icon) {
+    case ICON_TURN:
+    case ICON_APPROACH: {
+        float ang = m->icon == ICON_TURN ? (float)m->exit_angle : 0.0f;
+        if (first) n = joined_add_dir(px, py, n, 0, 0, 180.0f, R, xf);
+        n = joined_add_dir(px, py, n, 0, 0, ang, R, xf);
+        if (m->icon == ICON_APPROACH || has_forward_road(ang, m->junction_angles, m->junction_angle_count))
+            n = joined_add_dir(px, py, n, 0, 0, 0.0f, R, xf);
+        for (i = 0; i < m->junction_angle_count; i++)
+            n = joined_add_dir(px, py, n, 0, 0, m->junction_angles[i], R, xf);
+        for (k = 0; k < 4; k++)
+            n = joined_poi(px, py, n, xf, (k & 1) ? H : -H, (k & 2) ? H : -H);
+        break;
+    }
+    case ICON_ROUNDABOUT:
+    case ICON_ROUNDABOUT_EXIT: {
+        float cx = 0, cy = 0, r = RAB_RING_R + H;
+        if (m->icon == ICON_ROUNDABOUT_EXIT) {
+            roundabout_departure_t d = roundabout_departure(m->driving_side);
+            cx = d.cx; cy = d.cy; r = d.r + H;
+        }
+        for (k = 0; k < 12; k++) {
+            float t = (float)k * (float)M_PI / 6.0f;
+            n = joined_poi(px, py, n, xf, cx + r * cosf(t), cy + r * sinf(t));
+        }
+        if (m->icon == ICON_ROUNDABOUT)
+            for (i = 0; i < m->junction_angle_count; i++)
+                n = joined_add_dir(px, py, n, 0, 0, m->junction_angles[i], RAB_RING_R + 0.10f, xf);
+        if (first) n = joined_poi(px, py, n, xf, 0, -R);
+        break;
+    }
+    case ICON_UTURN: {
+        int go_left = m->driving_side == 0;
+        float enter_x, exit_x;
+        if (m->direction != 0) go_left = m->direction < 0;
+        enter_x = go_left ? UTURN_GAP : -UTURN_GAP;
+        exit_x = -enter_x;
+        n = joined_poi(px, py, n, xf, 0, UTURN_TOP + UTURN_GAP + H);
+        n = joined_poi(px, py, n, xf, enter_x + (enter_x > 0 ? H : -H), UTURN_TOP);
+        n = joined_poi(px, py, n, xf, exit_x + (exit_x > 0 ? H : -H), UTURN_TOP);
+        n = joined_poi(px, py, n, xf, exit_x, UTURN_ARROW - 0.10f);
+        if (first) n = joined_poi(px, py, n, xf, enter_x, -R);
+        break;
+    }
+    case ICON_EXIT:
+    case ICON_LANE_CHANGE: {
+        float shift = (m->direction < 0 ? -1.0f : 1.0f) * LANE_SHIFT;
+        if (first) n = joined_poi(px, py, n, xf, 0, -R);
+        if (m->icon == ICON_EXIT) n = joined_poi(px, py, n, xf, 0, R);
+        n = joined_poi(px, py, n, xf, shift + (shift > 0 ? H : -H), BEND_HI);
+        n = joined_poi(px, py, n, xf, shift, R);
+        break;
+    }
+    case ICON_MERGE: {
+        float start_x = (m->direction > 0 ? 1.0f : -1.0f) * -MERGE_OFFSET;
+        n = joined_poi(px, py, n, xf, 0, R);
+        n = joined_poi(px, py, n, xf, start_x + (start_x > 0 ? H : -H), MERGE_BEND_LO);
+        if (first) { n = joined_poi(px, py, n, xf, 0, -R); n = joined_poi(px, py, n, xf, start_x, -R); }
+        break;
+    }
+    case ICON_ARRIVED: {
+        float r = ARRIVE_OUTER_R + OL_W, fx, fy;
+        n = joined_poi(px, py, n, xf, -r, ARRIVE_CENTER_Y);
+        n = joined_poi(px, py, n, xf, r, ARRIVE_CENTER_Y);
+        n = joined_poi(px, py, n, xf, 0, ARRIVE_CENTER_Y + r);
+        joined_flag_local(m->direction, &fx, &fy);
+        {
+            /* render_sprite_flag: a 2*size quad, pole base at 0.88 of its height;
+             * upright in 3D, lying toward +y in 2D. */
+            float top = 0.88f * 2.0f * ARRIVE_FLAG_SZ;
+            float l = fx - 0.22f * 2.0f * ARRIVE_FLAG_SZ, r = l + 2.0f * ARRIVE_FLAG_SZ;
+            int persp = render_get_perspective();
+            int k0 = n;
+            n = joined_poi(px, py, n, xf, l, persp ? fy : fy + top);
+            n = joined_poi(px, py, n, xf, r, persp ? fy : fy + top);
+            if (persp) for (k = k0; k < n; k++) g_joined_ph[k] = top;
+            n = joined_poi(px, py, n, xf, l, fy);
+            n = joined_poi(px, py, n, xf, r, fy);
+        }
+        break;
+    }
+    default: break;
+    }
+    return n;
+}
+
+/* Points that must stay on screen, in first-maneuver coordinates: both
+ * maneuvers' roads, the joined route from the visible part of the first
+ * entry on, and the arrowhead. */
+static int joined_pois(const maneuver_state_t *a, const maneuver_state_t *b,
+                       const joined_xf_t *xf, float *px, float *py) {
+    static route_path_t path;
+    int n = 0, k;
+    n = joined_icon_pois(a, NULL, 1, px, py, n);
+    n = joined_icon_pois(b, xf, 0, px, py, n);
+    if (build_joined_route(a, b, xf, &path, NULL)) {
+        float s0, L;
+        rpath_densify(&path);
+        L = path.total_length;
+        s0 = ROAD_LEN - JOINED_POI_R;
+        for (k = 0; k <= 32 && L > s0; k++) {
+            float x, y;
+            rpath_sample(&path, (s0 + (L - s0) * (float)k / 32.0f) / L, &x, &y);
+            n = joined_poi(px, py, n, NULL, x, y);
+        }
+        if (b->icon != ICON_ARRIVED) {
+            float hx = cosf(path.arrow_angle), hy = sinf(path.arrow_angle);
+            float tip = HEAD_SZ * 1.15f, barb = SHAFT_T * 1.1f;
+            n = joined_poi(px, py, n, NULL, path.arrow_x + hx * tip, path.arrow_y + hy * tip);
+            n = joined_poi(px, py, n, NULL, path.arrow_x - hy * barb, path.arrow_y + hx * barb);
+            n = joined_poi(px, py, n, NULL, path.arrow_x + hy * barb, path.arrow_y - hx * barb);
+        }
+    }
+    return n;
+}
+
+static int joined_project(const float *m, float x, float h, float z, float *sx, float *sy) {
+    float w = m[3] * x + m[7] * h + m[11] * z + m[15];
+    if (!(w > 1e-6f)) return 0;
+    *sx = (1.0f + (m[0] * x + m[4] * h + m[8] * z + m[12]) / w) * 164.0f;
+    *sy = (1.0f - (m[1] * x + m[5] * h + m[9] * z + m[13]) / w) * 90.5f;
+    return 1;
+}
+
+/* Smallest dolly (then a screen shift) that fits every point in the visible
+ * area above any lane row. Rotation stays 0: the first junction keeps its
+ * usual orientation. */
+static void joined_fit(const maneuver_state_t *a, const maneuver_state_t *b, float out[6]) {
+    static maneuver_state_t ca, cb;
+    static float c_vis[6], c_out[6];
+    static int c_valid = 0;
+    cr_rect_t vis;
+    float key[6];
+    float px[JOINED_MAX_POI], py[JOINED_MAX_POI];
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, cx, cy, dolly;
+    joined_xf_t xf = joined_transform(a, b);
+    int n, i;
+
+    render_get_visible_area(NULL, &vis);
+    key[0] = vis.x; key[1] = vis.y; key[2] = vis.w; key[3] = vis.h; key[4] = g_joined_reserve;
+    key[5] = (float)render_get_perspective();
+    if (c_valid && !memcmp(&ca, a, sizeof(ca)) && !memcmp(&cb, b, sizeof(cb))
+            && !memcmp(c_vis, key, sizeof(key))) {
+        memcpy(out, c_out, sizeof(c_out));
+        return;
+    }
+    n = joined_pois(a, b, &xf, px, py);
+    for (i = 0; i < n; i++) {
+        if (px[i] < x0) x0 = px[i];
+        if (px[i] > x1) x1 = px[i];
+        if (py[i] < y0) y0 = py[i];
+        if (py[i] > y1) y1 = py[i];
+    }
+    /* Pan sideways only: a forward pan would bring the scene closer (bigger
+     * than the normal view) and a pure screen shift skews the far junction.
+     * Smallest dolly first; at each dolly the smallest pan toward the middle
+     * of the pair that fits, so the first junction stays where it usually is
+     * when the view is wide enough; then a vertical shift as close to 0. */
+    cx = 0.5f * (x0 + x1);
+    cy = 0.0f;
+    (void)y0; (void)y1;
+    {
+        float L = vis.x + JOINED_MARGIN, T = vis.y + JOINED_MARGIN;
+        float R = vis.x + vis.w - JOINED_MARGIN, B = vis.y + vis.h - g_joined_reserve - JOINED_MARGIN;
+        float best_dx = 0, best_dy = 0, best_pan = cx;
+        int fitted = 0, step;
+        for (dolly = 0.0f; dolly <= 3.0f && !fitted; dolly += 0.02f) {
+            for (step = 0; step <= 10 && !fitted; step++) {
+                float pan = cx * (float)step / 10.0f;
+                float m[16], s0 = 1e9f, t0 = 1e9f, s1 = -1e9f, t1 = -1e9f;
+                int ok = 1;
+                render_build_camera_matrix(m, 328.0f / 181.0f, pan, cy, 0.0f, dolly);
+                for (i = 0; i < n && ok; i++) {
+                    float sx, sy;
+                    ok = joined_project(m, px[i], g_joined_ph[i], py[i], &sx, &sy);
+                    if (sx < s0) s0 = sx;
+                    if (sx > s1) s1 = sx;
+                    if (sy < t0) t0 = sy;
+                    if (sy > t1) t1 = sy;
+                }
+                if (!ok) continue;
+                if (s0 >= L && s1 <= R && t1 - t0 <= B - T) {
+                    fitted = 1;
+                    best_pan = pan;
+                    best_dx = 0.0f;
+                    best_dy = fminf(fmaxf(0.0f, T - t0), B - t1);
+                    break;
+                }
+                best_pan = pan;
+                best_dx = 0.5f * (L + R) - 0.5f * (s0 + s1);
+                best_dy = 0.5f * (T + B) - 0.5f * (t0 + t1);
+            }
+            if (fitted) break;
+        }
+        if (dolly > 3.0f) dolly = 3.0f;
+        out[0] = best_pan; out[1] = cy; out[2] = 0.0f;
+        out[3] = best_dx; out[4] = best_dy; out[5] = dolly;
+    }
+    fprintf(stderr, "joined: fit vis=%.0f,%.0f %.0fx%.0f reserve=%.0f pan=%.3f,%.3f shift=%.1f,%.1f dolly=%.2f\n",
+            vis.x, vis.y, vis.w, vis.h, g_joined_reserve, out[0], out[1], out[3], out[4], out[5]);
+    ca = *a; cb = *b; memcpy(c_vis, key, sizeof(key)); memcpy(c_out, out, sizeof(c_out));
+    c_valid = 1;
+}
+
+static void joined_apply(const float pose[6]) {
+    memcpy(g_joined_pose, pose, sizeof(g_joined_pose));
+    render_set_joined_framing(pose[3], pose[4], pose[5]);
+    apply_camera_pose(pose[0], pose[1], pose[2]);
+}
+
+void maneuver_set_joined(const maneuver_state_t *first, const maneuver_state_t *second,
+                         float reserve_px) {
+    int req = joined_pair_ok(first, second);
+    if (req) {
+        if (!g_joined_drawn && !g_joined_handoff) {
+            g_join_in_t = 0.0f;
+            g_join_in_active = 1;
+        }
+        g_joined_first = *first;
+        g_joined_second = *second;
+        g_joined_second.junction_angle_count = cr_joined_prune_second(first, second,
+            g_joined_second.junction_angles, second->junction_angle_count);
+        g_joined_reserve = reserve_px;
+    }
+    g_joined_req = req;
+}
+
+int maneuver_joined_showing(void) {
+    return g_joined_req || g_joined_handoff;
+}
+
+/* Camera for the static/join-in scene: ease from the pose the normal engine
+ * chose (default or post-push settle) to the joined fit. */
+static void joined_prepare_static(void) {
+    float fit[6], pose[6], e;
+    joined_fit(&g_joined_first, &g_joined_second, fit);
+    e = g_join_in_active ? smooth01(g_join_in_t) : 1.0f;
+    pose[0] = g_man_cam_x + (fit[0] - g_man_cam_x) * e;
+    pose[1] = g_man_cam_y + (fit[1] - g_man_cam_y) * e;
+    pose[2] = lerp_angle(g_man_cam_rot, fit[2], e);
+    pose[3] = fit[3] * e;
+    pose[4] = fit[4] * e;
+    pose[5] = fit[5] * e;
+    joined_apply(pose);
+}
+
+static void joined_prepare_handoff(void) {
+    joined_xf_t xf = joined_transform(&g_handoff_first, &g_handoff_second);
+    float u = smooth01(g_handoff_t), pose[6];
+    pose[0] = g_handoff_from[0] + (xf.tx - g_handoff_from[0]) * u;
+    pose[1] = g_handoff_from[1] + (xf.ty - g_handoff_from[1]) * u;
+    pose[2] = lerp_angle(g_handoff_from[2], xf.rot, u);
+    pose[3] = g_handoff_from[3] * (1.0f - u);
+    pose[4] = g_handoff_from[4] * (1.0f - u);
+    pose[5] = g_handoff_from[5] * (1.0f - u);
+    joined_apply(pose);
+}
+
+static void joined_paint_masks(const maneuver_state_t *a, const maneuver_state_t *b,
+                               const joined_xf_t *xf, int trim_second) {
+    g_masks_only_mode = 1;
+    render_select_road_fbo(0);
+    g_mask_no_exit_fade = 1;
+    draw_builtin(a);
+    g_mask_no_exit_fade = 0;
+    render_select_road_fbo(1);
+    if (trim_second) {
+        g_mask_entry_y = joined_entry_y(b);
+        g_mask_entry_trim = g_mask_entry_y > SHAFT_BOT;
+    }
+    render_push_mask_transform(xf->tx, xf->ty, xf->cos_r, xf->sin_r);
+    draw_builtin(b);
+    render_pop_mask_transform();
+    g_mask_entry_trim = 0;
+    g_masks_only_mode = 0;
+}
+
+static void joined_composite(int first_fbo_on_top, float first_alpha, float second_alpha) {
+    float base = render_get_global_alpha();
+    int order[2] = { first_fbo_on_top ? 1 : 0, first_fbo_on_top ? 0 : 1 };
+    int k;
+    for (k = 0; k < 2; k++) {
+        float a = order[k] == 0 ? first_alpha : second_alpha;
+        if (k) render_reset_depth();
+        render_select_road_fbo(order[k]);
+        render_set_global_alpha(base * a);
+        render_composite();
+    }
+    render_select_road_fbo(0);
+    render_set_global_alpha(base);
+}
+
+static void draw_joined_scene(void) {
+    const maneuver_state_t *a = &g_joined_first, *b = &g_joined_second;
+    joined_xf_t xf = joined_transform(a, b);
+    float e = g_join_in_active ? smooth01(g_join_in_t) : 1.0f;
+    float split = 0.0f, first_len;
+
+    joined_paint_masks(a, b, &xf, 1);
+    rpath_set_ramp_restart(-1.0f);
+    rpath_set_elevation(0.0f, 0.0f);
+    {
+        route_path_t first;
+        maneuver_build_route(a, &first);
+        rpath_densify(&first);
+        first_len = first.total_length;
+    }
+    if (!build_joined_route(a, b, &xf, &g_route_path, &split)) return;
+    rpath_extend(&g_route_path);
+    rpath_densify(&g_route_path);
+    if (b->icon == ICON_ARRIVED) {
+        g_route_path.tip_blend = 1.0f;
+        g_route_path.bulb_radius = ARRIVE_INNER_R - OL_W;
+    }
+    compute_slide_params();
+    if (g_join_in_active && g_route_path.total_length > 1e-6f) {
+        /* Grow from the standalone first arrow to the joined arrowhead. */
+        float from = ROUTE_EXTEND + first_len;
+        float to = g_t_head * g_route_path.total_length;
+        float head = from + (to - from) * e;
+        g_t_head = head / g_route_path.total_length;
+    }
+    route_extrude_body();
+    joined_composite(0, 1.0f, e);
+    if (b->icon == ICON_ARRIVED) {
+        float fx, fy, wx, wy, ba = render_get_global_alpha();
+        joined_flag_local(b->direction, &fx, &fy);
+        joined_pt(&xf, fx, fy, &wx, &wy);
+        render_set_global_alpha(ba * e);
+        render_sprite_flag(wx, wy, ARRIVE_FLAG_SZ, (int)g_flag_frame);
+        render_set_global_alpha(ba);
+    }
+    route_draw_with_fade();
+    if (g_route_debug)
+        rpath_draw_debug(&g_route_path, g_t_tail, g_t_head);
+
+    g_joined_drawn = 1;
+    g_cached_state_valid = 0;   /* masks no longer match the normal cache */
+    if (g_join_in_active) {
+        g_join_in_t += JOINED_IN_SPEED * render_frame_step();
+        if (g_join_in_t >= 1.0f) { g_join_in_t = 1.0f; g_join_in_active = 0; }
+    }
+}
+
+static void joined_route_window(const route_path_t *p, float t0, float t1, float alpha,
+                                int cap_start, int cap_end, int tip_end) {
+    if (alpha <= 0.001f || t1 - t0 <= 1e-5f) return;
+    rpath_extrude_partial(p, &g_route_tail_mesh, SHAFT_T, route_base_y(), route_top_y(),
+                          t0, t1, cap_start, cap_end, tip_end);
+    rpath_draw(&g_route_tail_mesh, AC_R, AC_G, AC_B, AC_A * alpha);
+}
+
+/* Handoff: the second turn becomes the standalone maneuver. Its masks are the
+ * ordinary standalone ones (full entry road); the first junction is painted on
+ * top and fades out, so the start frame matches the static scene. */
+static void draw_joined_handoff(const maneuver_state_t *a, const maneuver_state_t *b) {
+    joined_xf_t xf = joined_transform(a, b);
+    float u = smooth01(g_handoff_t), split = 0.0f;
+    /* The old junction and route tail leave early (first ~45%), before the
+     * camera has swung far; the standalone entry arrives late. */
+    float out_a = 1.0f - smooth01(g_handoff_t / 0.45f);
+    float in_a = smooth01((g_handoff_t - 0.35f) / 0.65f);
+    static route_path_t standalone;
+
+    joined_paint_masks(a, b, &xf, 0);
+    rpath_set_ramp_restart(-1.0f);
+    rpath_set_elevation(0.0f, 0.0f);
+    if (!build_joined_route(a, b, &xf, &g_route_path, &split)) return;
+    rpath_extend(&g_route_path);
+    rpath_densify(&g_route_path);
+    g_combined_window_active = 0;
+    g_slug_override = -1.0f;
+    {
+        float total = g_route_path.total_length;
+        float t_split = (ROUTE_EXTEND + split) / total;
+        float t_head = (total - ROUTE_EXTEND) / total;
+        joined_composite(1, out_a, 1.0f);
+        joined_route_window(&g_route_path, 0.0f, t_split, out_a, 1, 0, 0);
+        joined_route_window(&g_route_path, t_split, t_head, 1.0f, 0, 1, 1);
+    }
+    /* Standalone second route below the split point fades in. */
+    {
+        route_path_t local;
+        float sx, sy, ly, dx, dy, dist;
+        maneuver_build_route(b, &local);
+        rpath_extend(&local);
+        rpath_clear(&standalone);
+        rpath_xform_append(&standalone, &local, xf.tx, xf.ty, xf.cos_r, xf.sin_r, xf.rot);
+        rpath_densify(&standalone);
+        /* split point = start of the joined connector line, in second-local y */
+        rpath_sample(&g_route_path, (ROUTE_EXTEND + split) / g_route_path.total_length, &sx, &sy);
+        dx = sx - xf.tx; dy = sy - xf.ty;
+        ly = -xf.sin_r * dx + xf.cos_r * dy;
+        dist = ly - (SHAFT_BOT - ROUTE_EXTEND);
+        if (standalone.total_length > 1e-6f && dist > 0.0f)
+            joined_route_window(&standalone, 0.0f, dist / standalone.total_length, in_a, 1, 0, 0);
+    }
+
+    (void)u;
+    g_joined_drawn = 0;
+    g_cached_state_valid = 0;
+    g_handoff_t += JOINED_HANDOFF_SPEED * render_frame_step();
+    if (g_handoff_t >= 1.0f) {
+        /* Finish the push; commit settles from exactly this pose. */
+        g_handoff_t = 1.0f;
+        g_route_slide = g_anim_target;
+        g_route_animating = 0;
+        g_next_cam_pan_x = g_release_cam_x = xf.tx;
+        g_next_cam_pan_y = g_release_cam_y = xf.ty;
+        g_next_cam_rot = xf.rot;
+        g_last_combined_rot = xf.rot;
+    }
+}
+
+static void joined_prepare_frame(int combined) {
+    if (combined) {
+        if (g_joined_handoff) joined_prepare_handoff();
+    } else if (g_joined_req) {
+        joined_prepare_static();
+    }
+}
+
+static void joined_on_push(void) {
+    g_joined_handoff = 0;
+    if (g_joined_drawn && g_joined_req) {
+        g_joined_handoff = 1;
+        g_handoff_t = 0.0f;
+        g_handoff_first = g_joined_first;
+        g_handoff_second = g_joined_second;
+        memcpy(g_handoff_from, g_joined_pose, sizeof(g_handoff_from));
+    }
+    g_join_in_active = 0;
+}
+
+static void joined_reset(void) {
+    g_joined_handoff = 0;
+    g_joined_drawn = 0;
+    g_join_in_active = 0;
+}
+
+static int joined_needs_redraw(void) {
+    return g_join_in_active || g_joined_handoff;
+}
+
+static int joined_handoff_matches(const maneuver_state_t *s, const maneuver_state_t *next) {
+    if (!next || next->icon != g_handoff_second.icon || next->direction != g_handoff_second.direction) return 0;
+    if (memcmp(s, &g_handoff_first, sizeof(*s)) != 0) return 0;
+    return (next->exit_angle > 0) == (g_handoff_second.exit_angle > 0);
+}
+
 void maneuver_draw(const maneuver_state_t *s, const maneuver_state_t *next_state) {
     if (s->icon == ICON_NONE && next_state == NULL) {
         g_flag_active = 0;
@@ -2309,7 +2968,8 @@ void maneuver_draw(const maneuver_state_t *s, const maneuver_state_t *next_state
     }
     /* Track whether flag animation is active — also during push TO arrived */
     g_flag_active = (s->icon == ICON_ARRIVED)
-                 || (next_state != NULL && next_state->icon == ICON_ARRIVED);
+                 || (next_state != NULL && next_state->icon == ICON_ARRIVED)
+                 || (g_joined_req && g_joined_second.icon == ICON_ARRIVED);
     if (!g_flag_active) {
         g_combined_flag_x = 0.0f;
         g_combined_flag_y = 0.0f;
@@ -2362,6 +3022,20 @@ void maneuver_draw(const maneuver_state_t *s, const maneuver_state_t *next_state
         }
     }
     g_camera_prepared_this_frame = 0;
+
+    /* Joined arrow: static pair, or its handoff push. */
+    if (g_joined_handoff) {
+        if (combined && joined_handoff_matches(s, next_state)) {
+            draw_joined_handoff(s, next_state);
+            return;
+        }
+        g_joined_handoff = 0;
+    }
+    if (!combined && g_joined_req && memcmp(s, &g_joined_first, sizeof(*s)) == 0) {
+        draw_joined_scene();
+        return;
+    }
+    g_joined_drawn = 0;
 
     /* Compute length-normalized slide delta.
      * Speed uses the slug length (one maneuver's road) for consistent animation pace,
@@ -2692,6 +3366,7 @@ void maneuver_commit_pushed_state(const maneuver_state_t *state) {
     float light_rot;
 
     (void)state;
+    g_joined_handoff = 0;
     g_route_slide = 1.0f;
     g_anim_start = 1.0f;
     g_anim_target = 1.0f;

@@ -39,6 +39,7 @@
 #include "scene/scene.h"
 #include "lane_guidance.h"
 #include "lane_panel.h"
+#include "joined_rule.h"
 
 #define WINDOW_W CR_DEFAULT_WIDTH
 #define WINDOW_H CR_DEFAULT_HEIGHT
@@ -93,6 +94,8 @@ static cr_engine_t g_engine;
 static cr_lane_guidance_t g_lane_guidance;
 static cr_lane_decoder_t g_lane_decoder;
 static cr_lane_panel_t *g_lane_panel;
+/* Joined arrow (#232): the latest CMD_JOINED; icon NONE when there is no pair. */
+static cr_joined_t g_joined;
 
 static cr_scene_t *engine_scene(const maneuver_state_t *m) {
     if(m==&g_engine.current)return g_engine.current_scene;
@@ -327,6 +330,7 @@ static void engine_apply_presentation(void) {
 static void clear_maneuver(void) {
     cr_lane_clear(&g_lane_decoder, &g_lane_guidance);
     cr_lane_panel_clear(g_lane_panel);
+    memset(&g_joined, 0, sizeof(g_joined));
     render_reset_content_offset();
     memset(&g_engine.current, 0, sizeof(g_engine.current));
     g_engine.current.icon = ICON_APPROACH;
@@ -659,6 +663,17 @@ int main(int argc, char **argv) {
                 }
                 g_engine.dirty = 1;
                 break;
+            case CMD_JOINED: {
+                cr_joined_t joined;
+                cr_decode_joined(&cmd, &joined);
+                if (memcmp(&joined, &g_joined, sizeof(joined))) {
+                    if (joined.next.icon != g_joined.next.icon)
+                        fprintf(stderr, "joined: next icon=%d\n", joined.next.icon);
+                    g_joined = joined;
+                    g_engine.dirty = 1;
+                }
+                break;
+            }
             case CMD_PROGRESS:
                 got_progress=1;
                 progress_level=cmd.payload[0]; progress_mode=cmd.payload[1];
@@ -771,6 +786,19 @@ int main(int argc, char **argv) {
         watch_stage(WATCH_LANE_FRAMING);
         cr_lane_panel_framing(g_lane_panel,g_engine.current_scene,
                              g_engine.has_next?g_engine.next_scene:NULL,content_frame);
+        {
+            /* Joined arrow: only for the pair Java sent for this maneuver, outside a
+             * push (maneuver.c runs the handoff itself) and when the pair reads as
+             * one route. The joined fit replaces the lane framing. */
+            int joined = g_engine.phase != ENGINE_PUSHING && !g_cleared
+                && cr_joined_belongs(&g_joined, &g_engine.current)
+                && cr_joined_pair_ok(&g_engine.current, &g_joined.next);
+            float reserve = content_frame[2] > 0
+                ? (float)(CR_LANE_PANEL_HEIGHT + CR_LANE_PANEL_FADE_Y + 3) : 0.0f;
+            maneuver_set_joined(&g_engine.current, joined ? &g_joined.next : NULL, reserve);
+            if (maneuver_joined_showing())
+                content_frame[0] = content_frame[1] = content_frame[2] = 0;
+        }
         render_set_content_framing(content_frame[0],content_frame[1],content_frame[2]);
         watch_stage(WATCH_IDLE);
         if (g_engine.dirty || render_is_animating() || maneuver_needs_redraw() || pending_screenshot

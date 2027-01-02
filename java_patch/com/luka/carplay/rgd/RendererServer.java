@@ -64,6 +64,7 @@ public class RendererServer {
     private static final byte CMD_LANES_BEGIN = 0x0c;
     private static final byte CMD_LANES_LANE = 0x0d;
     private static final byte CMD_LANES_COMMIT = 0x0e;
+    private static final byte CMD_JOINED = 0x0f;
     private int laneToken;
 
     /* CMD_MANEUVER flags */
@@ -599,6 +600,33 @@ public class RendererServer {
     }
     private static void putLaneShort(byte[] b, int p, int v) { b[p]=(byte)(v>>>8); b[p+1]=(byte)v; }
 
+    /** The joined arrow (#232): the maneuver after the current one, in CMD_MANEUVER's
+     * layout, plus the current maneuver it belongs to; icon 0 = no pair. The latest
+     * packet replaces any queued one; an old renderer ignores the command. */
+    boolean sendJoined(JoinedTurn joined) {
+        return sendPacket(joinedPacket(joined));
+    }
+    static byte[] joinedPacket(JoinedTurn joined) {
+        byte[] pkt = new byte[PKT_SIZE];
+        pkt[0] = CMD_JOINED;
+        if (joined == null || !joined.joined()) return pkt;
+        RendererMapper.Mapping next = joined.next, first = joined.first;
+        byte flags = MAN_FLAG_BAP_GEOMETRY;          // half-degrees, as CMD_MANEUVER
+        if (next.snapToRoad) flags |= MAN_FLAG_SNAP_TO_ROAD;
+        pkt[1] = flags;
+        pkt[2] = (byte) next.icon;                   // payload[0..41]: CMD_MANEUVER's layout
+        pkt[3] = (byte) next.direction;
+        putLaneShort(pkt, 4, next.exitAngle);
+        pkt[6] = (byte) next.drivingSide;
+        int count = next.junctionAngles == null ? 0 : Math.min(next.junctionAngles.length, 18);
+        pkt[7] = (byte) count;
+        for (int i = 0; i < count; i++) putLaneShort(pkt, 8 + i * 2, next.junctionAngles[i]);
+        pkt[44] = (byte) first.icon;                 // payload[42..45]: the current maneuver
+        pkt[45] = (byte) first.direction;
+        putLaneShort(pkt, 46, first.exitAngle);
+        return pkt;
+    }
+
     private boolean sendManeuverPacket(int icon, int direction, int exitAngle,
                                       int drivingSide, int[] junctionAngles,
                                       int remainingLevel, int progressMode,
@@ -723,7 +751,7 @@ public class RendererServer {
                 // In particular, a lane hide must survive progress traffic.
                 // Replacing an older snapshot across CLEAR is safe: the new
                 // snapshot stays after that barrier at its original TCP order.
-                if (pkt[0] == CMD_VISIBLE_AREA || pkt[0] == CMD_LANES_BEGIN) {
+                if (pkt[0] == CMD_VISIBLE_AREA || pkt[0] == CMD_LANES_BEGIN || pkt[0] == CMD_JOINED) {
                     for (int n = 0; n < writeCount; n++) {
                         if (writeQueue[(writeHead + n) % WRITE_QUEUE_CAPACITY].packet[0] != pkt[0])
                             continue;

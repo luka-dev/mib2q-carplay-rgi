@@ -55,8 +55,20 @@ final class ManeuverPresentation {
         if (!active) return NONE;
         // Only the current list entry is authoritative. Count is a total, not
         // availability; a missing/unknown current entry must never borrow look-ahead.
-        int slot = currentSlot(s);
-        if (slot < 0 || !ManeuverMapper.isValidType(s.mType[slot]))
+        return resolveSlot(s, currentSlot(s), fallbackDrivingSide);
+    }
+
+    /** The list entry after the current one, or -1. Only JoinedTurn reads it;
+     * the primary arrow and HUD never borrow it. */
+    static int followingSlot(RouteGuidance.State s) {
+        if (s.maneuverOrder == null || s.maneuverOrder.length < 2) return -1;
+        int slot = s.maneuverOrder[1];
+        return slot >= 0 && slot < s.mType.length && slot != currentSlot(s) ? slot : -1;
+    }
+
+    /** Same semantic resolution for any filled slot; FOLLOW when it is unknown. */
+    static ManeuverPresentation resolveSlot(RouteGuidance.State s, int slot, int fallbackDrivingSide) {
+        if (slot < 0 || slot >= s.mType.length || !ManeuverMapper.isValidType(s.mType[slot]))
             return FOLLOW;
         NavigationStack stack = NavigationStack.forSource(s.sourceName);
         ManeuverSemantics semantics = stack.resolve(

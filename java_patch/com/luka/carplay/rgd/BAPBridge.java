@@ -1336,6 +1336,7 @@ public class BAPBridge {
                         (crIconMask | RouteGuidance.State.DIRTY_DIST_MAN)) != 0)) {
                     updateRendererProgress(s, bargraphDenominatorM);
                 }
+                updateRendererJoined(s, maneuver);
             }
 
             // Enqueue failure is not a successful publication, even when a
@@ -2412,6 +2413,9 @@ public class BAPBridge {
      * lastCrVer tracks the slot version so a new maneuver with identical type/angle
      * still triggers a push animation (e.g., consecutive left turns). */
     private LaneGuidanceSnapshot lastCrLaneGuidance;
+    /* Joined arrow (#232): last pair the renderer accepted (null = unknown, resend). */
+    private JoinedTurn lastCrJoined;
+    private final JoinedTurn.Tracker joinedTracker = new JoinedTurn.Tracker();
     private int lastCrIcon = -1;
     private int lastCrDirection = -99;
     private int lastCrExitAngle = -9999;
@@ -2479,12 +2483,18 @@ public class BAPBridge {
              * acknowledges eglSwapBuffers with FRAME_READY. */
             if (!rendererPrimed) {
                 lastCrLaneGuidance = null;
+                lastCrJoined = null;
                 lastCrIcon = -1;
                 lastCrDirection = -99;
                 lastCrExitAngle = -9999;
                 lastCrDrivingSide = -1;
                 lastCrVer = -1;
                 lastCrFollowStraight = false;
+                /* A kept surface (route end, far gate) still holds the last pair: drop it
+                 * before the primer frame so the old pair never joins on the new route.
+                 * A failed send is retried by the next update. */
+                if (crJoinedMaySend && rendererClient.sendJoined(JoinedTurn.NONE))
+                    crJoinedMaySend = false;
                 boolean sent = rendererClient.sendManeuver(
                     RendererMapper.ICON_APPROACH, 0, 0, 0, null, 0, 0, 1);
                 noteRendererSendResult(sent);
@@ -2550,6 +2560,9 @@ public class BAPBridge {
              * its disappearance via Fct44. A route end must not clear pixels during fade-out.
              * The always-on renderer/link is reused and re-primed on the next route. */
             lastCrLaneGuidance = null;
+            lastCrJoined = null;
+            lastJoinedManeuver = null;
+            joinedTracker.reset();
             if (rendererClient != null && !preserveSurface) rendererClient.sendClear();
             forceGfxAvailable(false);
             customRendererStarted = false;
@@ -2559,6 +2572,61 @@ public class BAPBridge {
             Log.w(TAG, "CR stop failed: " + t.getClass().getName() + ": " + t.getMessage());
         }
     }
+
+    /**
+     * Joined arrow (#232). Runs after the maneuver and progress so a fault here can never
+     * delay or block them; a failed send is retried on the next update.
+     */
+    private void updateRendererJoined(RouteGuidance.State s, ManeuverPresentation maneuver) {
+        try {
+            lastJoinedManeuver = maneuver;
+            /* FOLLOW: the arrow is a far-straight stand-in, so joining would skip a turn. */
+            JoinedTurn joined = maneuver == ManeuverPresentation.NONE
+                    || maneuver == ManeuverPresentation.FOLLOW
+                ? JoinedTurn.NONE
+                : joinedTracker.update(s, maneuver,
+                    com.luka.carplay.connectivity.CarPlaySettingsUi.getJoinedTurn(),
+                    com.luka.carplay.core.CarPlayApp.vehicleSpeedCms(),
+                    ManeuverPresentation.vehicleDrivingSide());
+            if (joined.same(lastCrJoined)) return;
+            /* Nothing to drop until a pair was sent: with the setting off (the default)
+             * no CMD_JOINED ever reaches the renderer. */
+            if (!joined.joined() && !crJoinedMaySend) { lastCrJoined = joined; return; }
+            if (joined.joined()) crJoinedMaySend = true;
+            /* Optional: a failed send retries on the next update and never holds back
+             * maneuver delivery (no noteRendererSendResult). */
+            boolean ok = rendererClient.sendJoined(joined);
+            lastCrJoined = ok ? joined : null;
+            if (ok && !joined.joined()) crJoinedMaySend = false;
+            if (ok) Log.i(TAG, "CR " + joined);
+        } catch (Throwable t) {
+            lastCrJoined = null;
+            Log.w(TAG, "CR joined failed: " + t.getClass().getName() + ": " + t.getMessage());
+        }
+    }
+    /** Maneuver of the last renderer update; null until one, and after the renderer stops. */
+    private ManeuverPresentation lastJoinedManeuver;
+    static final long JOINED_TICK_MS = 1000L;
+
+    /**
+     * Re-evaluate the pair without an iOS delta: the 15 s rule follows the live speed,
+     * and a display-string gap arrives without a dirty flag. Called by the RouteGuidance
+     * presentation worker under the route monitor, like update(). Returns the next wait
+     * in ms, or -1 while the setting is off and nothing is left to drop. Turning the
+     * setting off mid-route drops a joined pair here; a failed send is retried next tick.
+     */
+    public long tickRendererJoined(RouteGuidance.State s) {
+        boolean off = !com.luka.carplay.connectivity.CarPlaySettingsUi.getJoinedTurn();
+        if (off && !crJoinedMaySend)
+            return -1L;
+        if (s == null || rendererClient == null || !customRendererStarted || lastJoinedManeuver == null)
+            return -1L;
+        updateRendererJoined(s, lastJoinedManeuver);
+        if (off && !crJoinedMaySend) return -1L;
+        return JOINED_TICK_MS;
+    }
+    /** The renderer may hold a pair: set before any joined send, cleared by an accepted drop. */
+    private boolean crJoinedMaySend;
 
     /** Refresh the screen-space overlay without changing the maneuver or blink state. */
     public boolean refreshRendererViewport() {

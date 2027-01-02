@@ -97,17 +97,21 @@ public final class RouteGuidanceDeltaTest {
         feed(parse,rg,"lg3_lane_complete:n:0\n");check(state.lgLaneComplete[3]==0,"truncation flag stale");
         feed(parse,rg,"source_supports_rg:n:1\nroute_state:n:1\nmaneuver_count:n:1\nmaneuver_list:s:0\n"
             +"m0_ver:n:20\nm0_type:n:1\nm0_turn_angle:n:-90\nm0_junction_angles:s:-90,0,90\n"
-            +"m0_distance:n:6000\nm0_name:s:Old instruction\nm0_after_road:s:Old road\n"
+            +"m0_distance:n:6000\nm0_distance_str:s:3,7\nm0_distance_units:n:1\n"
+            +"m0_name:s:Old instruction\nm0_after_road:s:Old road\n"
             +"m0_lane_count:n:1\nm0_lane_directions:s:-90\nm0_lane_status:s:2\n");
         check(state.mJunctionAngles[0].length==3 && state.mDistance[0]==6000
             && "Old road".equals(state.mAfterRoad[0]),"slot fixture");
+        check("3,7".equals(state.mDistanceStr[0]) && state.mDistanceUnits[0]==1,
+            "per-maneuver distance display string or units not parsed");
         state.clearDirty();
         feed(parse,rg,"m0_ver:n:20\nm0_exit_angle:n:-45\n");
-        check(state.mJunctionAngles[0].length==3 && state.mName[0]!=null,"same-slot delta discarded omitted fields");
+        check(state.mJunctionAngles[0].length==3 && state.mName[0]!=null && "3,7".equals(state.mDistanceStr[0]),
+            "same-slot delta discarded omitted fields");
         feed(parse,rg,"m0_ver:n:21\nm0_type:n:2\nm0_exit_angle:n:90\n");
         check(state.mTurnAngle[0]==90 && state.mTurnAnglePresent[0],"new slot lost supplied angle");
         check(state.mJunctionAngles[0]==null && state.mAfterRoad[0]==null && state.mName[0]==null
-            && state.mDistance[0]==-1,
+            && state.mDistance[0]==-1 && state.mDistanceStr[0]==null && state.mDistanceUnits[0]==-1,
             "new slot inherited omitted roads, text or distance");
         check(state.lgIndex[3]==42 && state.lgLaneCount[3]==2,"maneuver reassignment cleared independent lane event");
         feed(parse,rg,"m0_ver:n:22\nm0_type:n:2\nm0_exit_angle:n:1000\n");
@@ -118,7 +122,8 @@ public final class RouteGuidanceDeltaTest {
         // deltas above retain their fields; an identical full replay stays clean.
         String full = "m0_full:n:1\nm0_ver:n:22\nm0_type:n:2\nm0_turn_angle:n:45\n"
             + "m0_exit_angle:n:-1\nm0_z_level:n:1\nm0_zlevel:n:2\nm0_junction_type:n:0\n"
-            + "m0_driving_side:n:1\nm0_distance:n:200\nm0_name:s:Turn\nm0_after_road:s:Road\n"
+            + "m0_driving_side:n:1\nm0_distance:n:200\nm0_distance_str:s:200\nm0_distance_units:n:2\n"
+            + "m0_name:s:Turn\nm0_after_road:s:Road\n"
             + "m0_exit_info:s:Exit\nm0_junction_angles:s:-90,90\n";
         feed(parse,rg,full);
         check(state.mTurnAnglePresent[0] && state.mTurnAngle[0]==-1 && state.mZLevel[0]==2,
@@ -130,7 +135,7 @@ public final class RouteGuidanceDeltaTest {
             && !state.mTurnAnglePresent[0] && state.mExitAngle[0]==1000 && state.mZLevel[0]==-1
             && state.mJunctionType[0]==-1 && state.mDrivingSide[0]==-1 && state.mDistance[0]==-1
             && state.mName[0]==null && state.mAfterRoad[0]==null && state.mExitInfo[0]==null
-            && state.mJunctionAngles[0]==null,
+            && state.mJunctionAngles[0]==null && state.mDistanceStr[0]==null && state.mDistanceUnits[0]==-1,
             "empty full snapshot inherited fields or changed identity");
         check(state.lgIndex[3]==42 && state.lgLaneCount[3]==2,"full maneuver snapshot cleared lanes");
         state.clearDirty(); feed(parse,rg,"m0_full:n:1\nm0_ver:n:22\n");
