@@ -100,6 +100,23 @@ The phone side was decoded on 2026-10-10: [Enhanced Siri Contract](../altscreen-
 
 Java (`/tmp/carplay_java.log`): `vehicle data: kombi=true general=true dynamic=true` shows which DSI services were found; `voice key short press -> Siri start` marks the short-press path.
 
+## 📋 Which data does this car deliver?
+
+The DSI structs have fields for boost, oil and gearbox temperature, acceleration, power, torque and tyre pressure on every car. Whether a car fills them is **[open]**: owners report stock power, torque and G-meter gauges that never move on non-RS cars. `VehicleDataSurvey` answers it for one car. It is off by default, runs only while `carplay_verbose` is on, only subscribes, and never asks for the VIN or the key data. **[code]**
+
+1. Run the [logging card](../../logging_MoreIncredibleBash/) once: it switches `carplay_verbose` on until the next reboot.
+2. Connect the phone and drive at least five minutes with a warm engine, including one firm acceleration where that is safe and legal. Do not switch the unit off in between.
+3. With the car stopped and the unit still on, run the card again.
+
+The result is in `tmp/carplay_java.log` (and `.log.1`), tag `VehicleSurvey`:
+
+| Line | Meaning |
+|---|---|
+| `mid frequent offered: … ; not accessible: batteryVoltage(reason 5); not in this car: …` | What the car says it offers. The reasons are `CarConstants.VIEWOPTIONREASON_*`, for example 2 = ignition off, 4 = engine, 5 = bus not active |
+| `high frequent: 1200 valid, 0 invalid, every 100 ms, longest gap 320 ms engineSpeed=780..3400(912) yawRate=0` | Written every two minutes and at disconnect. Update rate, then the lowest and highest value of each field and how often it changed |
+
+A field that is offered and moves is usable. A field that keeps one value for the whole drive, like `yawRate=0` above, is not filled by this car. The numbers above are an example, not a measurement.
+
 ## ↩️ Switching off
 
 Each hook feature has its own knob in `carplay_startup.sh` (`IAP2_VEHICLE_STATUS`, `IAP2_VEHICLE_SPEED`, `IAP2_PHONE_BATTERY`; `off` disables, read by value). The short-press Siri change lives in the jar; the previous jar restores the stock behaviour.

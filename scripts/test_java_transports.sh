@@ -163,6 +163,7 @@ JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/
     com.luka.carplay.bus.CarPlaySettingsSocketTest
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/VehicleDataEncodingTest.java" \
+    "$PROJECT_DIR/tests/VehicleDataSurveyTest.java" \
     "$PROJECT_DIR/tests/StockPopup.java" "$PROJECT_DIR/tests/DestinationSharingTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     com.luka.carplay.core.VehicleDataEncodingTest
@@ -178,6 +179,10 @@ for variant in us eu cn cn1301 cn1404; do
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock$extra_stock:$OSGI_CP" \
         com.luka.carplay.core.DestinationSharingTest
+    echo "Vehicle data survey: $variant"
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock$extra_stock:$OSGI_CP" \
+        com.luka.carplay.core.VehicleDataSurveyTest
 done
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/UpmixSettingTest.java"

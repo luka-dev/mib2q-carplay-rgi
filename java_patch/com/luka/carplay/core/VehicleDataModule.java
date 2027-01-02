@@ -93,6 +93,9 @@ public final class VehicleDataModule implements Module {
     private boolean linkFailureLogged;
     private volatile boolean tempLogged;
 
+    /* Only with carplay_verbose on; guarded by this. */
+    private VehicleDataSurvey survey;
+
     private Thread sender;
     private volatile boolean running;
 
@@ -126,6 +129,7 @@ public final class VehicleDataModule implements Module {
         if (bound == 0) return false;                       /* retried by CarPlayApp */
         activeFw = fw;
         running = true;
+        startSurvey();
         sender = new Thread(new Runnable() {
             public void run() { sendLoop(); }
         }, "carplay-vehicle");
@@ -149,6 +153,20 @@ public final class VehicleDataModule implements Module {
         }
     }
 
+    private void startSurvey() {
+        if (!Log.verbose()) return;
+        try {
+            survey = new VehicleDataSurvey();
+            survey.bind(activeFw);
+        } catch (Throwable t) { Log.w(TAG, "vehicle data survey: " + t); }
+    }
+
+    private synchronized void reportSurvey() {
+        if (!running || survey == null) return;
+        survey.bind(activeFw);
+        survey.report();
+    }
+
     private synchronized boolean allBound() {
         return kombi != null && kombi.isBound()
             && general != null && general.isBound()
@@ -161,6 +179,12 @@ public final class VehicleDataModule implements Module {
         Thread t = sender;
         sender = null;
         if (t != null) t.interrupt();
+        VehicleDataSurvey s = survey;
+        survey = null;
+        if (s != null) {
+            try { s.stop(); }
+            catch (Throwable x) { Log.w(TAG, "vehicle data survey stop: " + x); }
+        }
         if (kombi != null) kombi.release();
         if (general != null) general.release();
         if (dynamic != null) dynamic.release();
@@ -191,6 +215,9 @@ public final class VehicleDataModule implements Module {
              * (PERIOD_MS = 200 ms), using a monotonic tick counter immune to wall-clock jumps. */
             if (!allBound() && ((ticks <= 300 && (ticks % 10) == 0) || (ticks > 300 && (ticks % 150) == 0))) {
                 try { retryUnboundBindings(); } catch (Throwable ignored) { }
+            }
+            if (ticks % VehicleDataSurvey.REPORT_TICKS == 0) {
+                try { reportSurvey(); } catch (Throwable ignored) { }
             }
             long now = System.currentTimeMillis();
             byte[] p = snapshot(now);
@@ -275,7 +302,7 @@ public final class VehicleDataModule implements Module {
 
     /* ---------------- DSI bindings ---------------- */
 
-    private static final class Binding {
+    static final class Binding {
         private final String label;
         private final Class service;
         private final Class listenerType;
