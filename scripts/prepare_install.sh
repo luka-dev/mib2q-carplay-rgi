@@ -59,7 +59,7 @@ fi
 
 # A caller may supply a separately built hook, so check the artifacts selected
 # for this ZIP as well as the standard hook verified by build_wireless.sh.
-for lib in libcarplay_hook.so libcarplay_apac.so; do
+for lib in libcarplay_hook.so libcarplay_apac.so libcarplay_usb_upmix.so; do
   [ -f "$IN/$lib" ] || { echo "error: missing $IN/$lib" >&2; exit 1; }
 done
 READELF=
@@ -212,7 +212,7 @@ PYWMAN
 python3 "$PROJECT_DIR/scripts/check_model_settings.py" "$SI/carplay.env" "$PROJECT_DIR"/models/*/settings.json
 
 cp "$IN/libcarplay_hook.so" "$HOOKS/"
-cp "$IN/libcarplay_apac.so" "$HOOKS/"
+cp "$IN/libcarplay_apac.so" "$IN/libcarplay_usb_upmix.so" "$HOOKS/"
 cp "$PROJECT_DIR/models/scene-masknet-v2/scene_masknet_v2.bin" "$HOOKS/"
 cp "$PROJECT_DIR/build/maneuver_render" "$PROJECT_DIR/build/altscreen_render" "$HOOKS/"
 cp "$PROJECT_DIR/maneuver_render/resources/flag_atlas.rgba" "$HOOKS/"

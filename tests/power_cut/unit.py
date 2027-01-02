@@ -37,6 +37,16 @@ SI_JSON = '''{
     }
 }
 '''
+MEDIA_JSON = '''{
+    "controller":{
+        "media_app":{
+            "executable":"media",
+            "path":"@UNIT@/mnt/app/eso/bin/apps",
+            "envs":["GRAPHICS_ROOT=/proc/boot"]
+        }
+    }
+}
+'''
 BOOT = '''#!/bin/sh
 /etc/boot/setup.sh
 /etc/boot/startup.sh &
@@ -65,6 +75,7 @@ def stock_files():
         'system/etc/mcd.conf': (ROOT / 'mcd/mcd.conf.stock').read_bytes(),
         'system/etc/eso/production/smartphone_integrator.json': SI_JSON.encode(),
         'system/etc/eso/production/dio_manager.json': DIO.encode(),
+        'system/etc/eso/production/medialauncher.json': MEDIA_JSON.encode(),
         # the two command lines patch_ncm looks for, instead of 350 lines to walk in every run
         'system/etc/usblauncher_otg.lua': b''.join(
             line for line in (NCM / 'stock/usblauncher_otg.lua').read_bytes().splitlines(True) if b'ncm.sh' in line),
@@ -86,7 +97,8 @@ def payload_files(version):
     """{path below /: content} of the card's root tree, as prepare_install.sh stages it."""
     blob = lambda name: ('payload %s %s ' % (version, name)).encode() * 40
     # one or two files of each kind: every payload file takes the same path through the installer
-    files = {'mnt/' + HOOKS + n: blob(n) for n in ('libcarplay_hook.so', 'maneuver_render')}
+    files = {'mnt/' + HOOKS + n: blob(n) for n in (
+        'libcarplay_hook.so', 'maneuver_render', 'libcarplay_usb_upmix.so')}
     for path in [SI_DIR / 'carplay.env', SI_DIR / 'carplay_startup.sh', SI_DIR / 'carplay_ncm_cleanup.sh']:
         files['mnt/' + HOOKS + path.name] = path.read_bytes() + ('# %s\n' % version).encode()
     for name in ('carplay_hook.jar', 'carplay_hook_cn.jar'):

@@ -1011,6 +1011,7 @@ public final class CarPlaySettingsUi {
             CarPlaySettingsServer.getInstance().start();
             publishDaemonSettings();
             CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) currentLevel});
+            UsbUpmixLevel.publish(currentLevel);
             CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_SPATIAL, new byte[]{(byte) currentSpatial});
             try { SoundProcessingProfiles.sendAudioHeightCfgToHook(); } catch (Throwable ignored) { }
             show(currentSpatial, levelToChoice(currentLevel));
@@ -1087,6 +1088,7 @@ public final class CarPlaySettingsUi {
         storeKey(KEY_UPMIX, level);
         showUpmixChoice(levelToChoice(level));
         boolean sent = CarplayBus.getInstance().sendStickyBinary(CarplayBus.CMD_UPMIX, new byte[]{(byte) level});
+        UsbUpmixLevel.publish(level);
         try { SoundProcessingProfiles.onUpmixChangedExternally(level); } catch (Throwable ignored) { }
         Log.i(TAG, "selected upmix " + level + (sent ? "" : " (queued for next hook connect)"));
     }

@@ -21,6 +21,11 @@ Install these executable files under `/mnt/app/root/hooks`:
 - `carplay_processes.sh`
 - `libcarplay_hook.so`
 - `libcarplay_apac.so`
+- `libcarplay_usb_upmix.so` (the upmix for the unit's own player: USB, SD, CD, Bluetooth audio;
+  `LD_PRELOAD` in `medialauncher.json` (`media_app`, `envs`) loads it into `media`, which it restarts as stock on any doubt.
+  UpMix changes it live; Off is plain stereo in the same 5.1 stream, as for CarPlay. `mod/no_usb_upmix.txt` on the
+  card installs without it, which keeps the untouched stock sound. Log: `/tmp/carplay_usb_upmix.log`;
+  the last stock start: `/mnt/persist/carplay/usb_upmix_stock_start`)
 - `scene_masknet_v2.bin` (unified SCENE mask + cropped vocal-split net; without it the renderer runs spatial-only)
 - `maneuver_render`
 - `altscreen_render`

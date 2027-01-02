@@ -4,7 +4,7 @@
 The real card scripts run on a synthetic unit (tests/power_cut). One recorded run saves the unit
 before each file operation and in the middle of each copy or write. For every distinct state:
   - each system file is present and complete, never a partial copy, and each *.carplay-stock
-    backup is the stock file;
+    backup is the stock file; medialauncher.json never names a library that is not there;
   - running the install again succeeds and gives exactly the unit an undisturbed install gives,
     without any file left over from the interrupted run;
   - running the uninstaller instead gives the stock unit back, byte for byte.
@@ -119,6 +119,11 @@ def check_live(state, stock, complete):
                 odd.append('backup is not stock: ' + path)
         elif path in complete and value[1] not in complete[path]:
             odd.append('partial or unknown content: ' + path)
+    # media does not start at all when a library it is told to preload is missing
+    live = files(state)
+    preload = any(p.endswith('/medialauncher.json') and b'LD_PRELOAD' in v[1] for p, v in live.items())
+    if preload and not any(p.endswith('hooks/libcarplay_usb_upmix.so') for p in live):
+        odd.append('medialauncher.json names a library that is not there')
     if odd:
         raise Failure('state after the cut\n    ' + '\n    '.join(odd[:12]))
 

@@ -23,6 +23,8 @@ fi
 # Files we OWN (added at install; no stock backup exists for these).
 OWNED="/mnt/app/root/hooks/libcarplay_hook.so
 /mnt/app/root/hooks/libcarplay_apac.so
+/mnt/app/root/hooks/libcarplay_usb_upmix.so
+/mnt/app/root/hooks/carplay_usb_media
 /mnt/app/root/hooks/scene_masknet_c.bin
 /mnt/app/root/hooks/scene_masknet_v2.bin
 /mnt/app/root/hooks/maneuver_render
@@ -107,6 +109,7 @@ for orig in \
     /mnt/system/etc/mcd.conf \
     /mnt/system/etc/eso/production/smartphone_integrator.json \
     /mnt/system/etc/eso/production/dio_manager.json \
+    /mnt/system/etc/eso/production/medialauncher.json \
     /mnt/app/eso/hmi/lsd/jars/lang_data.zip \
     /mnt/app/armle/lib/dll/devnp-mrvl_wlan-sdiorm.so \
     /mnt/system/etc/scripts/startncm.sh \
@@ -139,6 +142,7 @@ fi
 
 # 2. remove the files we own (no stock backup for these) only when critical restores succeeded.
 if [ "$RESTORE_FAIL" = 0 ]; then
+    sync      # the stock files first: medialauncher.json must not outlive the library it names
     rm -f "$STOCK_TRAIN"
     for f in $OWNED; do
         [ -e "$f" ] && rm -f "$f" && echo "  removed $f"

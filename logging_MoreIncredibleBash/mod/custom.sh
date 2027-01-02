@@ -685,6 +685,11 @@ done
 if [ -f /mnt/persist/carplay/wifi_internet ]; then
     cp /mnt/persist/carplay/wifi_internet "$OUT/wifi_internet.txt" 2>/dev/null || true
 fi
+# What the USB upmix goes by: the MMI's UpMix choice, crashes counted against it, why media
+# last started without it
+for _f in usb_upmix_level usb_upmix_strikes usb_upmix_stock_start; do
+    [ -f "/mnt/persist/carplay/$_f" ] && cp "/mnt/persist/carplay/$_f" "$OUT/$_f.txt" 2>/dev/null
+done
 # Binary fingerprints so we can reproduce exact firmware and mod binaries offline
 {
     for b in /mnt/app/eso/bin/apps/btstack \
@@ -696,6 +701,7 @@ fi
              /mnt/app/root/si-wireless/si_startup \
              /mnt/app/root/hooks/libcarplay_hook.so \
              /mnt/app/root/hooks/libcarplay_apac.so \
+             /mnt/app/root/hooks/libcarplay_usb_upmix.so \
              /mnt/app/root/hooks/wireless-daemon \
              /mnt/app/root/hooks/wireless_runtime \
              /mnt/app/root/hooks/dio_owner_exec \
@@ -738,6 +744,7 @@ done
 mkdir "$OUT/config"
 for f in /mnt/system/etc/eso/production/dio_manager.json \
          /mnt/system/etc/eso/production/smartphone_integrator.json \
+         /mnt/system/etc/eso/production/medialauncher.json \
          /mnt/system/etc/pf.conf /mnt/system/etc/pf.ecm0.conf \
          /mnt/system/etc/pf.mlan0.conf /mnt/system/etc/pf.ppp0.conf \
          /mnt/system/etc/usblauncher_otg.lua* \

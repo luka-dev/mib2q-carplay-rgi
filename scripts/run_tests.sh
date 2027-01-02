@@ -95,6 +95,9 @@ cc -std=c99 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
 printf '%-32s ' audio_interposer_test
 sh scripts/test_audio_interposers.sh
 
+printf '%-32s\n' usb_upmix_test
+sh scripts/test_usb_upmix.sh
+
 printf '%-32s ' http210_composition_test
 cc -std=gnu99 -O1 -Wall -Wextra -Werror -Ihook \
     tests/http210_composition_test.c -o "$OUT/http210_composition"
@@ -570,6 +573,7 @@ printf '%s\n' "$out" | tail -1
 
 printf '%-32s ' install_dio_test
 sh scripts/test_install_dio.sh
+sh scripts/test_install_usb_upmix.sh
 
 printf '%-32s ' install_listing_test
 sh scripts/test_install_listing.sh
