@@ -45,6 +45,17 @@ The BSP client libraries (`libscreen`, `libEGL`, `libGLESv2`, `libOmxCore`) expo
 | `scripts/test_all.sh [--fast] [group ...]` | Entire repository (`checks`, `amp`, `hook`, `renderers`, `java`, `wireless`, `installer`) | — | Single-entry host test runner across C/C++, Rust, Java, Python, amp contract and installer E2E suites. `--fast` skips the long libFuzzer runs. |
 | `scripts/run_tests.sh` | `hook/`, `tests/` | — | Core hook & audio host tests (also invoked by `scripts/test_all.sh hook`). |
 
+## 🐍 Python packages
+
+The build scripts need only the Python standard library. Some tests and analysis tools need third-party packages, and [requirements.txt](../../requirements.txt) lists them with fixed versions. They need Python 3.12 or newer:
+
+```sh
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+PyTorch, torchaudio and demucs are left out, because only the upmix training scripts use them and their versions depend on the CUDA setup of the training PC.
+
 ## 🔧 The hook build and its verify
 
 
