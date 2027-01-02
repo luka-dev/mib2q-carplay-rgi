@@ -156,6 +156,7 @@ JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.bus.Ca
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.rgd.RendererServerTransportTest
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/ConsoleKeyCarPlayTest.java" \
+    "$PROJECT_DIR/tests/VolumeAfterMuteTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsSocketTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     ConsoleKeyCarPlayTest
@@ -191,6 +192,8 @@ for variant in us eu cn cn1301 cn1404; do
         cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
+    JAVA -Xverify:none -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        com.luka.carplay.tone.VolumeAfterMuteTest
     echo "Renderer reroute transport: $variant"
     JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock" \
         com.luka.carplay.rgd.RendererRerouteTransportTest

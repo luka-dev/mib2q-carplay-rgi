@@ -53,6 +53,35 @@ if [ "$WLOG" != "-" ]; then
     echo "[wireless-si-runtime] start pid=$$ $(date 2>/dev/null || true)"
 fi
 
+# Faster Wi-Fi address on a cold start. The stock DHCP server keeps its leases in
+# RAM, so after a boot it silently ignores a phone asking for its old address and
+# the phone waits about 4 s before it starts over. Put back the leases that the
+# daemon saved (dhcp_lease.rs) before the server starts, about 5 s after us. Never
+# touch the file when it has content or once the server runs.
+# /ramdisk itself is mounted at about the time we start, so wait for it aside.
+_DHCP_LEASES=${CP_DHCP_LEASES:-/ramdisk/dnsmasq.leases}
+_DHCP_SAVED=${CP_DHCP_SAVED:-/mnt/persist/carplay/dnsmasq.leases}
+_DHCP_PID=${CP_DHCP_PID_FILE:-/var/run/dnsmasq.pid}
+_dhcp_note() {
+    [ "$WLOG" = "-" ] || echo "[wireless-si-runtime] DHCP leases $1" >> "$WLOG"
+}
+if [ "${CP_DHCP_FAST_REJOIN:-1}" = 1 ] && [ ! -f "$_DHCP_PID" ] && [ -s "$_DHCP_SAVED" ]; then
+    (
+        _i=0
+        while [ ! -d "${_DHCP_LEASES%/*}" ] && [ "$_i" -lt 10 ]; do
+            sleep 1
+            _i=$((_i + 1))
+        done
+        if [ -f "$_DHCP_PID" ] || [ -s "$_DHCP_LEASES" ]; then
+            _dhcp_note "not put back: server already up (waited $_i)"
+        elif cat "$_DHCP_SAVED" > "$_DHCP_LEASES"; then
+            _dhcp_note "put back (waited $_i)"
+        else
+            _dhcp_note "not put back (waited $_i)"
+        fi
+    ) >/dev/null 2>&1 &
+fi
+
 CP_ENV=${CP_ENV_FILE:-/mnt/persist/carplay/wireless_carplay.env}
 case "$CP_ENV" in
     */*) _CHANNEL_PENDING=${CP_ENV%/*}/wifi_channel_pending ;;

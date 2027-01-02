@@ -161,6 +161,8 @@ for group in "${SELECTED_GROUPS[@]}"; do
             ;;
         java)
             run_step "test_java_transports" bash scripts/test_java_transports.sh
+            run_step "test_startup_domain_retry" bash scripts/test_startup_domain_retry.sh
+            run_step "test_carplay_startup_order" bash scripts/test_carplay_startup_order.sh
             run_step "test_pdc" bash scripts/test_pdc.sh
             run_step "test_partial360_preflight" bash scripts/test_partial360_preflight.sh
             run_step "test_touch_cursor" bash scripts/test_touch_cursor.sh
@@ -181,6 +183,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
             for t in \
                 wireless/integration/test_bridge_quiesce.py \
                 wireless/integration/test_carplay_install_prep.py \
+                wireless/integration/test_dhcp_fast_rejoin.py \
                 wireless/integration/test_dio_owner_exec.py \
                 wireless/integration/test_hu_ap_config.py \
                 wireless/integration/test_install_si_wireless.py \

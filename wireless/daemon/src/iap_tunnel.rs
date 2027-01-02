@@ -440,6 +440,15 @@ impl<A: AuthProvider> TunnelServer<A> {
                         }
                         let gen_id = self.next_gen;
                         crate::wlog!("[iap-tunnel] Wi-Fi iAPChannel connected gen={gen_id:#x}");
+                        #[cfg(target_os = "nto")]
+                        match crate::dhcp_lease::remember(
+                            std::path::Path::new(crate::dhcp_lease::LEASES_PATH),
+                            std::path::Path::new(crate::dhcp_lease::SAVED_PATH),
+                        ) {
+                            Ok(true) => crate::wlog!("[dhcp] remembered the phone's Wi-Fi address"),
+                            Ok(false) => {}
+                            Err(error) => crate::wlog!("[dhcp] could not remember the Wi-Fi address: {error}"),
+                        }
                         self.active = Some(ActiveTunnel::new(
                             gen_id,
                             stream,
