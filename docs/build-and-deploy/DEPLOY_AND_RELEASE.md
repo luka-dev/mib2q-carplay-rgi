@@ -128,6 +128,29 @@ flowchart LR
 - **Verbose:** the run ends by creating `/tmp/carplay_verbose` ([what it switches on](BUILD_SYSTEM.md)). The hook and the Java log read it at the next phone connect, `altscreen_render` at its next report. The marker is in RAM, so a reboot turns verbose off again.
 - **Check:** `scripts/test_logging_mib.sh` runs it on a fake card under every shell found (ksh93, mksh from the pdksh line like QNX 6.5 `/bin/sh`, dash, sh), and tests cleaning with every available awk (the unit ships GNU Awk 3.1.5).
 
+#### Main display stalls during or after a call
+
+Compare the same time interval in the second run's `tmp/carplay_java.log` and
+`tmp/carplay_hook.log`. Use the existing `cluster calls` and `calls: active` entries
+to locate call transitions. The following markers need verbose logging.
+
+| Marker | What it establishes |
+|---|---|
+| Java `[MainScreen] requestModeChange` or `requestUI(0)` | The controller reached the main screen mode or generic UI dispatch path. |
+| Java `[MainScreen] requestUI2 source=…` | A targeted request reached dispatch. `dial` and `cluster-dial` identify direct MMI and cluster calls. `console` identifies a direct shortcut. `parked` replaces a generic UI request with a pending target. `handover` sends the target when the phone regains the screen. These markers omit the number and URL. |
+| Java `[MainScreen] owner=MAINUNIT` or `owner=DEVICE` | A valid DSI resource report named the MMI or the phone as main screen owner. Look for a return to DEVICE after leaving the MMI menu. |
+| Java `[MainScreen] first input returned` | A local rotary, button or touch call returned from the DSI proxy. The marker appears once after a phone ownership report or a change to the cluster call summary. Cursor movement alone does not count. |
+| Hook `110 stats` | Main screen data reached the wireless reader during this interval. Decoder output and display presentation remain unverified. |
+
+One dial action can produce both `parked` and `handover` entries. The first
+dispatch leaves the target available for the DEVICE ownership callback.
+
+If local input returns but the screen stops responding, inspect nearby `events stall`
+entries for `hidSendReport` or `changeModes`. Local return cannot prove delivery to the phone.
+Check for `shut down wireless screen 110 socket` if video stops. The reader prints statistics
+only as data arrives, so a quiet interval alone cannot distinguish a static screen from a stall.
+Review excerpts for personal information before sharing them.
+
 ## 🔧 Manual install (without M.I.B.)
 
 For a bench install from an authorized MMX shell, use the complete prepared install folder and its `mod/custom.sh`. Keep `mod/carplay/` beside the script so the same firmware checks, regional JAR selection, per-unit binary patching and rollback procedures apply. Set `CARPLAY_AUTO_REBOOT=0` for a session where the operator will restart the unit separately. Coordinate activation with the vehicle operator.

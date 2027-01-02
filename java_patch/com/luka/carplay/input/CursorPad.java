@@ -601,6 +601,7 @@ public final class CursorPad implements PadGestures.Output, Runnable {
     private void singleTouch(int count, int x, int y) {
         org.dsi.ifc.carplay.TouchEvent a = new org.dsi.ifc.carplay.TouchEvent(x, y);
         destination.postTouchEvent(1, count, new org.dsi.ifc.carplay.TouchEvent[]{a});
+        if (count > 0) MainScreenTrace.inputReturned();
     }
 
     private void finishClick() {

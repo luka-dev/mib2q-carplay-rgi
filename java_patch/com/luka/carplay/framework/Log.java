@@ -61,6 +61,7 @@ public final class Log {
     private Log() {}
 
     public static void setLevel(int l) { level = l; }
+    public static boolean isInfoEnabled() { return level >= I; }
 
     public static void e(String tag, String msg) { out(E, "E", tag, msg); }
     public static void w(String tag, String msg) { out(W, "W", tag, msg); }

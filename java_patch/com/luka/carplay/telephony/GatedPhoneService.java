@@ -1158,6 +1158,7 @@ public class GatedPhoneService implements CombiBAPServicePhone {
         String summary = n + ":" + (n > 0 ? states[0].getCallState() + ":" + states[0].isCallOptionAcceptCallEnabled() : "0");
         if (!summary.equals(lastLoggedCalls)) {
             lastLoggedCalls = summary;
+            com.luka.carplay.input.MainScreenTrace.callChanged();
             Log.i(TAG, "cluster calls: n=" + n
                 + (n > 0 ? " bapState0=" + states[0].getCallState()
                 + " accept=" + states[0].isCallOptionAcceptCallEnabled() : ""));
