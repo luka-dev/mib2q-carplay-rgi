@@ -20,6 +20,13 @@ typedef unsigned int u32;
 #define FRAME_TX_STALLED 7u /* graft -> daemon: generation closed after missing event 6 */
 #define TX_TIMEOUT_SECONDS 5u
 #define DISCONNECT_TIMEOUT_SECONDS 5u
+/* Which application an RFCOMM link belongs to: byte 1 of every bridge frame.
+ * CarPlay is 0, the value that byte always had. */
+#define BRIDGE_SERVICE_CARPLAY 0u
+#define BRIDGE_SERVICE_AA 1u
+/* Wireless Android Auto is opt-in. Without this file its service is neither
+ * registered nor advertised. Read once, when btstack starts. */
+#define AA_WIRELESS_ON_FILE "/mnt/persist/carplay/aa_wireless.on"
 #define POLL_FAILURES 0x1060u /* QNX 6.5 POLLNVAL | POLLHUP | POLLERR */
 /* Lifecycle diagnostics: a callback-side ring drained by the worker, and a
  * line budget per time window. Data and transmit-complete events never log. */
@@ -56,9 +63,10 @@ struct SdpQuery { u8 bytes[0xc0]; } __attribute__((aligned(4)));
 enum DialPhase { DIAL_IDLE, DIAL_ACL, DIAL_SDP, DIAL_OPEN, DIAL_OPEN_RETRY };
 #define RETIRED_INBOUND 1u
 #define RETIRED_OUTBOUND 2u
+#define RETIRED_AA 4u
 struct SdpAttribute { u16 id, length; const u8 *value; u16 cache, reserved; };
 struct SdpRecord { u8 bytes[0x24]; } __attribute__((aligned(4)));
-struct BridgeFrame { u8 type, reserved; u16 length; u32 generation; u8 data[MAX_DATA]; };
+struct BridgeFrame { u8 type, service; u16 length; u32 generation; u8 data[MAX_DATA]; };
 struct PollFd { int fd; short events, revents; };
 /* a: accepted/queued flag, b: bridge|overflow<<1 or SDK status, c: generation
  * or RF_ACCEPT result, d: SDK detail<<8|reason. */
@@ -114,12 +122,22 @@ struct GraftState {
      * during fresh MMI Bluetooth pairing (stock btstack PBAP/HFP/A2DP SDP). */
     u32 dial_retry_at;
     u32 dial_channel;
+    /* Appended-only Android Auto RFCOMM service, and the BRIDGE_SERVICE_* of the
+     * active link, the current dial and the queued dial. */
+    u8 aa_granted_channel, active_service, dial_service, dial_pending_service;
+    u32 aa_registered;
+    struct RfChannel aa_channel;
+    struct SdpRecord aa_record;
+    struct SdpAttribute aa_attributes[2];
+    u8 aa_service_class[19], aa_protocol[14];
     /* Close state is serialized by the SDK lock. Retired channels may still
      * receive callbacks and keep ownership of their own transmit buffer. */
     volatile u32 disconnect_kind, disconnect_started;
     volatile u32 retired_channels;
     struct RfPacket client_tx_packet;
     u8 client_tx_data[MAX_DATA];
+    struct RfPacket aa_tx_packet;
+    u8 aa_tx_data[MAX_DATA];
 };
 
 typedef char check_event_size[(sizeof(struct RfEvent) == 16) ? 1 : -1];
@@ -289,6 +307,17 @@ static const u8 phone_query[] = {
     0x02,0xa0,0x35,0x03,0x09,0,4
 };
 
+/* Same request for the phone's wireless Android Auto service,
+ * 4de17a00-52cb-11e6-bdf4-0800200c9a66. */
+static const u8 aa_phone_query[] = {
+    0x35,0x11,0x1c,0x4d,0xe1,0x7a,0x00,0x52,0xcb,0x11,0xe6,0xbd,0xf4,0x08,0x00,0x20,0x0c,0x9a,0x66,
+    0x02,0xa0,0x35,0x03,0x09,0,4
+};
+static const u8 aa_service_class_bytes[19] = {
+    0x35,0x11,0x1c,0x4d,0xe1,0x7a,0x00,0x52,0xcb,0x11,
+    0xe6,0xbd,0xf4,0x08,0x00,0x20,0x0c,0x9a,0x66
+};
+
 static const u8 service_class_bytes[19] = {
     0x35,0x11,0x1c,0x00,0x00,0x00,0x00,0xde,0xca,0xfa,
     0xde,0xde,0xca,0xde,0xaf,0xde,0xca,0xca,0xff
@@ -413,11 +442,12 @@ static void diag_flush(struct GraftState *s, struct DiagBudget *budget) {
 
 /* Caller holds lock. On overflow the caller closes this iAP connection rather
  * than silently delivering a corrupt byte stream to the daemon. */
-static int queue_push(struct GraftState *s, u8 type, u32 generation,
+static int queue_push(struct GraftState *s, u8 type, u8 service, u32 generation,
                       const u8 *data, u16 length) {
     if (s->queue_count == QUEUE_SLOTS) return 0;
     struct BridgeFrame *f = &s->queue[s->queue_write];
     f->type = type;
+    f->service = service;
     f->length = length;
     f->generation = generation;
     if (length) bytes_copy(f->data, data, length);
@@ -574,7 +604,8 @@ static void dial_cmgr_callback(void *handler, u8 event, int status) {
  * dial is still unwinding (or targets a different peer), queue one replacement
  * peer with its arrival-anchored deadline so total queued+active lifetime never
  * exceeds the daemon's REQUEST_LIFETIME_MS contract. */
-static void dial_start_with_deadline(struct GraftState *s, const u8 *address, u32 deadline) {
+static void dial_start_with_deadline(struct GraftState *s, const u8 *address, u8 service,
+                                     u32 deadline) {
     if (!s->dial_registered || !s->bridge_ready || s->active ||
         !valid_address(address) ||
         same_address(address, s->local_address) ||
@@ -587,8 +618,9 @@ static void dial_start_with_deadline(struct GraftState *s, const u8 *address, u3
     }
     if (s->dial_held || s->dial_phase != DIAL_IDLE || (s->retired_channels & RETIRED_OUTBOUND)) {
         if ((s->retired_channels & RETIRED_OUTBOUND) || s->dial_cancelled ||
-            !same_address(address, s->dial_peer)) {
+            s->dial_service != service || !same_address(address, s->dial_peer)) {
             bytes_copy(s->dial_pending_peer, address, 6);
+            s->dial_pending_service = service;
             s->dial_pending_deadline = deadline;
             s->dial_pending = 1;
         } else {
@@ -598,6 +630,7 @@ static void dial_start_with_deadline(struct GraftState *s, const u8 *address, u3
     }
     s->dial_pending = 0;
     bytes_copy(s->dial_peer, address, 6);
+    s->dial_service = service;
     s->dial_cancelled = 0;
     s->dial_deadline = deadline;
     s->dial_retry_at = 0;
@@ -611,8 +644,8 @@ static void dial_start_with_deadline(struct GraftState *s, const u8 *address, u3
     }
 }
 
-static void dial_begin(struct GraftState *s, const u8 *address) {
-    dial_start_with_deadline(s, address, monotonic_seconds() + 12u);
+static void dial_begin(struct GraftState *s, const u8 *address, u8 service) {
+    dial_start_with_deadline(s, address, service, monotonic_seconds() + 12u);
 }
 
 static void dial_tick(struct GraftState *s) {
@@ -628,7 +661,7 @@ static void dial_tick(struct GraftState *s) {
             u32 next_deadline = s->dial_pending_deadline;
             bytes_copy(next, s->dial_pending_peer, 6);
             s->dial_pending = 0;
-            dial_start_with_deadline(s, next, next_deadline);
+            dial_start_with_deadline(s, next, s->dial_pending_service, next_deadline);
         }
         return;
     }
@@ -652,8 +685,9 @@ static void dial_tick(struct GraftState *s) {
                 bytes_zero(query, sizeof(s->query));
                 *(void **)(query + 8) = remote;
                 query[0x0c] = 6; /* ServiceSearchAttributeRequest */
-                *(const u8 **)(query + 0x10) = phone_query;
-                *(u16 *)(query + 0x14) = sizeof(phone_query);
+                int aa = s->dial_service == BRIDGE_SERVICE_AA;
+                *(const u8 **)(query + 0x10) = aa ? aa_phone_query : phone_query;
+                *(u16 *)(query + 0x14) = aa ? sizeof(aa_phone_query) : sizeof(phone_query);
                 *(void (**)(const u8 *))(query + 0x18) = dial_sdp_callback;
                 s->dial_phase = DIAL_SDP;
                 int sdp_rc = SDP_QUERY(query, 0);
@@ -719,9 +753,24 @@ static void dial_tick(struct GraftState *s) {
             u32 next_deadline = s->dial_pending_deadline;
             bytes_copy(next, s->dial_pending_peer, 6);
             s->dial_pending = 0;
-            dial_start_with_deadline(s, next, next_deadline);
+            dial_start_with_deadline(s, next, s->dial_pending_service, next_deadline);
         }
     }
+}
+
+/* Each RFCOMM channel is retired on its own and keeps its own transmit buffer,
+ * so a stalled link never blocks or overwrites the other application's. */
+static u32 retired_bit(const struct GraftState *s, const void *channel) {
+    return channel == &s->client ? RETIRED_OUTBOUND :
+           channel == &s->aa_channel ? RETIRED_AA : RETIRED_INBOUND;
+}
+static struct RfPacket *channel_tx_packet(struct GraftState *s, const void *channel) {
+    return channel == &s->client ? &s->client_tx_packet :
+           channel == &s->aa_channel ? &s->aa_tx_packet : &s->tx_packet;
+}
+static u8 *channel_tx_data(struct GraftState *s, const void *channel) {
+    return channel == &s->client ? s->client_tx_data :
+           channel == &s->aa_channel ? s->aa_tx_data : s->tx_data;
 }
 
 /* Caller holds the queue guard and the SDK serializes channel changes. */
@@ -732,7 +781,7 @@ static int finish_generation(struct GraftState *s, u32 generation, u8 kind) {
     s->disconnect_kind = 0;
     __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
     ++s->generation;
-    int queued = queue_push(s, kind, generation, 0, 0);
+    int queued = queue_push(s, kind, s->active_service, generation, 0, 0);
     if (!queued)
         __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
     return queued;
@@ -740,16 +789,22 @@ static int finish_generation(struct GraftState *s, u32 generation, u8 kind) {
 
 void graft_rf_callback(void *channel, const struct RfEvent *event) {
     struct GraftState *s = ST;
-    if (!event || (channel != &s->channel && channel != &s->client)) return;
+    if (!event || (channel != &s->channel && channel != &s->aa_channel &&
+                   channel != &s->client)) return;
     int outbound = channel == &s->client;
-    u32 retired = outbound ? RETIRED_OUTBOUND : RETIRED_INBOUND;
+    u8 service = channel == &s->aa_channel ? BRIDGE_SERVICE_AA :
+                 outbound ? s->dial_service : BRIDGE_SERVICE_CARPLAY;
+    /* The extra ACL hold lets CarPlay drop the hands-free link. Android Auto
+     * keeps hands-free up, so it never needs one. */
+    int holds_acl = !outbound && service == BRIDGE_SERVICE_CARPLAY;
+    u32 retired = retired_bit(s, channel);
     if (event->code == 1u) {
         u32 bridge = __atomic_load_n(&s->bridge_ready, __ATOMIC_ACQUIRE);
         u32 overflow = __atomic_load_n(&s->overflow, __ATOMIC_ACQUIRE);
         if (outbound) return;
         int ready = bridge && !overflow && !s->active && !(s->retired_channels & retired);
         int result = RF_ACCEPT(channel, ready);
-        if (ready && (result == 0 || result == 2) && event->data != 0) {
+        if (ready && holds_acl && (result == 0 || result == 2) && event->data != 0) {
             u8 peer[6];
             bytes_copy(peer, (const u8 *)event->data + 13, 6);
             graft_hold_acl(s, peer);
@@ -781,10 +836,11 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
             /* Acquire CMGR ACL refcount BEFORE publishing FRAME_CONNECTED to the daemon,
              * so Java can never observe /tmp/carplay_rfcomm_active and drop HFP before
              * Blue SDK actually holds our handler on remDev->linkHandlers! */
-            if (!outbound) graft_hold_acl(s, peer);
+            if (holds_acl) graft_hold_acl(s, peer);
         }
         guard_lock(s);
         s->active = channel;
+        s->active_service = service;
         ++s->generation;
         s->connected = 1;
         /* Clear any stranded tx_busy from a prior link whose event 6 never arrived. */
@@ -794,7 +850,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
          * Keep SDK byte order as an opaque stable peer key, not a USB serial. */
         s->peer_valid = (u8)peer_valid;
         if (peer_valid) bytes_copy(s->peer_address, peer, 6);
-        int queued = queue_push(s, FRAME_CONNECTED, s->generation,
+        int queued = queue_push(s, FRAME_CONNECTED, service, s->generation,
                                 s->peer_address, peer_valid ? 6 : 0);
         if (!queued)
             __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
@@ -810,7 +866,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         if (outbound) s->dial_phase = DIAL_IDLE;
         if (s->active != channel) {
             guard_unlock(s);
-            if (!outbound) graft_release_acl(s);
+            if (holds_acl) graft_release_acl(s);
             /* Counted for the state probe; a duplicate is not worth a line. */
             (void)__atomic_add_fetch(&s->late_disconnects, 1u, __ATOMIC_RELAXED);
             return;
@@ -819,7 +875,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         u8 kind = s->disconnect_kind == FRAME_TX_STALLED ? FRAME_TX_STALLED : FRAME_DISCONNECTED;
         int queued = finish_generation(s, previous, kind);
         guard_unlock(s);
-        if (!outbound) graft_release_acl(s);
+        if (holds_acl) graft_release_acl(s);
         (void)__atomic_add_fetch(&s->disconnects, 1u, __ATOMIC_RELAXED);
         diag_push(s, DIAG_DISCONNECTED, (u8)queued, event->status, previous,
                   ((u32)event->detail << 8) | event->reason, 0);
@@ -833,7 +889,7 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
             guard_unlock(s);
             return;
         }
-        int queued = queue_push(s, FRAME_DATA, s->generation,
+        int queued = queue_push(s, FRAME_DATA, service, s->generation,
                                 (const u8 *)event->data, length);
         if (!queued)
             __atomic_store_n(&s->overflow, 1u, __ATOMIC_RELEASE);
@@ -841,13 +897,13 @@ void graft_rf_callback(void *channel, const struct RfEvent *event) {
         return;
     }
     if (event->code == 6u && channel == s->active &&
-        event->data == (outbound ? &s->client_tx_packet : &s->tx_packet)) {
+        event->data == channel_tx_packet(s, channel)) {
         __atomic_store_n(&s->tx_busy, 0u, __ATOMIC_RELEASE);
     }
 }
 
 static void frame_header(u8 *dst, const struct BridgeFrame *f) {
-    dst[0] = f->type; dst[1] = 0;
+    dst[0] = f->type; dst[1] = f->service;
     dst[2] = (u8)f->length; dst[3] = (u8)(f->length >> 8);
     dst[4] = (u8)f->generation; dst[5] = (u8)(f->generation >> 8);
     dst[6] = (u8)(f->generation >> 16); dst[7] = (u8)(f->generation >> 24);
@@ -885,7 +941,8 @@ static void disconnect_generation(struct GraftState *s, u32 generation, u8 kind,
                 s->dial_held = 0;
                 cmgr_rc = CMGR_REMOVE_LINK(&s->dial_cmgr);
             }
-        } else if (__atomic_load_n(&s->cmgr_registered, __ATOMIC_ACQUIRE) &&
+        } else if (s->active == &s->channel &&
+                   __atomic_load_n(&s->cmgr_registered, __ATOMIC_ACQUIRE) &&
                    __atomic_exchange_n(&s->cmgr_held, 0u, __ATOMIC_ACQ_REL)) {
             cmgr_rc = CMGR_REMOVE_LINK(&s->cmgr);
         }
@@ -913,7 +970,7 @@ static void expire_disconnect(struct GraftState *s, struct DiagBudget *budget) {
         generation = s->generation;
         /* Detach the bridge generation while the SDK finishes its close.
          * A late callback can only release the retired channel's storage. */
-        s->retired_channels |= s->active == &s->client ? RETIRED_OUTBOUND : RETIRED_INBOUND;
+        s->retired_channels |= retired_bit(s, s->active);
         finish_generation(s, generation, (u8)s->disconnect_kind);
     }
     guard_unlock(s);
@@ -940,6 +997,8 @@ static void reap_retired_channels(struct GraftState *s) {
         s->retired_channels &= ~RETIRED_INBOUND;
     if ((s->retired_channels & RETIRED_OUTBOUND) && !RF_OWNED(&s->client))
         s->retired_channels &= ~RETIRED_OUTBOUND;
+    if ((s->retired_channels & RETIRED_AA) && !RF_OWNED(&s->aa_channel))
+        s->retired_channels &= ~RETIRED_AA;
 }
 #endif
 
@@ -978,6 +1037,7 @@ static void *graft_worker(void *ignored) {
     u32 snapshot_generation = 0;
     u8 snapshot_peer[6];
     u8 snapshot_peer_valid = 0;
+    u8 snapshot_service = BRIDGE_SERVICE_CARPLAY;
     int snapshot_pending = 0;
     int ready_pending = 0;
     struct DiagBudget budget = {0, 0, 0};
@@ -1037,6 +1097,7 @@ static void *graft_worker(void *ignored) {
             guard_lock(s);
             snapshot_pending = s->connected != 0;
             snapshot_generation = s->generation;
+            snapshot_service = s->active_service;
             snapshot_peer_valid = s->peer_valid;
             if (snapshot_peer_valid) bytes_copy(snapshot_peer, s->peer_address, 6);
             guard_unlock(s);
@@ -1090,9 +1151,8 @@ static void *graft_worker(void *ignored) {
                 }
                 u32 part = tx_length - tx_offset;
                 if (part > (u32)limit) part = (u32)limit;
-                int outbound = s->active == &s->client;
-                struct RfPacket *packet = outbound ? &s->client_tx_packet : &s->tx_packet;
-                u8 *tx_data = outbound ? s->client_tx_data : s->tx_data;
+                struct RfPacket *packet = channel_tx_packet(s, s->active);
+                u8 *tx_data = channel_tx_data(s, s->active);
                 bytes_copy(tx_data, s->from_daemon + 8u + tx_offset, part);
                 bytes_zero(packet->bytes, sizeof(packet->bytes));
                 *(u8 **)(packet->bytes + 8) = tx_data;
@@ -1139,6 +1199,7 @@ static void *graft_worker(void *ignored) {
             if (ready_pending) {
                 struct BridgeFrame ready;
                 ready.type = FRAME_CONNECT_READY;
+                ready.service = BRIDGE_SERVICE_CARPLAY;
                 ready.length = 0;
                 ready.generation = 0;
                 frame_header(header, &ready);
@@ -1146,6 +1207,7 @@ static void *graft_worker(void *ignored) {
             } else if (snapshot_pending) {
                 struct BridgeFrame snap;
                 snap.type = FRAME_CONNECTED;
+                snap.service = snapshot_service;
                 snap.length = snapshot_peer_valid ? 6u : 0u;
                 snap.generation = snapshot_generation;
                 frame_header(header, &snap);
@@ -1214,7 +1276,7 @@ static void *graft_worker(void *ignored) {
                                  (u16)((u16)s->from_daemon[3] << 8);
                     u8 kind = s->from_daemon[0];
                     u32 generation = header_generation(s->from_daemon);
-                    if (s->from_daemon[1] != 0 ||
+                    if (s->from_daemon[1] > BRIDGE_SERVICE_AA ||
                         !((kind == FRAME_DATA && length && length <= MAX_DATA) ||
                           (kind == FRAME_DISCONNECTED && !length && generation) ||
                           (kind == FRAME_CONNECT_REQUEST && length == 6 && !generation) ||
@@ -1245,7 +1307,7 @@ static void *graft_worker(void *ignored) {
                     u16 length = (u16)(in_need - 8u);
                     if (s->from_daemon[0] == FRAME_CONNECT_REQUEST && s->dial_registered) {
                         SDK_LOCK();
-                        dial_begin(s, s->from_daemon + 8);
+                        dial_begin(s, s->from_daemon + 8, s->from_daemon[1]);
                         SDK_UNLOCK();
                         in_used = 0; in_need = 8;
                     } else if (s->from_daemon[0] == FRAME_DATA &&
@@ -1296,6 +1358,45 @@ bridge_broken:
             disconnect_generation(s, broken_generation, FRAME_DISCONNECTED, &budget);
         (void)USLEEP(200000);
     }
+}
+
+/* Best effort: whatever happens here, CarPlay keeps working. */
+static void aa_register(struct GraftState *s) {
+    int fd = OPEN64(AA_WIRELESS_ON_FILE, 0);
+    if (fd < 0) return;
+    (void)CLOSE(fd);
+    bytes_copy(s->aa_service_class, aa_service_class_bytes, 19);
+    bytes_copy(s->aa_protocol, protocol_bytes, 14);
+    *(u16 *)(s->aa_channel.bytes + 12) = 5035;
+    *(void (**)(void *,const struct RfEvent *))(s->aa_channel.bytes + 8) = graft_rf_callback;
+    *(void **)(s->aa_channel.bytes + 20) = s;
+    int status = RF_REGISTER(&s->aa_channel, &s->aa_granted_channel, 0);
+    if (!status) {
+        s->aa_protocol[13] = s->aa_granted_channel;
+        s->aa_attributes[0].id = 1;
+        s->aa_attributes[0].length = 19;
+        s->aa_attributes[0].value = s->aa_service_class;
+        s->aa_attributes[1].id = 4;
+        s->aa_attributes[1].length = 14;
+        s->aa_attributes[1].value = s->aa_protocol;
+        s->aa_record.bytes[8] = 2;
+        *(struct SdpAttribute **)(s->aa_record.bytes + 12) = s->aa_attributes;
+        status = SDP_ADD(&s->aa_record);
+        if (!status)
+            s->aa_registered = 1;
+        else
+            (void)RF_DEREGISTER(&s->aa_channel, &s->aa_granted_channel);
+    }
+    (void)SLOGF(SLOG_CODE, status ? SLOG_WARNING : SLOG_INFO,
+                "[cp-graft] Android Auto service status=%d channel=%u",
+                status, s->aa_granted_channel);
+}
+
+static void aa_unregister(struct GraftState *s) {
+    if (!s->aa_registered) return;
+    s->aa_registered = 0;
+    (void)SDP_REMOVE(&s->aa_record);
+    (void)RF_DEREGISTER(&s->aa_channel, &s->aa_granted_channel);
 }
 
 void graft_init(void) {
@@ -1353,6 +1454,7 @@ void graft_init(void) {
                     status, s->granted_channel);
         return;
     }
+    aa_register(s);
     /* Register CMGR handler BEFORE starting worker thread so bridge_ready can never
      * become 1 (and accept RFCOMM opens) without CMGR ACL refcounting already armed. */
     u32 cmgr_ok = 0;
@@ -1365,6 +1467,7 @@ void graft_init(void) {
     }
 #endif
     if (PTHREAD_CREATE(&s->worker_tid, 0, graft_worker, 0) != 0) {
+        aa_unregister(s);
         (void)SDP_REMOVE(&s->carplay_record);
         (void)SDP_REMOVE(&s->record);
         (void)RF_DEREGISTER(&s->channel, &s->granted_channel);
