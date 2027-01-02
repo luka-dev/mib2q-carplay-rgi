@@ -116,6 +116,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
     case "$group" in
         checks)
             run_step "check_docs" python3 scripts/check_docs.py
+            run_step "test_aa_lab" python3 -m unittest tests/test_aa_lab.py
             run_step "test_check_docs" python3 scripts/test_check_docs.py
             run_step "check_local_protocols" python3 scripts/check_local_protocols.py
             run_step "check_model_settings" python3 scripts/check_model_settings.py \
