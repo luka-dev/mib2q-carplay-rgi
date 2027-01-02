@@ -20,6 +20,8 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/NowPlayingClearTest.java" \
     "$PROJECT_DIR/tests/CoverArtStockChainTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsAvailabilityTest.java" \
+    "$PROJECT_DIR/tests/ModUpdateMenuTest.java" \
+    "$PROJECT_DIR/tests/ModUpdateWidgetsTest.java" \
     "$PROJECT_DIR/tests/SoundControlAvailabilityTest.java" \
     "$PROJECT_DIR/tests/SoundProcessingPersistTest.java" \
     "$PROJECT_DIR/tests/SoundProcessingProfilesTest.java" \
@@ -65,6 +67,12 @@ for variant in us eu cn cn1301 cn1404; do
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         CarPlaySettingsAvailabilityTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
+        com.luka.carplay.connectivity.ModUpdateMenuTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
+        ModUpdateWidgetsTest
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         SoundControlAvailabilityTest

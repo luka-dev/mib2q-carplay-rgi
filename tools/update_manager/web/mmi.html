@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="same-origin">
+  <title>CarPlay · MMI</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/messages.js"></script>
+  <script defer src="/ui.js"></script>
+  <script defer src="/mmi.js"></script>
+</head>
+<body class="mmi">
+  <header id="top"></header>
+  <main>
+    <div class="hero">
+      <div>
+        <h1 id="title"></h1>
+        <p id="version"></p>
+      </div>
+      <svg class="coupe" viewBox="0 0 640 196" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="metal" x2="0" y2="1">
+            <stop stop-color="#abb4c0"/><stop offset=".16" stop-color="#46505b"/>
+            <stop offset=".44" stop-color="#151a20"/><stop offset=".48" stop-color="#69737e"/>
+            <stop offset=".56" stop-color="#272c32"/><stop offset="1" stop-color="#08090b"/>
+          </linearGradient>
+          <linearGradient id="trim">
+            <stop stop-color="#535a61"/><stop offset=".34" stop-color="#effaff"/>
+            <stop offset="1" stop-color="#4f5661"/>
+          </linearGradient>
+          <linearGradient id="red">
+            <stop stop-color="#f30a35" stop-opacity="0"/><stop offset=".85" stop-color="#ef1236"/>
+            <stop offset="1" stop-color="#ff9a93"/>
+          </linearGradient>
+          <radialGradient id="light">
+            <stop stop-color="#93a7bd" stop-opacity=".36"/><stop offset="1" stop-color="#758aa2" stop-opacity="0"/>
+          </radialGradient>
+          <g id="wheel">
+            <circle r="34" fill="#08090b" stroke="#262b31"/>
+            <circle r="25" fill="#101114" stroke="url(#trim)" stroke-width="2"/>
+            <path id="spoke" d="M-5 -23L-1 -5L1 -5L4 -23L1 -20L-1 -11L-3 -22Z" fill="url(#trim)"/>
+            <use href="#spoke" transform="rotate(45)"/><use href="#spoke" transform="rotate(90)"/>
+            <use href="#spoke" transform="rotate(135)"/><use href="#spoke" transform="rotate(180)"/>
+            <use href="#spoke" transform="rotate(225)"/><use href="#spoke" transform="rotate(270)"/>
+            <use href="#spoke" transform="rotate(315)"/>
+            <circle r="5" stroke="#7f8792"/>
+          </g>
+        </defs>
+        <ellipse cx="355" cy="170" rx="283" ry="14" fill="url(#light)"/>
+        <ellipse cx="343" cy="164" rx="238" ry="6" fill="#050607"/>
+        <path d="M87 130L83 116L90 99L90 83L84 77L143 68C226 42 247 26 326 28C376 29 408 52 456 72C532 79 580 88 589 107L594 143L600 151L547 151C559 78 457 80 470 151L225 151C236 79 136 80 149 148L98 142Z" fill="url(#metal)"/>
+        <path d="M85 77L143 68C226 42 247 26 326 28C376 29 408 52 456 72C532 79 580 88 589 107" stroke="url(#trim)" stroke-width="2"/>
+        <path d="M178 70C245 40 270 34 321 35C362 35 400 56 432 73L318 74Z" fill="#090b0f" stroke="#939ba4"/>
+        <path d="M310 35L299 74H317L318 35Z" fill="#262b31"/>
+        <path d="M95 88L211 93L439 96Q496 88 575 96M225 138L457 142L450 148H230Z" stroke="url(#trim)"/>
+        <path d="M221 75L242 135M313 75L316 139M438 76Q453 96 442 136M218 87H236M332 88H351" stroke="#0a0c0f"/>
+        <path d="M422 79L402 72Q395 64 411 64L426 67L430 76Z" fill="#303842" stroke="url(#trim)"/>
+        <path d="M540 98L581 101L588 110L554 108Z" fill="#e2f6ff"/>
+        <path d="M550 101L581 104L586 109L556 106ZM556 118L589 115L590 139L560 143Z" fill="#07090b"/>
+        <path d="M555 113L640 120L588 109Z" fill="url(#light)"/>
+        <path d="M0 85L145 85L131 98L0 92Z" fill="url(#red)"/>
+        <path d="M90 87H142L132 96L101 94" stroke="#ffcbc6" stroke-width="2"/>
+        <use href="#wheel" x="187" y="136"/><use href="#wheel" x="509" y="136"/>
+      </svg>
+    </div>
+    <div id="error" role="alert"></div>
+    <section id="panel" tabindex="-1"></section>
+    <footer id="bench"></footer>
+    <noscript>Enable JavaScript to use the local MMI bench.</noscript>
+  </main>
+</body>
+</html>

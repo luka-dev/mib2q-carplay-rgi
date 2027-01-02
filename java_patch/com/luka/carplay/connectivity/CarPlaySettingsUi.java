@@ -2975,10 +2975,19 @@ public final class CarPlaySettingsUi {
             if (nav != null) {
                 menu.addWithPosition(nav.createMainEntryItem(
                     TEXT_FAV_BUTTONS, TEXT_FAV_BUTTONS_HINT, INTERNAL_ID_FAV_BUTTONS), pos++);
+                addUpdateRow(menu, nav, pos, ENV_FILE);
             }
 
             syncAudioRowsEnabledState();
             syncMenuEnabledStates();
+        }
+
+        // Read-only opt-in at screen construction. No connection, worker,
+        // DSI subscription or persistent preference on this path.
+        private void addUpdateRow(MenuController menu, AppLinksSettingsMenu nav, int pos, String envFile) {
+            if (!"1".equals(readEnvValue(envFile, "CARPLAY_UPDATE_MANAGER"))) return;
+            String[] words = ModUpdateText.forHmi(getFramework());
+            menu.addWithPosition(nav.createUpdateEntry(words), pos);
         }
 
         private static void updateScreenTitle(AbstractScreenWidget screen, int titleTextId) {
