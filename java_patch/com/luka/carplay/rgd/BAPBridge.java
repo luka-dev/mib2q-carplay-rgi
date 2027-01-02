@@ -1419,6 +1419,21 @@ public class BAPBridge {
     }
 
     /**
+     * Right after a successful onStart(), before the first update(): open the session in
+     * RouteGuidance's selected phase (the CarPlay settings default view, or an OK pick made
+     * while Hidden) instead of onStart's road text. onStart() wiped the trip times and the
+     * phone resends them only on change, so seed them from State as publishInfoOnly does:
+     * a reopen on a distance-only delta then shows Time, not road text, and a later OK
+     * finds them too. Publishes nothing by itself.
+     */
+    public void presetInfoPhase(RouteGuidance.State s, int phase) {
+        infoPhase = (phase == 0) ? 0 : 1;
+        cacheTravelInfo(s, RouteGuidance.State.DIRTY_ETA
+            | RouteGuidance.State.DIRTY_TIME_REMAINING
+            | RouteGuidance.State.DIRTY_DIST_DEST);
+    }
+
+    /**
      * Immediate View/OK refresh, executed by RouteGuidance's serialized worker.
      * State and the explicit output caches survive ordinary delta clearing, so
      * this never waits for the next iOS route-guidance packet.

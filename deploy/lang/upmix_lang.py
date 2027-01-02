@@ -2006,7 +2006,7 @@ CM_TEXTS = {
     ],
 }
 
-# Slots 1525..1597 in HMIConnectivityEvoHigh (text ids 2501525..2501597),
+# Slots 1525..1617 in HMIConnectivityEvoHigh (text ids 2501525..2501617),
 # kept in lockstep with CarPlaySettingsUi.FALLBACK_TEXTS:
 # 25: TEXT_WIRELESS_CARPLAY            (2501525)
 # 26: TEXT_WIRELESS_CARPLAY_HINT       (2501526)
@@ -2081,6 +2081,22 @@ CM_TEXTS = {
 # 95: TEXT_ALT_SCALE_HINT              (2501595)
 # 96: TEXT_WIRED_REMINDER_ONLY         (2501596)
 # 97: TEXT_WIRED_REMINDER_ONLY_HINT    (2501597)
+# 98: TEXT_CURSOR_PHYSICAL_CLICK     (2501598)
+# 99: TEXT_CURSOR_PHYSICAL_CLICK_HINT (2501599)
+# 100: TEXT_CURSOR_DOUBLE_TAP        (2501600)
+# 101: TEXT_CURSOR_DOUBLE_TAP_HINT   (2501601)
+# 102: TEXT_WIRELESS_SSID_HIDDEN_WARN (2501602)
+# 103: TEXT_WLAN_SSID_HIDDEN_POPUP   (2501603)
+# 104..108: reserved, left empty (retired Touchpad Type texts, 2501604..2501608)
+# 109: TEXT_RGI_INFO_VIEW            (2501609)
+# 110: TEXT_RGI_INFO_VIEW_ROAD       (2501610)
+# 111: TEXT_RGI_INFO_VIEW_ARRIVAL    (2501611)
+# 112: TEXT_RGI_INFO_VIEW_HINT       (2501612)
+# 113: TEXT_RGI_INFO_HOLD            (2501613)
+# 114: TEXT_RGI_INFO_HOLD_SHORT      (2501614)
+# 115: TEXT_RGI_INFO_HOLD_LONG       (2501615)
+# 116: TEXT_RGI_INFO_HOLD_UNTIL_OK   (2501616)
+# 117: TEXT_RGI_INFO_HOLD_HINT       (2501617)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2163,6 +2179,16 @@ CM_TEXTS_EXTRA = {
         "Double-tap the touchpad to click under the cursor",
         "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
         "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay.",
+        "", "", "", "", "",
+        "Default Route Info",
+        "Road Info",
+        "Arrival Time",
+        "What the cluster shows during guidance; press OK on the left steering-wheel roller to switch",
+        "Route Info Auto-Return",
+        "20 s",
+        "60 s",
+        "Until OK",
+        "How long the view picked with OK stays before the default returns",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2243,6 +2269,16 @@ CM_TEXTS_EXTRA = {
         "Auf das Touchpad doppeltippen, um am Zeiger zu klicken",
         "WLAN-SSID ausgeblendet - Sichtbarkeit in MMI-WLAN aktivieren",
         "Die WLAN-Hotspot-SSID ist ausgeblendet. Sichtbarkeit in den MMI-WLAN-Einstellungen f\u00fcr Wireless CarPlay aktivieren.",
+        "", "", "", "", "",
+        "Standard-Routeninfo",
+        "Stra\u00dfeninfo",
+        "Ankunftszeit",
+        "Was das Kombiinstrument bei der Zielf\u00fchrung zeigt; OK an der linken Lenkradwalze schaltet um",
+        "Routeninfo-R\u00fcckkehr",
+        "20 s",
+        "60 s",
+        "Bis OK",
+        "Wie lange die mit OK gew\u00e4hlte Ansicht bleibt, bevor die Standardansicht zur\u00fcckkehrt",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2323,6 +2359,16 @@ CM_TEXTS_EXTRA = {
         "\u0414\u0432\u043e\u0439\u043d\u043e\u0435 \u043a\u0430\u0441\u0430\u043d\u0438\u0435 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0438\u043a\u0430 \u043f\u043e\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
         "SSID Wi-Fi \u0441\u043a\u0440\u044b\u0442 - \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0432\u0438\u0434\u0438\u043c\u043e\u0441\u0442\u044c \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 Wi-Fi MMI",
         "SSID \u0442\u043e\u0447\u043a\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u0430 Wi-Fi \u0441\u043a\u0440\u044b\u0442. \u0412\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0432\u0438\u0434\u0438\u043c\u043e\u0441\u0442\u044c \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 Wi-Fi MMI \u0434\u043b\u044f \u0431\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0433\u043e CarPlay.",
+        "", "", "", "", "",
+        "\u0418\u043d\u0444\u043e \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0430 \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e",
+        "\u0418\u043d\u0444\u043e \u043e \u0434\u043e\u0440\u043e\u0433\u0435",
+        "\u0412\u0440\u0435\u043c\u044f \u043f\u0440\u0438\u0431\u044b\u0442\u0438\u044f",
+        "\u0427\u0442\u043e \u043f\u043e\u043a\u0430\u0437\u044b\u0432\u0430\u0435\u0442 \u043f\u0440\u0438\u0431\u043e\u0440\u043d\u0430\u044f \u043f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u0438 \u0432\u0435\u0434\u0435\u043d\u0438\u0438; OK \u043d\u0430 \u043b\u0435\u0432\u043e\u043c \u043a\u043e\u043b\u0451\u0441\u0438\u043a\u0435 \u0440\u0443\u043b\u044f \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0430\u0435\u0442",
+        "\u0412\u043e\u0437\u0432\u0440\u0430\u0442 \u0438\u043d\u0444\u043e \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0430",
+        "20 \u0441",
+        "60 \u0441",
+        "\u0414\u043e \u043d\u0430\u0436\u0430\u0442\u0438\u044f OK",
+        "\u0421\u043a\u043e\u043b\u044c\u043a\u043e \u0434\u0435\u0440\u0436\u0438\u0442\u0441\u044f \u0432\u0438\u0434, \u0432\u044b\u0431\u0440\u0430\u043d\u043d\u044b\u0439 \u043a\u043d\u043e\u043f\u043a\u043e\u0439 OK, \u0434\u043e \u0432\u043e\u0437\u0432\u0440\u0430\u0442\u0430 \u043a \u0432\u0438\u0434\u0443 \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2403,6 +2449,16 @@ CM_TEXTS_EXTRA = {
         "\u041f\u043e\u0434\u0432\u0456\u0439\u043d\u0438\u0439 \u0434\u043e\u0442\u0438\u043a \u0434\u043e \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0456\u043a\u0443 \u043f\u0456\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
         "SSID Wi-Fi \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e - \u0443\u0432\u0456\u043c\u043a\u043d\u0456\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u0456\u0441\u0442\u044c \u0443 Wi-Fi MMI",
         "SSID \u0442\u043e\u0447\u043a\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u0443 Wi-Fi \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e. \u0423\u0432\u0456\u043c\u043a\u043d\u0456\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u0456\u0441\u0442\u044c \u0443 \u043d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f\u0445 Wi-Fi MMI \u0434\u043b\u044f \u0431\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u043e\u0433\u043e CarPlay.",
+        "", "", "", "", "",
+        "\u0406\u043d\u0444\u043e \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0443 \u0437\u0430 \u0437\u0430\u043c\u043e\u0432\u0447\u0443\u0432\u0430\u043d\u043d\u044f\u043c",
+        "\u0406\u043d\u0444\u043e \u043f\u0440\u043e \u0434\u043e\u0440\u043e\u0433\u0443",
+        "\u0427\u0430\u0441 \u043f\u0440\u0438\u0431\u0443\u0442\u0442\u044f",
+        "\u0429\u043e \u043f\u043e\u043a\u0430\u0437\u0443\u0454 \u043f\u0430\u043d\u0435\u043b\u044c \u043f\u0440\u0438\u043b\u0430\u0434\u0456\u0432 \u043f\u0456\u0434 \u0447\u0430\u0441 \u0432\u0435\u0434\u0435\u043d\u043d\u044f; OK \u043d\u0430 \u043b\u0456\u0432\u043e\u043c\u0443 \u043a\u043e\u043b\u0456\u0449\u0430\u0442\u043a\u0443 \u043a\u0435\u0440\u043c\u0430 \u043f\u0435\u0440\u0435\u043c\u0438\u043a\u0430\u0454",
+        "\u041f\u043e\u0432\u0435\u0440\u043d\u0435\u043d\u043d\u044f \u0456\u043d\u0444\u043e \u043c\u0430\u0440\u0448\u0440\u0443\u0442\u0443",
+        "20 \u0441",
+        "60 \u0441",
+        "\u0414\u043e \u043d\u0430\u0442\u0438\u0441\u043a\u0430\u043d\u043d\u044f OK",
+        "\u0421\u043a\u0456\u043b\u044c\u043a\u0438 \u0442\u0440\u0438\u043c\u0430\u0454\u0442\u044c\u0441\u044f \u0432\u0438\u0433\u043b\u044f\u0434, \u0432\u0438\u0431\u0440\u0430\u043d\u0438\u0439 \u043a\u043d\u043e\u043f\u043a\u043e\u044e OK, \u0434\u043e \u043f\u043e\u0432\u0435\u0440\u043d\u0435\u043d\u043d\u044f \u0432\u0438\u0433\u043b\u044f\u0434\u0443 \u0437\u0430 \u0437\u0430\u043c\u043e\u0432\u0447\u0443\u0432\u0430\u043d\u043d\u044f\u043c",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2483,6 +2539,16 @@ CM_TEXTS_EXTRA = {
         "\u0627\u0646\u0642\u0631 \u0645\u0631\u062a\u064a\u0646 \u0639\u0644\u0649 \u0644\u0648\u062d\u0629 \u0627\u0644\u0644\u0645\u0633 \u0644\u0644\u0646\u0642\u0631 \u0639\u0646\u062f \u0627\u0644\u0645\u0624\u0634\u0631",
         "\u0627\u0633\u0645 \u0634\u0628\u0643\u0629 Wi-Fi \u0645\u062e\u0641\u064a - \u0641\u0639\u0651\u0644 \u0627\u0644\u0638\u0647\u0648\u0631 \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a Wi-Fi",
         "\u0627\u0633\u0645 \u0646\u0642\u0637\u0629 \u0627\u062a\u0635\u0627\u0644 Wi-Fi \u0645\u062e\u0641\u064a. \u0641\u0639\u0651\u0644 \u0627\u0644\u0638\u0647\u0648\u0631 \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a Wi-Fi \u0644\u0640 CarPlay \u0627\u0644\u0644\u0627\u0633\u0644\u0643\u064a.",
+        "", "", "", "", "",
+        "\u0645\u0639\u0644\u0648\u0645\u0627\u062a \u0627\u0644\u0645\u0633\u0627\u0631 \u0627\u0644\u0627\u0641\u062a\u0631\u0627\u0636\u064a\u0629",
+        "\u0645\u0639\u0644\u0648\u0645\u0627\u062a \u0627\u0644\u0637\u0631\u064a\u0642",
+        "\u0648\u0642\u062a \u0627\u0644\u0648\u0635\u0648\u0644",
+        "\u0645\u0627 \u062a\u0639\u0631\u0636\u0647 \u0644\u0648\u062d\u0629 \u0627\u0644\u0639\u062f\u0627\u062f\u0627\u062a \u0623\u062b\u0646\u0627\u0621 \u0627\u0644\u0625\u0631\u0634\u0627\u062f\u061b \u0627\u0636\u063a\u0637 OK \u0639\u0644\u0649 \u0627\u0644\u0628\u0643\u0631\u0629 \u0627\u0644\u064a\u0633\u0631\u0649 \u0641\u064a \u0627\u0644\u0645\u0642\u0648\u062f \u0644\u0644\u062a\u0628\u062f\u064a\u0644",
+        "\u0627\u0644\u0639\u0648\u062f\u0629 \u0627\u0644\u062a\u0644\u0642\u0627\u0626\u064a\u0629 \u0644\u0645\u0639\u0644\u0648\u0645\u0627\u062a \u0627\u0644\u0645\u0633\u0627\u0631",
+        "20 \u062b",
+        "60 \u062b",
+        "\u062d\u062a\u0649 \u0627\u0644\u0636\u063a\u0637 \u0639\u0644\u0649 OK",
+        "\u0645\u062f\u0629 \u0628\u0642\u0627\u0621 \u0627\u0644\u0639\u0631\u0636 \u0627\u0644\u0645\u062e\u062a\u0627\u0631 \u0628\u0632\u0631 OK \u0642\u0628\u0644 \u0627\u0644\u0639\u0648\u062f\u0629 \u0625\u0644\u0649 \u0627\u0644\u0639\u0631\u0636 \u0627\u0644\u0627\u0641\u062a\u0631\u0627\u0636\u064a",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2563,6 +2629,16 @@ CM_TEXTS_EXTRA = {
         "Dvojit\u00fdm poklep\u00e1n\u00edm na touchpad kliknete pod kurzorem",
         "Wi-Fi SSID je skryt\u00e9 - zapn\u011bte viditelnost v MMI Wi-Fi",
         "SSID hotspotu Wi-Fi je skryt\u00e9. Zapn\u011bte viditelnost v nastaven\u00ed Wi-Fi MMI pro bezdr\u00e1tov\u00fd CarPlay.",
+        "", "", "", "", "",
+        "V\u00fdchoz\u00ed info o trase",
+        "Info o silnici",
+        "\u010cas p\u0159\u00edjezdu",
+        "Co p\u0159\u00edstrojov\u00fd panel zobrazuje p\u0159i nav\u00e1d\u011bn\u00ed; p\u0159epnete tla\u010d\u00edtkem OK na lev\u00e9m v\u00e1le\u010dku volantu",
+        "N\u00e1vrat info o trase",
+        "20 s",
+        "60 s",
+        "Do stisku OK",
+        "Jak dlouho z\u016fstane zobrazen\u00ed zvolen\u00e9 tla\u010d\u00edtkem OK, ne\u017e se vr\u00e1t\u00ed v\u00fdchoz\u00ed",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2643,6 +2719,16 @@ CM_TEXTS_EXTRA = {
         "Dobbelttryk p\u00e5 touchpaden for at klikke under mark\u00f8ren",
         "Wi-Fi-SSID er skjult - sl\u00e5 synlighed til i MMI Wi-Fi",
         "Wi-Fi-hotspot-SSID er skjult. Sl\u00e5 synlighed til i MMI Wi-Fi-indstillinger for tr\u00e5dl\u00f8s CarPlay.",
+        "", "", "", "", "",
+        "Standard ruteinfo",
+        "Vejinfo",
+        "Ankomsttid",
+        "Hvad instrumentpanelet viser under vejledning; tryk OK p\u00e5 venstre rullehjul p\u00e5 rattet for at skifte",
+        "Automatisk retur af ruteinfo",
+        "20 s",
+        "60 s",
+        "Indtil OK",
+        "Hvor l\u00e6nge visningen valgt med OK bliver, f\u00f8r standardvisningen vender tilbage",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2723,6 +2809,16 @@ CM_TEXTS_EXTRA = {
         "\u03a0\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 \u03b4\u03cd\u03bf \u03c6\u03bf\u03c1\u03ad\u03c2 \u03c3\u03c4\u03bf touchpad \u03b3\u03b9\u03b1 \u03ba\u03bb\u03b9\u03ba \u03c3\u03c4\u03bf\u03bd \u03b4\u03b5\u03af\u03ba\u03c4\u03b7",
         "\u039a\u03c1\u03c5\u03c6\u03cc Wi-Fi SSID - \u03b5\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03bf\u03c1\u03b1\u03c4\u03cc\u03c4\u03b7\u03c4\u03b1 \u03c3\u03c4\u03bf MMI Wi-Fi",
         "\u03a4\u03bf SSID \u03c4\u03bf\u03c5 hotspot Wi-Fi \u03b5\u03af\u03bd\u03b1\u03b9 \u03ba\u03c1\u03c5\u03c6\u03cc. \u0395\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03c4\u03b7\u03bd \u03bf\u03c1\u03b1\u03c4\u03cc\u03c4\u03b7\u03c4\u03b1 \u03c3\u03c4\u03b9\u03c2 \u03c1\u03c5\u03b8\u03bc\u03af\u03c3\u03b5\u03b9\u03c2 Wi-Fi MMI \u03b3\u03b9\u03b1 \u03b1\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay.",
+        "", "", "", "", "",
+        "\u03a0\u03c1\u03bf\u03b5\u03c0\u03b9\u03bb\u03b5\u03b3\u03bc\u03ad\u03bd\u03b5\u03c2 \u03c0\u03bb\u03b7\u03c1\u03bf\u03c6\u03bf\u03c1\u03af\u03b5\u03c2 \u03b4\u03b9\u03b1\u03b4\u03c1\u03bf\u03bc\u03ae\u03c2",
+        "\u03a0\u03bb\u03b7\u03c1\u03bf\u03c6\u03bf\u03c1\u03af\u03b5\u03c2 \u03b4\u03c1\u03cc\u03bc\u03bf\u03c5",
+        "\u038f\u03c1\u03b1 \u03ac\u03c6\u03b9\u03be\u03b7\u03c2",
+        "\u03a4\u03b9 \u03b4\u03b5\u03af\u03c7\u03bd\u03b5\u03b9 \u03bf \u03c0\u03af\u03bd\u03b1\u03ba\u03b1\u03c2 \u03bf\u03c1\u03b3\u03ac\u03bd\u03c9\u03bd \u03ba\u03b1\u03c4\u03ac \u03c4\u03b7\u03bd \u03ba\u03b1\u03b8\u03bf\u03b4\u03ae\u03b3\u03b7\u03c3\u03b7\u00b7 \u03c0\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 OK \u03c3\u03c4\u03bf\u03bd \u03b1\u03c1\u03b9\u03c3\u03c4\u03b5\u03c1\u03cc \u03c4\u03c1\u03bf\u03c7\u03cc \u03c4\u03bf\u03c5 \u03c4\u03b9\u03bc\u03bf\u03bd\u03b9\u03bf\u03cd \u03b3\u03b9\u03b1 \u03b5\u03bd\u03b1\u03bb\u03bb\u03b1\u03b3\u03ae",
+        "\u0391\u03c5\u03c4\u03cc\u03bc\u03b1\u03c4\u03b7 \u03b5\u03c0\u03b1\u03bd\u03b1\u03c6\u03bf\u03c1\u03ac \u03c0\u03bb\u03b7\u03c1\u03bf\u03c6\u03bf\u03c1\u03b9\u03ce\u03bd",
+        "20 \u03b4",
+        "60 \u03b4",
+        "\u0388\u03c9\u03c2 \u03c4\u03bf OK",
+        "\u03a0\u03cc\u03c3\u03bf \u03c0\u03b1\u03c1\u03b1\u03bc\u03ad\u03bd\u03b5\u03b9 \u03b7 \u03c0\u03c1\u03bf\u03b2\u03bf\u03bb\u03ae \u03c0\u03bf\u03c5 \u03b5\u03c0\u03b9\u03bb\u03ad\u03c7\u03b8\u03b7\u03ba\u03b5 \u03bc\u03b5 OK \u03c0\u03c1\u03b9\u03bd \u03b5\u03c0\u03b1\u03bd\u03ad\u03bb\u03b8\u03b5\u03b9 \u03b7 \u03c0\u03c1\u03bf\u03b5\u03c0\u03b9\u03bb\u03bf\u03b3\u03ae",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2803,6 +2899,16 @@ CM_TEXTS_EXTRA = {
         "Toca dos veces el panel t\u00e1ctil para hacer clic",
         "SSID Wi-Fi oculto - active la visibilidad en ajustes Wi-Fi MMI",
         "El SSID del punto de acceso Wi-Fi est\u00e1 oculto. Active la visibilidad en ajustes Wi-Fi del MMI para CarPlay inal\u00e1mbrico.",
+        "", "", "", "", "",
+        "Info de ruta predeterminada",
+        "Info de la v\u00eda",
+        "Hora de llegada",
+        "Qu\u00e9 muestra el cuadro durante la gu\u00eda; pulsa OK en la ruleta izquierda del volante para cambiar",
+        "Retorno de info de ruta",
+        "20 s",
+        "60 s",
+        "Hasta pulsar OK",
+        "Cu\u00e1nto se mantiene la vista elegida con OK antes de volver a la predeterminada",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2883,6 +2989,16 @@ CM_TEXTS_EXTRA = {
         "Napsauta osoittimen kohdalta kaksoisnapauttamalla levy\u00e4",
         "Wi-Fi SSID piilotettu - ota n\u00e4kyvyys k\u00e4ytt\u00f6\u00f6n MMI Wi-Fi:ss\u00e4",
         "Wi-Fi-tukiaseman SSID on piilotettu. Ota n\u00e4kyvyys k\u00e4ytt\u00f6\u00f6n MMI:n Wi-Fi-asetuksissa langatonta CarPlayta varten.",
+        "", "", "", "", "",
+        "Oletusreittitieto",
+        "Tietieto",
+        "Saapumisaika",
+        "Mit\u00e4 mittaristo n\u00e4ytt\u00e4\u00e4 opastuksen aikana; vaihda painamalla OK ohjauspy\u00f6r\u00e4n vasemmasta rullasta",
+        "Reittitiedon paluu",
+        "20 s",
+        "60 s",
+        "OK-painallukseen asti",
+        "Kuinka kauan OK-painikkeella valittu n\u00e4kym\u00e4 pysyy ennen oletusn\u00e4kym\u00e4\u00e4n paluuta",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2963,6 +3079,16 @@ CM_TEXTS_EXTRA = {
         "Touchez deux fois le pav\u00e9 pour cliquer sous le curseur",
         "SSID Wi-Fi masqu\u00e9 - activez la visibilit\u00e9 dans Wi-Fi MMI",
         "Le SSID du hotspot Wi-Fi est masqu\u00e9. Activez la visibilit\u00e9 dans les r\u00e9glages Wi-Fi MMI pour CarPlay sans fil.",
+        "", "", "", "", "",
+        "Info itin\u00e9raire par d\u00e9faut",
+        "Info route",
+        "Heure d\u2019arriv\u00e9e",
+        "Ce qu\u2019affiche le combin\u00e9 pendant le guidage ; appuyez sur OK de la molette gauche du volant pour basculer",
+        "Retour auto de l\u2019info itin\u00e9raire",
+        "20 s",
+        "60 s",
+        "Jusqu\u2019\u00e0 OK",
+        "Dur\u00e9e d\u2019affichage de la vue choisie avec OK avant le retour \u00e0 la vue par d\u00e9faut",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -3043,6 +3169,16 @@ CM_TEXTS_EXTRA = {
         "Koppintson dupl\u00e1n a touchpadra a kattint\u00e1shoz",
         "Wi-Fi SSID rejtett - kapcsolja be a l\u00e1that\u00f3s\u00e1got az MMI Wi-Fi-ben",
         "A Wi-Fi hotspot SSID rejtett. Kapcsolja be a l\u00e1that\u00f3s\u00e1got az MMI Wi-Fi be\u00e1ll\u00edt\u00e1saiban a vezet\u00e9k n\u00e9lk\u00fcli CarPlayhez.",
+        "", "", "", "", "",
+        "Alap\u00e9rtelmezett \u00fatvonalinf\u00f3",
+        "\u00datinf\u00f3",
+        "\u00c9rkez\u00e9si id\u0151",
+        "Mit mutat a m\u0171szerfal \u00fatvonalvezet\u00e9s k\u00f6zben; v\u00e1lt\u00e1s a korm\u00e1ny bal g\u00f6rg\u0151j\u00e9n l\u00e9v\u0151 OK gombbal",
+        "\u00datvonalinf\u00f3 vissza\u00e1ll\u00e1sa",
+        "20 mp",
+        "60 mp",
+        "OK megnyom\u00e1s\u00e1ig",
+        "Mennyi ideig marad az OK gombbal v\u00e1lasztott n\u00e9zet, miel\u0151tt vissza\u00e1ll az alap\u00e9rtelmezett",
     ],
     "it": [
         "CarPlay wireless",
@@ -3123,6 +3259,16 @@ CM_TEXTS_EXTRA = {
         "Tocca due volte il touchpad per cliccare sul cursore",
         "SSID Wi-Fi nascosto - attiva la visibilit\u00e0 in Wi-Fi MMI",
         "L'SSID dell'hotspot Wi-Fi \u00e8 nascosto. Attiva la visibilit\u00e0 nelle impostazioni Wi-Fi MMI per CarPlay wireless.",
+        "", "", "", "", "",
+        "Info percorso predefinita",
+        "Info strada",
+        "Orario di arrivo",
+        "Cosa mostra il quadro strumenti durante la guida; premi OK sulla rotella sinistra del volante per cambiare",
+        "Ritorno info percorso",
+        "20 s",
+        "60 s",
+        "Fino a OK",
+        "Quanto resta la vista scelta con OK prima di tornare a quella predefinita",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -3203,6 +3349,16 @@ CM_TEXTS_EXTRA = {
         "\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9\u3092\u30c0\u30d6\u30eb\u30bf\u30c3\u30d7\u3057\u3066\u30ab\u30fc\u30bd\u30eb\u4f4d\u7f6e\u3092\u30af\u30ea\u30c3\u30af",
         "Wi-Fi SSID\u304c\u975e\u8868\u793a\u3067\u3059 - MMI Wi-Fi\u8a2d\u5b9a\u3067\u516c\u958b\u3092\u6709\u52b9\u306b\u3057\u3066\u304f\u3060\u3055\u3044",
         "Wi-Fi\u30db\u30c3\u30c8\u30b9\u30dd\u30c3\u30c8\u306eSSID\u304c\u975e\u8868\u793a\u3067\u3059\u3002\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u306e\u305f\u3081MMI Wi-Fi\u8a2d\u5b9a\u3067\u516c\u958b\u3092\u6709\u52b9\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+        "", "", "", "", "",
+        "\u30eb\u30fc\u30c8\u60c5\u5831\u306e\u521d\u671f\u8868\u793a",
+        "\u9053\u8def\u60c5\u5831",
+        "\u5230\u7740\u6642\u523b",
+        "\u6848\u5185\u4e2d\u306b\u30e1\u30fc\u30bf\u30fc\u306b\u8868\u793a\u3059\u308b\u5185\u5bb9\u3002\u30b9\u30c6\u30a2\u30ea\u30f3\u30b0\u5de6\u30ed\u30fc\u30e9\u30fc\u306eOK\u3067\u5207\u66ff",
+        "\u30eb\u30fc\u30c8\u60c5\u5831\u306e\u81ea\u52d5\u5fa9\u5e30",
+        "20\u79d2",
+        "60\u79d2",
+        "OK\u3092\u62bc\u3059\u307e\u3067",
+        "OK\u3067\u9078\u3093\u3060\u8868\u793a\u304c\u521d\u671f\u8868\u793a\u306b\u623b\u308b\u307e\u3067\u306e\u6642\u9593",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3283,6 +3439,16 @@ CM_TEXTS_EXTRA = {
         "Ketik dua kali pad sentuh untuk klik di kursor",
         "SSID Wi-Fi tersembunyi - aktifkan keterlihatan dalam Wi-Fi MMI",
         "SSID hotspot Wi-Fi tersembunyi. Aktifkan keterlihatan dalam tetapan Wi-Fi MMI untuk CarPlay tanpa wayar.",
+        "", "", "", "", "",
+        "Maklumat Laluan Lalai",
+        "Maklumat Jalan",
+        "Masa Ketibaan",
+        "Apa yang dipaparkan kluster semasa panduan; tekan OK pada roda kiri stereng untuk bertukar",
+        "Kembali Auto Maklumat Laluan",
+        "20 s",
+        "60 s",
+        "Hingga OK",
+        "Berapa lama paparan yang dipilih dengan OK kekal sebelum kembali ke lalai",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3363,6 +3529,16 @@ CM_TEXTS_EXTRA = {
         "Dobbelttrykk p\u00e5 styreplaten for \u00e5 klikke ved pekeren",
         "Wi-Fi-SSID er skjult - sl\u00e5 p\u00e5 synlighet i MMI Wi-Fi",
         "Wi-Fi-hotspot-SSID er skjult. Sl\u00e5 p\u00e5 synlighet i MMI Wi-Fi-innstillinger for tr\u00e5dl\u00f8s CarPlay.",
+        "", "", "", "", "",
+        "Standard ruteinfo",
+        "Veiinfo",
+        "Ankomsttid",
+        "Hva instrumentpanelet viser under veiledning; trykk OK p\u00e5 venstre rullehjul p\u00e5 rattet for \u00e5 bytte",
+        "Automatisk retur av ruteinfo",
+        "20 s",
+        "60 s",
+        "Til OK",
+        "Hvor lenge visningen valgt med OK blir st\u00e5ende f\u00f8r standardvisningen kommer tilbake",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3443,6 +3619,16 @@ CM_TEXTS_EXTRA = {
         "Tik tweemaal op het touchpad om bij de cursor te klikken",
         "Wi-Fi-SSID verborgen - schakel zichtbaarheid in bij MMI Wi-Fi",
         "De Wi-Fi-hotspot-SSID is verborgen. Schakel zichtbaarheid in bij MMI Wi-Fi-instellingen voor draadloze CarPlay.",
+        "", "", "", "", "",
+        "Standaard route-info",
+        "Weginfo",
+        "Aankomsttijd",
+        "Wat het instrumentenpaneel toont tijdens begeleiding; druk op OK op het linker stuurwieltje om te wisselen",
+        "Automatisch terug route-info",
+        "20 s",
+        "60 s",
+        "Tot OK",
+        "Hoe lang de met OK gekozen weergave blijft voordat de standaard terugkeert",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3523,6 +3709,16 @@ CM_TEXTS_EXTRA = {
         "Stuknij dwukrotnie panel, aby klikn\u0105\u0107 pod kursorem",
         "SSID Wi-Fi ukryte - w\u0142\u0105cz widoczno\u015b\u0107 w ustawieniach Wi-Fi MMI",
         "SSID punktu dost\u0119pu Wi-Fi jest ukryte. W\u0142\u0105cz widoczno\u015b\u0107 w ustawieniach Wi-Fi MMI dla bezprzewodowego CarPlay.",
+        "", "", "", "", "",
+        "Domy\u015blne info o trasie",
+        "Info o drodze",
+        "Czas przyjazdu",
+        "Co pokazuje zestaw wska\u017anik\u00f3w podczas prowadzenia; prze\u0142\u0105cz przyciskiem OK na lewym pokr\u0119tle kierownicy",
+        "Powr\u00f3t info o trasie",
+        "20 s",
+        "60 s",
+        "Do naci\u015bni\u0119cia OK",
+        "Jak d\u0142ugo widok wybrany przyciskiem OK pozostaje przed powrotem do domy\u015blnego",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3603,6 +3799,16 @@ CM_TEXTS_EXTRA = {
         "Toque duas vezes no touchpad para clicar sob o cursor",
         "SSID Wi-Fi oculto - ative a visibilidade em Wi-Fi MMI",
         "O SSID do hotspot Wi-Fi est\u00e1 oculto. Ative a visibilidade nas defini\u00e7\u00f5es Wi-Fi MMI para CarPlay sem fios.",
+        "", "", "", "", "",
+        "Info de rota padr\u00e3o",
+        "Info da via",
+        "Hora de chegada",
+        "O que o painel de instrumentos mostra durante a orienta\u00e7\u00e3o; prima OK no rolo esquerdo do volante para alternar",
+        "Retorno da info de rota",
+        "20 s",
+        "60 s",
+        "At\u00e9 premir OK",
+        "Quanto tempo a vista escolhida com OK permanece antes de voltar \u00e0 padr\u00e3o",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3683,6 +3889,16 @@ CM_TEXTS_EXTRA = {
         "Atinge\u021bi de dou\u0103 ori touchpad-ul pentru clic la cursor",
         "SSID Wi-Fi ascuns - activa\u021bi vizibilitatea \u00een MMI Wi-Fi",
         "SSID-ul hotspotului Wi-Fi este ascuns. Activa\u021bi vizibilitatea \u00een set\u0103rile Wi-Fi MMI pentru CarPlay wireless.",
+        "", "", "", "", "",
+        "Info traseu implicite",
+        "Info drum",
+        "Ora sosirii",
+        "Ce afi\u0219eaz\u0103 bordul \u00een timpul ghid\u0103rii; ap\u0103sa\u021bi OK pe roti\u021ba st\u00e2ng\u0103 a volanului pentru a comuta",
+        "Revenire info traseu",
+        "20 s",
+        "60 s",
+        "P\u00e2n\u0103 la OK",
+        "C\u00e2t timp r\u0103m\u00e2ne vizualizarea aleas\u0103 cu OK \u00eenainte de revenirea la cea implicit\u0103",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3763,6 +3979,16 @@ CM_TEXTS_EXTRA = {
         "Dvakrat se dotaknite plo\u0161\u010dice za klik pod kazalcem",
         "Wi-Fi SSID je skrit - vklopite vidnost v MMI Wi-Fi",
         "SSID dostopne to\u010dke Wi-Fi je skrit. Vklopite vidnost v nastavitvah MMI Wi-Fi za brez\u017ei\u010dni CarPlay.",
+        "", "", "", "", "",
+        "Privzete informacije o poti",
+        "Info o cesti",
+        "\u010cas prihoda",
+        "Kaj prikazuje armaturna plo\u0161\u010da med vodenjem; preklopite z OK na levem kolescu volana",
+        "Samodejna vrnitev informacij",
+        "20 s",
+        "60 s",
+        "Do pritiska OK",
+        "Kako dolgo ostane pogled, izbran z OK, preden se vrne privzeti",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3843,6 +4069,16 @@ CM_TEXTS_EXTRA = {
         "Dubbeltryck p\u00e5 styrplattan f\u00f6r att klicka vid pekaren",
         "Wi-Fi-SSID \u00e4r dolt - aktivera synlighet i MMI Wi-Fi",
         "Wi-Fi-hotspotens SSID \u00e4r dolt. Aktivera synlighet i MMI Wi-Fi-inst\u00e4llningar f\u00f6r tr\u00e5dl\u00f6s CarPlay.",
+        "", "", "", "", "",
+        "Standard ruttinfo",
+        "V\u00e4ginfo",
+        "Ankomsttid",
+        "Vad instrumentpanelen visar under v\u00e4gledning; tryck OK p\u00e5 v\u00e4nster rullhjul p\u00e5 ratten f\u00f6r att v\u00e4xla",
+        "Automatisk \u00e5terg\u00e5ng f\u00f6r ruttinfo",
+        "20 s",
+        "60 s",
+        "Tills OK",
+        "Hur l\u00e4nge vyn som valts med OK visas innan standardvyn \u00e5terkommer",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -3923,6 +4159,16 @@ CM_TEXTS_EXTRA = {
         "\u0130mle\u00e7 alt\u0131nda t\u0131klamak i\u00e7in y\u00fczeye \u00e7ift dokunun",
         "Wi-Fi SSID gizli - MMI Wi-Fi ayarlar\u0131nda g\u00f6r\u00fcn\u00fcrl\u00fc\u011f\u00fc a\u00e7\u0131n",
         "Wi-Fi eri\u015fim noktas\u0131 SSID gizli. Kablosuz CarPlay i\u00e7in MMI Wi-Fi ayarlar\u0131nda g\u00f6r\u00fcn\u00fcrl\u00fc\u011f\u00fc etkinle\u015ftirin.",
+        "", "", "", "", "",
+        "Varsay\u0131lan Rota Bilgisi",
+        "Yol Bilgisi",
+        "Var\u0131\u015f Saati",
+        "Rehberlik s\u0131ras\u0131nda g\u00f6sterge panelinde g\u00f6sterilen bilgi; de\u011fi\u015ftirmek i\u00e7in direksiyonun sol makaras\u0131ndaki OK'a bas\u0131n",
+        "Rota Bilgisi Otomatik D\u00f6n\u00fc\u015f",
+        "20 sn",
+        "60 sn",
+        "OK'a bas\u0131lana kadar",
+        "OK ile se\u00e7ilen g\u00f6r\u00fcn\u00fcm\u00fcn varsay\u0131lana d\u00f6nmeden \u00f6nce ne kadar kalaca\u011f\u0131",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -4003,6 +4249,16 @@ CM_TEXTS_EXTRA = {
         "\u8f7b\u70b9\u4e24\u6b21\u89e6\u63a7\u677f\u5728\u5149\u6807\u5904\u70b9\u51fb",
         "Wi-Fi SSID \u5df2\u9690\u85cf - \u8bf7\u5728 MMI Wi-Fi \u8bbe\u7f6e\u4e2d\u5f00\u542f\u53ef\u89c1\u6027",
         "Wi-Fi \u70ed\u70b9 SSID \u5df2\u9690\u85cf\u3002\u8bf7\u5728 MMI Wi-Fi \u8bbe\u7f6e\u4e2d\u5f00\u542f\u53ef\u89c1\u6027\u4ee5\u4f7f\u7528\u65e0\u7ebf CarPlay\u3002",
+        "", "", "", "", "",
+        "\u9ed8\u8ba4\u8def\u7ebf\u4fe1\u606f",
+        "\u9053\u8def\u4fe1\u606f",
+        "\u5230\u8fbe\u65f6\u95f4",
+        "\u5bfc\u822a\u65f6\u4eea\u8868\u663e\u793a\u7684\u5185\u5bb9\uff1b\u6309\u65b9\u5411\u76d8\u5de6\u4fa7\u6eda\u8f6e\u7684 OK \u5207\u6362",
+        "\u8def\u7ebf\u4fe1\u606f\u81ea\u52a8\u8fd4\u56de",
+        "20 \u79d2",
+        "60 \u79d2",
+        "\u76f4\u5230\u6309 OK",
+        "\u6309 OK \u9009\u62e9\u7684\u663e\u793a\u4fdd\u6301\u591a\u4e45\u540e\u8fd4\u56de\u9ed8\u8ba4\u663e\u793a",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -4083,12 +4339,22 @@ CM_TEXTS_EXTRA = {
         "\u8f15\u9ede\u5169\u6b21\u89f8\u63a7\u677f\u65bc\u6e38\u6a19\u4f4d\u7f6e\u9ede\u64ca",
         "Wi-Fi SSID \u5df2\u96b1\u85cf - \u8acb\u65bc MMI Wi-Fi \u8a2d\u5b9a\u4e2d\u958b\u555f\u53ef\u898b\u5ea6",
         "Wi-Fi \u71b1\u9ede SSID \u5df2\u96b1\u85cf\u3002\u8acb\u65bc MMI Wi-Fi \u8a2d\u5b9a\u4e2d\u958b\u555f\u53ef\u898b\u5ea6\u4ee5\u4f7f\u7528\u7121\u7dda CarPlay\u3002",
+        "", "", "", "", "",
+        "\u9810\u8a2d\u8def\u7dda\u8cc7\u8a0a",
+        "\u9053\u8def\u8cc7\u8a0a",
+        "\u5230\u9054\u6642\u9593",
+        "\u5c0e\u822a\u6642\u5100\u9336\u986f\u793a\u7684\u5167\u5bb9\uff1b\u6309\u8eda\u76e4\u5de6\u5074\u6efe\u8f2a\u7684 OK \u5207\u63db",
+        "\u8def\u7dda\u8cc7\u8a0a\u81ea\u52d5\u8fd4\u56de",
+        "20 \u79d2",
+        "60 \u79d2",
+        "\u76f4\u81f3\u6309 OK",
+        "\u6309 OK \u9078\u64c7\u7684\u986f\u793a\u4fdd\u6301\u591a\u4e45\u5f8c\u8fd4\u56de\u9810\u8a2d\u986f\u793a",
     ],
 }
 
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
 CM_ADDED_OUR_SLOTS = tuple(
-    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-8, 0)
+    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-22, 0)
 )
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
@@ -4156,21 +4422,24 @@ def _cm_added_foreign(have):
     # Slots 96..103 (1596..1603) were added for "Wired Phone Reminder Only",
     # cursor click options, and hidden-SSID warning; older installs never owned them,
     # so any text that does not match that exact slot belongs to another mod.
+    # Slots 109..117 (1609..1617) were added for the route-info settings.
+    # Slots 104..108 held our retired Touchpad Type texts: they are blanked, not foreign.
     bad = []
     for k, t in enumerate(have[96:]):
+        if 8 <= k <= 12:
+            continue
         if t and (k >= len(CM_ADDED_OUR_SLOTS) or t not in CM_ADDED_OUR_SLOTS[k]):
             bad.append(t)
     return bad
 
-def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, trim_max=None):
+def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None):
     m = meta[n][0]
     strs, flags = ldzip.d_unpack(ldzip.inflate(raw[n]) if m == 8 else raw[n])
     if callable(want):
         want = want(loc, strs)
     have = strs[slot:slot + len(want)]
     end = slot + len(want)
-    trim = trim_max is not None and len(strs) > end and len(strs) <= trim_max and have and have[0] in our_labels
-    if have == want and not trim:
+    if have == want:
         return (0, 1, 0)
     # slots added to our block later: an older install of ours left them empty,
     # so a text there that is not one of ours belongs to someone else
@@ -4183,9 +4452,6 @@ def patch_table(n, loc, slot, want, our_labels, meta, raw, added_check=None, tri
         strs.append(""); flags.append(0)
     for k in range(len(want)):
         strs[slot + k] = want[k]; flags[slot + k] = 8 if want[k] else 0
-    if trim:
-        strs = strs[:end]
-        flags = flags[:end]
     d = ldzip.d_pack(strs, flags)
     raw[n] = d; meta[n] = (0, ldzip.crc32(d), len(d))
     return (1, 0, 0)
@@ -4207,7 +4473,7 @@ def patch(zp):
             if gc: gc.collect()
         elif n.startswith(pre_cm) and n.endswith(".data"):
             loc = n[len(pre_cm):-len(".data")]
-            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, _cm_added_foreign, trim_max=1609)
+            a, p, t = patch_table(n, loc, CM_SLOT, cm_texts(loc), CM_OUR_LABELS, meta, raw, _cm_added_foreign)
             added += a; present += p; taken += t
             if gc: gc.collect()
     if added + present + taken == 0:
