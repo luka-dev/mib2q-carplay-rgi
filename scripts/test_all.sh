@@ -124,6 +124,7 @@ for group in "${SELECTED_GROUPS[@]}"; do
             run_step "mhi2q_lab_ui_e2e_unit" python3 -m unittest tests.carplay_lab.mhi2q.test_ui_e2e
             ;;
         amp)
+            run_step "test_no_amp_flash" bash scripts/test_no_amp_flash.sh
             for t in \
                 tests/test_amp_control_contract.py \
                 tests/test_inspect_amp_visa.py \
