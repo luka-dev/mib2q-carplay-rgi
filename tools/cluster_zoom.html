@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Обзор карты · Virtual Cockpit</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#101519;color:#f0f3f5}
+main{width:min(1140px,96%);margin:4vh auto;padding:0 12px}
+h1{font-size:clamp(26px,4vw,39px);line-height:1.15;letter-spacing:-.03em;margin:10px 0}
+p{margin:8px 0 16px;color:#b1c0c9}
+header,.toolbar,.controls,.legend{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.toolbar{justify-content:space-between}
+.small,output{font-variant-numeric:tabular-nums;color:#9ce4d1}
+.small{font-size:12px;letter-spacing:.11em;font-weight:650}
+.toolbar{margin:18px 0 12px}
+select,button{font:inherit;background:#25323b;border:1px solid #40515c;border-radius:8px;color:inherit;padding:8px 13px;cursor:pointer}
+button:hover,select:hover{border-color:#83d9cd}
+button:disabled{opacity:.42;cursor:default}
+button:focus-visible,select:focus-visible,canvas:focus-visible{outline:2px solid #9ce4d1}
+label{color:#becdd5;font-size:14px}
+label select{margin-left:6px;color:white}
+canvas{display:block;width:100%;height:auto;border-radius:12px;background:#1f303f}
+.view{border-top:1px solid #344049;padding-top:16px;display:grid;grid-template-columns:42% 1fr;gap:28px;align-items:center}
+#zoom{font:600 24px/1.3 ui-monospace,monospace;min-width:76px;text-align:center}
+#minus,#plus{width:44px;font-size:22px;padding:4px 0}
+#frame{cursor:crosshair}
+.legend{margin:12px 0 16px;justify-content:space-between;color:#a6b8c5;font-size:14px}
+.legend b{color:#f3be75}
+#status{color:#ffd39e}
+h2{font-size:20px;margin:6px 0} .view p{margin:6px 0}
+@media(max-width:720px){.view{grid-template-columns:1fr;gap:14px}.controls{gap:7px}.toolbar{margin-top:8px}main{margin:20px auto}}
+</style>
+<main>
+<header><span class="small">VIRTUAL COCKPIT &nbsp; / &nbsp; 111</span><span class="small">ТЕСТОВЫЙ КАДР &nbsp; 1440 × 542</span></header>
+<h1>Сколько карты останется в кадре?</h1>
+<p>Крути колёсико над картой или нажимай + и −. Щелчок по карте перемещает метку машины.</p>
+<div class="toolbar">
+<div class="controls">
+<label>Приложение<select id="app"><option>Яндекс Карты</option><option>Apple Maps</option><option>Google Maps</option></select></label>
+<label>Вид<select id="layout"><option>Full</option><option>Classic</option><option>Sport</option></select></label>
+</div>
+<div class="controls">
+<button id="minus" aria-label="Отдалить">−</button><output id="zoom">1.00×</output><button id="plus" aria-label="Приблизить">+</button>
+<button id="reset">Сброс</button>
+</div></div>
+<canvas id="frame" width="1440" height="542" tabindex="0" aria-label="Тестовая карта, клавиши плюс и минус меняют масштаб"></canvas>
+<div class="legend"><span>Пунктир показывает область для подсказок в выбранном виде</span><b id="status" aria-live="polite"></b></div>
+<div class="view">
+<div><div class="small">ИСХОДНЫЙ КАДР &nbsp; / &nbsp; ВЫДЕЛЕН ВИДИМЫЙ УЧАСТОК</div>
+<canvas id="overview" width="1440" height="542" style="margin-top:10px" aria-label="Границы обрезки"></canvas></div>
+<div><div class="small">ОБЗОР &nbsp; <output id="area"></output></div><h2 id="summary"></h2>
+<p id="explain"></p>
+<p>В примере положение машины задано вручную. В видеопотоке оно может меняться. Это проверка геометрии, без подключения к iPhone или MMI.</p></div>
+</div></main>
+<script>
+"use strict";
+const byId=id=>document.getElementById(id);
+const app=byId('app'),layout=byId('layout'),frame=byId('frame'),overview=byId('overview');
+const W=1440,H=542;
+const original=document.createElement('canvas');
+original.width=W;original.height=H;
+const ctx=original.getContext('2d');
+const zones=[[332,88,780,294],[538,88,360,294],[108,88,348,294]];
+let level=0, car, turn, crop;
+function path(points,color,width) {
+  ctx.beginPath();ctx.lineJoin='round';ctx.lineCap='round';
+  points.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));
+  ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();
+}
+function scene(){
+  ctx.fillStyle='#192837';ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#20443e';ctx.fillRect(352,55,315,128);ctx.fillRect(1076,317,279,167);
+  for(let i=0;i<20;i++)path([[i*83-70,0],[i*83+68,H]],'#344555',5);
+  for(let j=0;j<10;j++)path([[0,j*65+14],[W,j*65-21]],'#344555',5);
+  path([[990,-40],[956,122],[990,240],[915,360],[904,600]],'#255773',72);
+  for(const p of [[[0,228],[415,228],[588,193],[W,193]],[[163,0],[276,416],[W,416]],[[877,0],[755,542]],[[0,504],[W,24]]]){
+    path(p,'#192330',25);path(p,'#71808a',16);path(p,'#596978',11);
+  }
+  ctx.fillStyle='#c2d3dc';ctx.font='500 23px system-ui';ctx.textAlign='center';
+  for(const [text,x,y] of [['Вокзал',115,140],['Парк',493,112],['Набережная',1137,153],['Сад',1245,379],['Рынок',484,475],['Мост',896,275]])ctx.fillText(text,x,y);
+  const route=[[car.x,car.y],[turn.x,turn.y],[turn.x+183,turn.y],[turn.x+251,turn.y-134]];
+  path(route,'#0c2231',24);path(route,'#54e1bc',15);
+  ctx.fillStyle='#ffcb78';ctx.beginPath();ctx.arc(turn.x,turn.y,14,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#18212e';ctx.font='bold 22px system-ui';ctx.fillText('↱',turn.x,turn.y+7);
+  ctx.save();ctx.translate(car.x,car.y);
+  ctx.beginPath();ctx.moveTo(0,-24);ctx.lineTo(19,17);ctx.lineTo(0,11);ctx.lineTo(-19,17);ctx.closePath();
+  ctx.fillStyle='#4786fa';ctx.strokeStyle='#fff';ctx.lineWidth=5;ctx.fill();ctx.stroke();ctx.restore();
+}
+function render(){
+  const [x,y,w,h]=zones[layout.selectedIndex], scale=1+level*.25;
+  const cw=W/scale,ch=H/scale, left=(x+w/2)*(1-1/scale),top=(y+h/2)*(1-1/scale);
+  crop={left,top,cw,ch};
+  const main=frame.getContext('2d'),mini=overview.getContext('2d');
+  main.drawImage(original,left,top,cw,ch,0,0,W,H);
+  main.save();main.setLineDash([12,10]);main.strokeStyle='#f9d99e';main.lineWidth=2;main.strokeRect(x,y,w,h);main.restore();
+  mini.drawImage(original,0,0);mini.fillStyle='rgba(6,10,14,.67)';
+  mini.beginPath();mini.rect(0,0,W,H);mini.rect(left,top,cw,ch);mini.fill('evenodd');
+  mini.lineWidth=8;mini.strokeStyle='#76f5cd';mini.strokeRect(left,top,cw,ch);
+  const warning=[];
+  // Include the round 5 px outline on the asymmetric arrow.
+  for(const [p,rx,up,down,name] of [[car,21.5,26.5,19.5,'Метка машины'],[turn,14,14,14,'Поворот']]){
+    const inside=(a,b,width,height)=>(p.x-left-rx)*scale>=a&&(p.x-left+rx)*scale<=a+width&&
+      (p.y-top-up)*scale>=b&&(p.y-top+down)*scale<=b+height;
+    if(!inside(0,0,W,H))warning.push(name+' обрезан'+(p===car?'а':''));
+    else if(!inside(x,y,w,h))warning.push(name+' выходит за пунктир');
+  }
+  const enabled=app.selectedIndex===0;
+  byId('status').textContent=warning.join(' · ')||'Машина и поворот внутри';
+  byId('zoom').textContent=scale.toFixed(2)+'×';
+  byId('area').textContent=(100/scale/scale).toFixed(1)+'% площади';
+  byId('summary').textContent=!enabled?'Штатная команда зума':level?'Увеличены уже полученные пиксели':'Весь доступный кадр';
+  byId('explain').textContent=!enabled?'Локальная обрезка отключена. Реакцию приложения на команду ролика можно проверить только на телефоне.':
+    level?'Края карты теряются, новых деталей не появляется. При смене вида или приложения масштаб сбрасывается.':
+    'Чтобы увидеть улицы за границами кадра, iPhone должен прислать более широкий обзор.';
+  byId('minus').disabled=!enabled||level===0;byId('plus').disabled=!enabled||level===6;
+}
+function reset(){
+  level=0;
+  const [x,y,w,h]=zones[layout.selectedIndex];
+  car={x:x+w*.5,y:y+h*.79};turn={x:x+w*.5+54,y:y+43};
+  scene();render();
+}
+function step(n){
+  if(app.selectedIndex===0){level=Math.min(6,Math.max(0,level+n));render();}
+}
+app.onchange=layout.onchange=byId('reset').onclick=reset;
+byId('minus').onclick=()=>step(-1);byId('plus').onclick=()=>step(1);
+frame.addEventListener('wheel',e=>{
+  if(app.selectedIndex||e.ctrlKey||!e.deltaY)return;
+  e.preventDefault();step(-Math.sign(e.deltaY));
+},{passive:false});
+frame.onclick=e=>{
+  const r=frame.getBoundingClientRect();
+  car={x:crop.left+(e.clientX-r.left)/r.width*crop.cw,y:crop.top+(e.clientY-r.top)/r.height*crop.ch};
+  scene();render();
+};
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey||e.target.tagName==='SELECT')return;
+  if(['+','=','-','0'].includes(e.key)){
+    e.preventDefault();if(e.key==='0')reset();else step(e.key==='-'?-1:1);
+  }
+});
+reset();
+</script>
+</html>
