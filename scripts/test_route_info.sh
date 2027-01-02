@@ -19,6 +19,8 @@ CLASSPATH="$PATCH_JAR:$STOCK_JAR:$OSGI_CP"
     "$PROJECT_DIR/tests/NativeBapReplayTest.java" \
     "$PROJECT_DIR/tests/NativeBapHandoffTest.java" \
     "$PROJECT_DIR/tests/NativeBapStockListenerTest.java" \
+    "$PROJECT_DIR/tests/StockNavigation.java" \
+    "$PROJECT_DIR/tests/NativeGuidanceCoexistTest.java" \
     "$PROJECT_DIR/tests/CurrentPositionDeliveryTest.java" \
     "$PROJECT_DIR/tests/RouteInfoTimeoutTest.java" \
     "$PROJECT_DIR/tests/CurrentPositionStockChainTest.java" \
@@ -70,6 +72,7 @@ for stock in US_MU1316 EU_MU1329 CN_MU1003 CN_MU1301 CN_MU1404; do
     "$JDK_DIR/bin/java" -cp "$bap_cp" com.luka.carplay.rgd.NativeBapReplayTest
     "$JDK_DIR/bin/java" -cp "$bap_cp" com.luka.carplay.core.NativeBapHandoffTest
     "$JDK_DIR/bin/java" -cp "$bap_cp" NativeBapStockListenerTest
+    "$JDK_DIR/bin/java" -Xverify:none -cp "$bap_cp" com.luka.carplay.rgd.NativeGuidanceCoexistTest
 done
 
 for variant in us eu cn; do

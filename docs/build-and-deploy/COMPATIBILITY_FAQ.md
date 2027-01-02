@@ -85,7 +85,7 @@ An app that does not offer a map for the instrument cluster cannot be shown ther
 
 **Can the cluster show the speed limit of the phone's app?** Not as a value the car can use: no numeric speed limit was found in the data that iOS sends. See [CarPlay Speed Limit](../cluster-and-rgi/CARPLAY_SPEED_LIMIT.md).
 
-**Audi navigation shows no arrows while the iPhone is connected.** With **Route Guidance** on, the car's own guidance is held back for as long as CarPlay is connected, even when the phone has no route. Turn off **CarPlay settings → Cluster & Navigation → Route Guidance** to give the arrows back to Audi navigation. A switch per route is requested in [#115](https://github.com/luka-dev/mib2q-carplay-rgi/issues/115).
+**Audi navigation shows no arrows while the iPhone is connected.** Up to the 12-19 release, with **Route Guidance** on, the car's own guidance is held back for as long as CarPlay is connected, even when the phone has no route. Turn off **CarPlay settings → Cluster & Navigation → Route Guidance** to give the arrows back to Audi navigation. Later builds hold it back only while the phone has a route ([#115](https://github.com/luka-dev/mib2q-carplay-rgi/issues/115)): the cluster then shows Audi's map and arrows until Audi's guidance ends or the phone starts a route.
 
 **The arrival time goes away by itself.** After **OK** on the left roller, the arrival time stays for 20 seconds, then the road information comes back. This is intended. A setting for it is requested in [#186](https://github.com/luka-dev/mib2q-carplay-rgi/issues/186).
 

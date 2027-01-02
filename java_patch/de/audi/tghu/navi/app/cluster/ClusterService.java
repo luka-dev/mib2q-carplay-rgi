@@ -564,6 +564,7 @@ public class ClusterService implements NaviMoKoKDKConstants, PowerEventListener 
 
     public void updateRgActive(boolean flag) {
         this.logChannel.log(100000000, "ClusterService#updateRgActive( %1 )", flag);
+        com.luka.carplay.core.AltScreenModule.onNativeGuidance(flag);
         boolean deferStop;
         synchronized (this.rgiStateLock) {
             if (!flag && this.carplayRgiActive) {

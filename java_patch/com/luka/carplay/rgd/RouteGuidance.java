@@ -442,10 +442,9 @@ public class RouteGuidance implements CarplayBus.Listener {
         return running;
     }
 
-    /** REPLACE mode: cancel stock nav + shut RG gate for the whole CarPlay session
-     *  (called on connect, not on CarPlay-nav start).  No-op if not initialized. */
-    /** @return true once the RG gate is actually shut (else caller retries). */
-    public boolean engageTakeover()    { return bap != null && bap.engageTakeover(); }
+    /** Connect time: @return true once a phone route can take the guidance over (else caller
+     *  retries).  Audi's own guidance keeps running until such a route starts. */
+    public boolean prepareTakeover()   { return bap != null && bap.prepareTakeover(); }
     public void    disengageTakeover() { if (bap != null) bap.disengageTakeover(); }
 
     /* ============================================================
@@ -879,13 +878,6 @@ public class RouteGuidance implements CarplayBus.Listener {
             return false;
         }
 
-        /* When RGI is enabled (including live OFF -> ON toggle mid-session), ensure the
-         * native RG gate is shut and retry on the 500ms worker cadence if Navigation
-         * wasn't ready yet, even before a CarPlay route starts.  Skip once takeoverComplete
-         * so a concurrent POSITION/MAP_OVERLAY installScheduled never stalls presentation.
-         * Never block renderer prewarm while waiting for Navigation takeover. */
-        boolean takeoverPending = !rgActive && !bap.isTakeoverComplete() && !bap.engageTakeover();
-
         /* Re-evaluate the Hidden gate on settings changes (e.g. leaving Hidden or changing
          * Preview Timing while stationary) without waiting for the next distance delta. */
         boolean wasFarClosed = closedByFarGate;
@@ -916,10 +908,7 @@ public class RouteGuidance implements CarplayBus.Listener {
                 bap.releaseInfoOnly();
             }
             bap.continueRendererPrewarm();
-            return takeoverPending;
-        }
-        if (takeoverPending) {
-            return true;
+            return false;
         }
 
         if (!rgActive) {

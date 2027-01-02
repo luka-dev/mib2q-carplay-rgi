@@ -130,6 +130,16 @@ A full per-slot clear happens only on:
 
 `[code]`
 
+## 🔀 Who owns the guidance
+
+The phone and Audi's navigation share the same cluster and HUD outputs, one route at a time. `[code]` (`BAPBridge.engageTakeover()` / `disengageTakeover()`)
+
+- **Connect:** `prepareTakeover()` only looks up `ClusterService`. A route running in Audi's navigation goes on, and one can be started later.
+- **Phone route starts:** `engageTakeover()` stops the Audi route through `RouteManager`, then shuts the route-guidance gate of `GatedCombiService`. The order matters: a shut gate would also drop Audi's own cancel messages. A far route kept closed by the **Hidden** option takes over as well.
+- **Phone route ends:** the last step of the teardown is `disengageTakeover()`. The gate replays the latest stock values, so a route started in Audi's navigation shows from then on. The stopped Audi route is not restarted.
+
+The cluster follows with its context: see `nativeGuidance` in [Cluster Contexts](CLUSTER_CONTEXTS.md). Host tests only, not yet tried on a car.
+
 ## 🔄 RGI lifecycle
 
 ```mermaid
@@ -155,7 +165,7 @@ flowchart TD
   class route_end,hold,map_only neutral
 ```
 
-Route end goes back to ctx 81, not to the stock cluster. Ctx 74 returns only when CarPlay stops owning the cluster (see [Cluster Contexts](CLUSTER_CONTEXTS.md)). `[code]` (`RouteGuidance.java:553-560`, `java_patch/com/luka/carplay/core/AltScreenModule.java:356-378`)
+Route end goes back to ctx 81, not to the stock cluster. Ctx 74 returns when CarPlay stops owning the cluster or when Audi's own guidance starts (see [Cluster Contexts](CLUSTER_CONTEXTS.md)). `[code]` (`RouteGuidance.java:553-560`, `java_patch/com/luka/carplay/core/AltScreenModule.java:356-378`)
 
 ## 📍 Route text, ETA and the MFW OK key
 

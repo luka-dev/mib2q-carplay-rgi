@@ -171,11 +171,10 @@ public class BAPBridge {
      * Since exitViewNum=0 (no exit view), the variant is cosmetically irrelevant.
      */
     private int exitViewSendCount = 0;
-    /* REPLACE: true from CarPlay connect (engageTakeover) to disconnect (disengageTakeover);
-     * keeps onShutdown from reopening the RG gate when CarPlay nav merely ends mid-session. */
+    /* REPLACE: true while the phone's route owns the guidance outputs, from the route's start
+     * (engageTakeover) to its end (disengageTakeover).  It stays true while the "Hidden" option
+     * holds the overlay closed: that route is still running. */
     private volatile boolean takeoverEngaged = false;
-    private volatile boolean takeoverComplete = false;
-    private boolean takeoverLogged = false;
     private boolean bapGuidanceOwned = false;
     /* "Hidden" far-route option: the overlay is closed on purpose, but the status bar keeps the
      * CarPlay route text. Honoured only by a route-end shutdown; a full session shutdown always
@@ -183,7 +182,6 @@ public class BAPBridge {
     private volatile boolean infoOnly = false;
     private boolean clusterRouteInfoForced = false;
     private boolean gfxAvailableForced = false;
-    private boolean nativeStopAttempted = false;
     /* Our rgActive forge is an overlay on shared HMI state, not our own flag: the whole
      * navigation app reads DSIResponseContainer.isRgActive() (StartRouteGuidanceSequences,
      * RgStopGuidanceGeneralCommand, RGStartGuidanceCalculatedRoute, ClusterViewMode ...).
@@ -193,10 +191,6 @@ public class BAPBridge {
      * the nav core no longer guides, and it aborts on every attempt until the next reboot. */
     private boolean rgActiveForced = false;
     private boolean rgActiveSaved = false;
-    /* A route-absent result is definite for connect-time takeover, but a stock route may
-     * still be started later in the same CarPlay session.  Re-check that result once when
-     * CarPlay RGI itself activates; a successfully issued stop remains session-final. */
-    private boolean nativeStopWasRouteAbsent = false;
     private boolean nativeAbortIssued = false;
     private int nativeStopLogState = -1;
 
@@ -542,7 +536,7 @@ public class BAPBridge {
     }
 
     /** @return true only after RouteManager supplied a definite result.  A null singleton,
-     *  null RouteManager or transient exception is PENDING and must be retried by startRetry. */
+     *  null RouteManager or transient exception is PENDING: RouteGuidance retries the start. */
     private boolean tryStopNativeNavigation() {
         DSIResponseContainer container = csRef != null ? csRef.getDSIResponseContainer() : null;
         boolean nativeRgRunning = container != null
@@ -565,14 +559,12 @@ public class BAPBridge {
             de.audi.tghu.navi.app.Navigation navi =
                 de.audi.tghu.navi.app.Navigation.getInstance();
             if (navi == null) {
-                nativeStopWasRouteAbsent = false;
                 logNativeStopEdge(1,
                     "Pre-gate: PENDING — Navigation.getInstance() is null", true);
                 return false;
             }
             de.audi.tghu.navi.app.routeguidance.IRouteManager rm = navi.getRouteManager();
             if (rm == null) {
-                nativeStopWasRouteAbsent = false;
                 logNativeStopEdge(2,
                     "Pre-gate: PENDING — RouteManager is null", true);
                 return false;
@@ -588,7 +580,6 @@ public class BAPBridge {
                             .notifyPowerListenerOnEnterState(2, 0);
                     } catch (Throwable ignore) {}
                 }
-                nativeStopWasRouteAbsent = true;
                 logNativeStopEdge(3,
                     "Pre-gate: DONE — native RG already inactive", false);
                 return true;
@@ -597,18 +588,15 @@ public class BAPBridge {
              * CommandList walk; harmless on idle but spammy in the log. */
             org.dsi.ifc.navigation.Route route = rm.getRoute();
             if (route == null) {
-                nativeStopWasRouteAbsent = true;
                 logNativeStopEdge(3,
                     "Pre-gate: DONE — native route already absent", false);
                 return true;
             }
             rm.stopRouteGuidance();
-            nativeStopWasRouteAbsent = false;
             logNativeStopEdge(4,
                 "Pre-gate: DONE — RouteManager.stopRouteGuidance() issued", false);
             return true;
         } catch (Throwable t) {
-            nativeStopWasRouteAbsent = false;
             logNativeStopEdge(5, "Pre-gate: PENDING — stopRouteGuidance failed: "
                     + t.getClass().getName() + ": " + t.getMessage(), true);
             return false;
@@ -679,60 +667,48 @@ public class BAPBridge {
 
 
     /* ============================================================
-     * REPLACE-mode takeover (connect-time, session-long)
+     * REPLACE-mode takeover (one phone route at a time)
      * ============================================================ */
 
-    /** REPLACE: on CarPlay CONNECT (not just when CarPlay navigates), cancel any in-flight
-     *  stock route guidance and shut the native RG BAP gate for the whole session, so the
-     *  cluster never shows the stock navigator's RG.  Our own maneuvers ride appConnectorNavi
-     *  (raw OSGi, never gated), so they are unaffected.  Idempotent.
-     *  If ClusterService isn't up yet the gate install no-ops here; onStart() re-tries
-     *  the lazy init when CarPlay nav begins — the connect-time CANCEL still fires via the
-     *  Navigation singleton regardless. */
-    /** @return true once the native RG gate is actually installed+shut; false if ClusterService
-     *  isn't up yet so the caller (RgdModule) keeps retrying — otherwise a connected session with
-     *  no CarPlay navigation would run with stock RG never blocked. */
     public boolean isTakeoverEngaged() { return takeoverEngaged; }
-    public boolean isTakeoverComplete() { return takeoverComplete; }
     public boolean isBapGuidanceOwned() { return bapGuidanceOwned; }
 
-    public boolean engageTakeover() {
+    /** Connect time: only look up ClusterService, so that the first phone route finds the native
+     *  RG gate and the renderer can prewarm.  Audi's own guidance is left alone.
+     *  @return false while ClusterService isn't up yet, so the caller (RgdModule) keeps retrying */
+    public boolean prepareTakeover() {
         if (!initialized) return false;
-        try {
-            takeoverEngaged = true;
-            if (csRef == null) initClusterAccess();
-            if (!nativeStopAttempted) {
-                nativeStopAttempted = tryStopNativeNavigation();
-            }
-            if (!nativeStopAttempted) return false;
-            if (com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(true)) {
-                takeoverComplete = true;
-                if (!takeoverLogged) {
-                    takeoverLogged = true;
-                    Log.i(TAG, "REPLACE: takeover engaged (stock nav cancelled, RG gate shut)");
-                }
-                return true;
-            }
-            return false;
-        } catch (Throwable t) {
-            Log.w(TAG, "engageTakeover failed: " + t);
-            return false;
-        }
+        if (csRef == null) initClusterAccess();
+        return csRef != null;
     }
 
-    /** REPLACE: on disconnect, reopen the native RG gate so stock nav works normally again. */
+    /** The phone starts a route: cancel the stock route guidance that may be running and shut the
+     *  native RG BAP gate, so the cluster never shows two navigators.  Our own maneuvers ride
+     *  appConnectorNavi (raw OSGi, never gated), so they are unaffected.  Idempotent.
+     *  @return false while Navigation cannot say whether a stock route runs: retry the start */
+    private boolean engageTakeover() {
+        if (takeoverEngaged) return true;
+        /* Navigation singleton may not be available at init() time. */
+        if (csRef == null) initClusterAccess();
+        /* Stop the stock route BEFORE the gate shuts: once it is shut, native nav's own cancel
+         * messages are dropped too, and iOS Maps sees an external navigator that stays busy
+         * (rapid STOP_LOCATION cycle, both navs unusable). */
+        if (!tryStopNativeNavigation()) return false;
+        takeoverEngaged = true;
+        com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(true);
+        Log.i(TAG, "REPLACE: takeover engaged (stock nav cancelled, RG gate shut)");
+        return true;
+    }
+
+    /** The phone's route ended, or the session did: reopen the native RG gate, which replays the
+     *  latest stock values, so a route started in Audi's navigation shows again. */
     public void disengageTakeover() {
         try {
             takeoverEngaged = false;
-            takeoverComplete = false;
-            takeoverLogged = false;
             bapGuidanceOwned = false;
-            /* Last chance to hand the container back its DSI value: onShutdown may never have
-             * run (CarPlay yanked without a route ever starting), and a leaked forge outlives
+            /* Last chance to hand the container back its DSI value: a leaked forge outlives
              * the phone -- native route guidance then aborts until the head unit reboots. */
             forceClusterRouteInfoState(false);
-            nativeStopAttempted = false;
-            nativeStopWasRouteAbsent = false;
             nativeAbortIssued = false;
             nativeStopLogState = -1;
             com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(false);
@@ -773,41 +749,13 @@ public class BAPBridge {
              * 600 ms wakeups otherwise add scheduler pressure for the entire
              * session even when the bargraph isn't pulsing. */
 
-            /*
-             * Lazy-init cluster hooks (native stream gate).
-             * Navigation singleton may not be available at init() time.
-             */
-            if (csRef == null) {
-                initClusterAccess();
-            }
-
-            /*
-             * Politely abort any in-flight native route-guidance session
-             * BEFORE we slam the BAP gate shut.  Without this, native nav
-             * stays stuck on its old route, iOS Maps detects external nav
-             * still busy on the cluster, and we get the rapid STOP_LOCATION
-             * cycle that makes both navs unusable.
-             *
-             * setRouteGuidanceAborted() alone only updates cluster UI state
-             * — it does NOT command native nav (in AppStartATF) to abort.
-             * For that we need to reach into Navigation singleton and call
-             * a real cancelRoute / stopGuidance method, but the exact name
-             * differs between firmware variants and we don't have a header.
-             * Probe several canonical names via reflection — first one that
-             * exists wins.
-             */
-            if (!nativeStopAttempted || nativeStopWasRouteAbsent) {
-                nativeStopAttempted = tryStopNativeNavigation();
-                if (!nativeStopAttempted) {
-                    return false;
-                }
-            }
+            /* Cancels a stock route and blocks the native route-guidance BAP stream until this
+             * route ends. */
+            if (!engageTakeover()) return false;
 
             /* FctIDs 19/20 are shared with stock outside RGI. Claim them only for the
              * interval in which this bridge publishes CarPlay route text. */
             com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(true);
-            /* Block native route-guidance BAP stream during CarPlay RG. */
-            com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(true);
 
             /* Expose the primed displayable 98 before publishing guidance when
              * available. HUD startup can still proceed while the renderer connects. */
@@ -857,8 +805,8 @@ public class BAPBridge {
 
     /** Undo every externally visible stage of a partially completed onStart().  CarPlayApp and
      * RouteGuidance are allowed to retry, so leaving RGStatus=1, gfxAvailable, or a half-owned
-     * renderer here would make the retry non-idempotent.  The session-long native-RG gate remains
-     * shut; engageTakeover/disengageTakeover own that independently. */
+     * renderer here would make the retry non-idempotent.  The takeover is undone too: nothing of
+     * ours is shown, and the retry engages it again. */
     private void rollbackFailedStart() {
         clearPositionScroll();
         try { appConnectorNavi.updateRGStatus(0); } catch (Throwable t) { }
@@ -881,13 +829,7 @@ public class BAPBridge {
         /* Release FctIDs 19/20 only after our cleanup transaction has completed,
          * so stock cannot overwrite route text in the middle of rollback. */
         com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
-        if (!takeoverEngaged) {
-            nativeStopAttempted = false;
-            nativeStopWasRouteAbsent = false;
-            nativeAbortIssued = false;
-            nativeStopLogState = -1;
-            com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(false);
-        }
+        disengageTakeover();
         Log.w(TAG, "onStart rollback complete");
     }
 
@@ -951,9 +893,9 @@ public class BAPBridge {
             lastDistanceToDestinationM = -1;
 
             /*
-             * Guidance stop — full BAP teardown ONLY when CarPlay owned BAP guidance or
-             * session takeover. When Route Guidance = OFF (never started, takeover disengaged),
-             * leave raw appConnectorNavi untouched so active stock Audi Navigation is never wiped.
+             * Guidance stop — full BAP teardown ONLY when CarPlay owned the guidance. Without a
+             * phone route (or with Route Guidance = OFF) leave raw appConnectorNavi untouched so
+             * active stock Audi Navigation is never wiped.
              */
             boolean keepText = infoOnly && preserveSurface;
             if (hadBap) {
@@ -985,8 +927,7 @@ public class BAPBridge {
                 } catch (Throwable t) { Log.w(TAG, "onShutdown: destination info clear failed: " + t); }
                 try { appConnectorNavi.updateLaneGuidance(false, new CombiBAPNaviLaneGuidanceData[0]); }
                 catch (Throwable t) { Log.w(TAG, "onShutdown: lane guidance clear failed: " + t); }
-                /* CarPlay RGI no longer owns FctIDs 19/20. Keep the rest of native RG
-                 * gated until phone disconnect, but let stock update route text. */
+                /* CarPlay RGI no longer owns FctIDs 19/20. */
                 if (!keepText)
                     com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
             }
@@ -1004,18 +945,15 @@ public class BAPBridge {
             }
             rendererPrimed = false;
             if (!preserveSurface) infoOnly = false;   /* full session shutdown always clears */
-            /* REPLACE: keep the native RG gate SHUT for the whole connected session.
-             * This path also runs when navigation ends within a session, so without
-             * this guard the gate would reopen mid-session and stock nav RG could reappear on
-             * the cluster.  disengageTakeover() (on real disconnect) is the only reopen. */
-            if (!takeoverEngaged)
-                com.luka.carplay.core.AltScreenNavStatusGate.setRouteGuidanceBlocked(false);
-
             /* The cluster RG-state override is always dropped above: forceClusterRouteInfoState
              * restores the value the DSI last reported, so a native route that really is
              * guiding keeps rgActive=true (its "Cancel Map Guidance" still reaches
              * RgStopGuidanceGeneralCommand) while an idle nav core gets its honest false back. */
             forceGfxAvailable(false);
+
+            /* Strictly after our last write: hand the guidance back to stock.  Not while the
+             * Hidden option holds the overlay closed, the phone's route is still running. */
+            if (hadBap && !keepText) disengageTakeover();
 
             Log.i(TAG, "Shutdown (full teardown)");
         } catch (Exception e) {
@@ -1363,11 +1301,15 @@ public class BAPBridge {
      *  the status text, and stock keeps being gated off it. */
     public void setInfoOnly(boolean on) {
         infoOnly = on;
-        if (on) com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(true);
+        if (!on) return;
+        /* A route can start far away, with the overlay never opened: it replaces a stock route
+         * all the same.  Every following distance update retries a pending takeover. */
+        if (initialized) engageTakeover();
+        com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(true);
     }
 
     /** The hold ends without a reopen (route ended, Route Guidance off, session reset or stop):
-     *  clear the CarPlay text and hand the status bar back to stock. No-op when not held. */
+     *  clear the CarPlay text and hand the guidance back to stock. No-op when not held. */
     public void releaseInfoOnly() {
         if (!infoOnly) return;
         infoOnly = false;
@@ -1382,6 +1324,7 @@ public class BAPBridge {
             try { appConnectorNavi.updateTurnToInfo("", ""); } catch (Throwable t) { }
         }
         com.luka.carplay.core.AltScreenNavStatusGate.setCurrentPositionInfoBlocked(false);
+        disengageTakeover();
     }
 
     /** Status text only (FctID 19) while the overlay is closed: same builders as the open path,
@@ -2682,6 +2625,11 @@ public class BAPBridge {
      */
     private void forceGfxAvailable(boolean available) {
         if (!available && !gfxAvailableForced) return;
+        /* Audi's own route has started meanwhile: the graphics state is its own again. */
+        if (!available && csRef != null && csRef.isNativeRgActive()) {
+            gfxAvailableForced = false;
+            return;
+        }
         /* KOMO gfxAvailable/dataRate gate the stock view modes only on a MOST cluster map
          * (Util.isClusterMapMOST).  On this FPK cluster (sysConst 541 == 2) the whole chain is a
          * no-op EXCEPT one side effect: ClusterViewMode.setDataRate -> refreshMapVisibility ->

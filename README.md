@@ -65,7 +65,7 @@ Open **CarPlay settings → Connection** to enable wireless and USB independentl
   <img src="assets/gallery/hud_lane_guidance.jpeg" alt="Head-up display showing a turn with lane guidance" width="31%" />
 </p>
 
-**Which apps show arrows?** Apple Maps, Google Maps and AMap (Gaode, with guidance enabled) send turn data to Audi. The Waze versions tested show directions inside the map only. The cluster status bar returns to factory data when CarPlay guidance ends; turn off **Route Guidance** or disconnect CarPlay to give the turn arrows back to Audi navigation. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md)
+**Which apps show arrows?** Apple Maps, Google Maps and AMap (Gaode, with guidance enabled) send turn data to Audi. The Waze versions tested show directions inside the map only. The car returns to factory navigation data when CarPlay guidance ends. Audi Navigation keeps guiding while the phone has no route, with its own map in the cluster; starting a route on the phone stops the Audi route. [Navigation app support](docs/cluster-and-rgi/THIRD_PARTY_NAV_APPS.md)
 
 #### Day and night map views
 
