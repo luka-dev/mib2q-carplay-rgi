@@ -629,6 +629,9 @@ public final class CarPlayStartModeGate {
         this.sink = sink;
     }
 
+    /** Ends the BORROW that Auto-Play Music starts a session with while the car plays. */
+    public static final String REASON_START_LOAN_OVER = "auto-play, end of borrow";
+
     public static int classifyReason(String reason) {
         if (reason == null) return SRC_OTHER;
         if ("requestConstraintsChange".equals(reason)) return SRC_CONSTRAINT;
@@ -642,7 +645,8 @@ public final class CarPlayStartModeGate {
             || "Audio_Media: Paused -> Paused by mute".equals(reason)
             || "audio play".equals(reason)
             || "audio play after mute".equals(reason)
-            || "Audio_Media: Borrow -> Unborrow".equals(reason)) {
+            || "Audio_Media: Borrow -> Unborrow".equals(reason)
+            || REASON_START_LOAN_OVER.equals(reason)) {
             return SRC_AUDIO_PAUSE;
         }
         return SRC_OTHER;

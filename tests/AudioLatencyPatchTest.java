@@ -1,4 +1,5 @@
 import com.luka.carplay.core.CarPlayAudioFocusPolicy;
+import com.luka.carplay.core.CarPlayLastSource;
 import de.audi.app.terminalmode.IContext;
 import de.audi.app.terminalmode.ITerminalLogger;
 import de.audi.app.terminalmode.SmartphoneManager;
@@ -370,7 +371,7 @@ public final class AudioLatencyPatchTest {
         lm48Mgr.deinit();
         lastmodeAudio[0] = 1;
 
-        /* Disconnect release vs ignition-off: schedules 5000ms clear instead of synchronous wipe. */
+        /* Disconnect release vs ignition-off: the MMI's fallback counts after 5 min of listening. */
         AudioManager discMgr = new AudioManager(fullCtx, dispatcher, svcMgr);
         discMgr.init();
         Object afc3 = afcCtor.newInstance(discMgr);
@@ -381,14 +382,31 @@ public final class AudioLatencyPatchTest {
         CarPlayAudioFocusPolicy.onDisconnectRelease(fullCtx);
         updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(1));
         check(Integer.valueOf(1).equals(storageMap.get(storeKey)),
-            "disconnect release must not synchronously clear persisted flag before 5s check");
+            "disconnect release must not synchronously clear persisted flag ");
         check(delayedTasks.size() == 1 && delayedMs.get(0).longValue() == 5000L,
             "disconnect release must schedule 5000ms delayed clear");
-        /* Sustained drive -> 5s timer clears persisted flag to 0. */
+        /* A phone that left the parked car: nothing is cleared for 5 minutes. */
+        for (int i = 1; i < 60; i++) delayedTasks.remove(0).run();
+        check(Integer.valueOf(1).equals(storageMap.get(storeKey)), "the fallback counted too early");
+        check(CarPlayLastSource.audio(1) == 48 && CarPlayLastSource.app(1) == 43, "CarPlay must stay the stored source");
         delayedTasks.remove(0).run();
-        check(Integer.valueOf(0).equals(storageMap.get(storeKey)),
-            "5s disconnect timer must clear persisted flag when car stayed awake");
-        /* If deinit (shutdown) ran before 5s timer fires, flag remains 1. */
+        check(Integer.valueOf(0).equals(storageMap.get(storeKey)), "a source heard for 5 minutes is the last one");
+        check(CarPlayLastSource.audio(1) == 1 && CarPlayLastSource.app(1) == 1, "and is what the MMI stores");
+        check(delayedTasks.isEmpty(), "the timer must end");
+        /* The driver takes another source after the fallback, or presses its key. */
+        for (int way = 0; way < 2; way++) {
+            updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(48));
+            CarPlayAudioFocusPolicy.onDisconnectRelease(fullCtx);
+            updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(2));
+            updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(2));
+            check(Integer.valueOf(1).equals(storageMap.get(storeKey)), "the fallback is no choice");
+            if (way == 0) updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(1));
+            else com.luka.carplay.core.CarPlayAutoPlay.noteCarSourceKey();
+            check(Integer.valueOf(0).equals(storageMap.get(storeKey)), "the driver's choice counts at once, way " + way);
+            delayedTasks.remove(0).run();
+            check(delayedTasks.isEmpty(), "no timer after a choice");
+        }
+        /* If deinit (shutdown) ran before the timer fires, flag remains 1. */
         updateFocus.invoke(afc3, Integer.valueOf(0), Integer.valueOf(48));
         CarPlayAudioFocusPolicy.onDisconnectRelease(fullCtx);
         discMgr.deinit();

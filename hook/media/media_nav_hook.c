@@ -222,6 +222,41 @@ const char *media_nav_resolve_app_fallback_url(const char *bundle_id,
     return NULL;
 }
 
+/* Apps whose sound is private, first of all voice messages.  A longer bundle ID below one of
+ * these (an extension) counts too. */
+static const char *const k_message_apps[] = {
+    "com.apple.MobileSMS",
+    "com.apple.VoiceMemos",
+    "com.apple.mobilephone",
+    "net.whatsapp.WhatsApp",
+    "net.whatsapp.WhatsAppSMB",
+    "ph.telegra.Telegraph",
+    "org.whispersystems.signal",
+    "com.facebook.Messenger",
+    "com.burbn.instagram",
+    "com.toyopagroup.picaboo",
+    "com.hammerandchisel.discord",
+    "com.tencent.xin",
+    "jp.naver.line",
+    "com.viber",
+};
+
+int media_nav_app_kind(const char *bundle_id) {
+    size_t i;
+    if (!bundle_id || !bundle_id[0]) return MEDIA_APP_UNKNOWN;
+    for (i = 0; i < k_media_nav_table_count; i++)
+        if (ascii_eq_ci(bundle_id, k_media_nav_table[i].bundle_id)) return MEDIA_APP_AUDIO;
+    for (i = 0; i < sizeof(k_message_apps) / sizeof(k_message_apps[0]); i++) {
+        char head[MEDIA_NAV_BUNDLE_MAX];
+        size_t n = strlen(k_message_apps[i]);
+        if (strlen(bundle_id) < n || (bundle_id[n] != '\0' && bundle_id[n] != '.')) continue;
+        memcpy(head, bundle_id, n);
+        head[n] = '\0';
+        if (ascii_eq_ci(head, k_message_apps[i])) return MEDIA_APP_MESSAGES;
+    }
+    return MEDIA_APP_OTHER;
+}
+
 int media_nav_extract_bundle_id(const uint8_t *payload, size_t payload_len,
                                 char *out, size_t out_cap) {
     size_t off = 0;

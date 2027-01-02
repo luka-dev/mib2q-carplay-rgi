@@ -31,6 +31,7 @@ JAVAC -encoding UTF-8 \
     "$PROJECT_DIR/tests/CockpitContactNameTest.java" \
     "$PROJECT_DIR/tests/CarPlayBtProfileGuardTest.java" \
     "$PROJECT_DIR/tests/CarPlayWlanGuardTest.java" \
+    "$PROJECT_DIR/tests/SeekHoldTest.java" \
     "$PROJECT_DIR/tests/ObexAuthSuppressionTest.java"
 for variant in us eu cn cn1301 cn1404; do
     extra_stock=""
@@ -101,6 +102,9 @@ for variant in us eu cn cn1301 cn1404; do
     JAVA -Xverify:none \
         -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
         ObexAuthSuppressionTest
+    JAVA -Xverify:none \
+        -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$stock_cp:$OSGI_CP" \
+        SeekHoldTest
 done
 mkdir -p "$TEST_DIR/mode-gate-stock" "$TEST_DIR/mode-gate"
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
@@ -150,12 +154,27 @@ JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar" -d "$TEST_DIR" \
     "$PROJECT_DIR/tests/CarplayBusTransportTest.java" \
     "$PROJECT_DIR/tests/RendererServerTransportTest.java" \
     "$PROJECT_DIR/tests/RendererRerouteTransportTest.java" \
-    "$PROJECT_DIR/tests/TouchpadControllerTest.java"
+    "$PROJECT_DIR/tests/TouchpadControllerTest.java" \
+    "$PROJECT_DIR/tests/CarPlayAutoPlayTest.java" \
+    "$PROJECT_DIR/tests/CarPlayMusicReturnTest.java" \
+    "$PROJECT_DIR/tests/CarPlayMusicAppTest.java" \
+    "$PROJECT_DIR/tests/CarPlayWakeResumeTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" TouchpadControllerTest
+JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
+    com.luka.carplay.core.CarPlayAutoPlayTest
+JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
+    com.luka.carplay.core.CarPlayMusicReturnTest
+JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
+    com.luka.carplay.core.CarPlayMusicAppTest
+JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar:$OSGI_CP" \
+    com.luka.carplay.core.CarPlayWakeResumeTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.bus.CarplayBusTransportTest
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar" com.luka.carplay.rgd.RendererServerTransportTest
 JAVAC -encoding UTF-8 -cp "$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     -d "$TEST_DIR" "$PROJECT_DIR/tests/ConsoleKeyCarPlayTest.java" \
+    "$PROJECT_DIR/tests/StartupKeyFilterTest.java" \
+    "$PROJECT_DIR/tests/MediaSourceCarPlayTest.java" \
+    "$PROJECT_DIR/tests/SourceSelectionAudioTest.java" \
     "$PROJECT_DIR/tests/CarPlaySettingsSocketTest.java"
 JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/carplay_hook.jar:$PROJECT_DIR/java_stock/US_MU1316_lsd.jar" \
     ConsoleKeyCarPlayTest
@@ -191,6 +210,12 @@ for variant in us eu cn cn1301 cn1404; do
         cn1301) patch=carplay_hook_cn.jar; stock=CN_MU1301_lsd.jar ;;
         cn1404) patch=carplay_hook_cn.jar; stock=CN_MU1404_lsd.jar ;;
     esac
+    JAVA -Xverify:none -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        com.luka.carplay.input.StartupKeyFilterTest
+    JAVA -Xverify:none -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        com.luka.carplay.input.MediaSourceCarPlayTest
+    JAVA -Xverify:none -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock:$OSGI_CP" \
+        com.luka.carplay.input.SourceSelectionAudioTest
     echo "Renderer reroute transport: $variant"
     JAVA -cp "$TEST_DIR:$PROJECT_DIR/build/$patch:$PROJECT_DIR/java_stock/$stock" \
         com.luka.carplay.rgd.RendererRerouteTransportTest

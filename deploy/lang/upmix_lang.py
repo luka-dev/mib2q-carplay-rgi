@@ -2081,6 +2081,18 @@ CM_TEXTS = {
 # 95: TEXT_ALT_SCALE_HINT              (2501595)
 # 96: TEXT_WIRED_REMINDER_ONLY         (2501596)
 # 97: TEXT_WIRED_REMINDER_ONLY_HINT    (2501597)
+# 98: TEXT_CURSOR_PHYSICAL_CLICK       (2501598)
+# 99: TEXT_CURSOR_PHYSICAL_CLICK_HINT  (2501599)
+# 100: TEXT_CURSOR_DOUBLE_TAP          (2501600)
+# 101: TEXT_CURSOR_DOUBLE_TAP_HINT     (2501601)
+# 102: TEXT_WIRELESS_SSID_HIDDEN_WARN  (2501602)
+# 103: TEXT_WLAN_SSID_HIDDEN_POPUP     (2501603)
+# 104: TEXT_START_SCREEN               (2501604)
+# 105: TEXT_START_SCREEN_AUTO          (2501605)
+# 106: TEXT_START_SCREEN_HINT          (2501606)
+# 107: TEXT_AUTO_PLAY                  (2501607)
+# 108: TEXT_AUTO_PLAY_HINT             (2501608)
+# 109: TEXT_SECTION_STARTUP            (2501609)
 # Every language of CM_TEXTS has its own list here: a language missing from this table used to
 # show these rows in English beside its translated ones (#126).
 CM_TEXTS_EXTRA = {
@@ -2163,6 +2175,12 @@ CM_TEXTS_EXTRA = {
         "Double-tap the touchpad to click under the cursor",
         "Wi-Fi SSID is hidden - enable visibility in MMI Wi-Fi settings",
         "Wi-Fi hotspot SSID is hidden. Enable visibility in MMI Wi-Fi settings for Wireless CarPlay.",
+        "Start Screen",
+        "iPhone decides",
+        "First CarPlay screen after connecting",
+        "Auto-Play Music",
+        "Play music when CarPlay connects",
+        "Startup",
     ],
     "de": [
         "Kabelloses CarPlay",
@@ -2243,6 +2261,12 @@ CM_TEXTS_EXTRA = {
         "Auf das Touchpad doppeltippen, um am Zeiger zu klicken",
         "WLAN-SSID ausgeblendet - Sichtbarkeit in MMI-WLAN aktivieren",
         "Die WLAN-Hotspot-SSID ist ausgeblendet. Sichtbarkeit in den MMI-WLAN-Einstellungen f\u00fcr Wireless CarPlay aktivieren.",
+        "Startbildschirm",
+        "iPhone entscheidet",
+        "Erster CarPlay-Bildschirm nach dem Verbinden",
+        "Musik automatisch starten",
+        "Musik abspielen, sobald CarPlay verbunden ist",
+        "Start",
     ],
     "ru": [
         "\u0411\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0439 CarPlay",
@@ -2323,6 +2347,12 @@ CM_TEXTS_EXTRA = {
         "\u0414\u0432\u043e\u0439\u043d\u043e\u0435 \u043a\u0430\u0441\u0430\u043d\u0438\u0435 \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0438\u043a\u0430 \u043f\u043e\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
         "SSID Wi-Fi \u0441\u043a\u0440\u044b\u0442 - \u0432\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0432\u0438\u0434\u0438\u043c\u043e\u0441\u0442\u044c \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 Wi-Fi MMI",
         "SSID \u0442\u043e\u0447\u043a\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u0430 Wi-Fi \u0441\u043a\u0440\u044b\u0442. \u0412\u043a\u043b\u044e\u0447\u0438\u0442\u0435 \u0432\u0438\u0434\u0438\u043c\u043e\u0441\u0442\u044c \u0432 \u043d\u0430\u0441\u0442\u0440\u043e\u0439\u043a\u0430\u0445 Wi-Fi MMI \u0434\u043b\u044f \u0431\u0435\u0441\u043f\u0440\u043e\u0432\u043e\u0434\u043d\u043e\u0433\u043e CarPlay.",
+        "\u041d\u0430\u0447\u0430\u043b\u044c\u043d\u044b\u0439 \u044d\u043a\u0440\u0430\u043d",
+        "\u0412\u044b\u0431\u0438\u0440\u0430\u0435\u0442 iPhone",
+        "\u041f\u0435\u0440\u0432\u044b\u0439 \u044d\u043a\u0440\u0430\u043d CarPlay \u043f\u043e\u0441\u043b\u0435 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u044f",
+        "\u0410\u0432\u0442\u043e\u0437\u0430\u043f\u0443\u0441\u043a \u043c\u0443\u0437\u044b\u043a\u0438",
+        "\u0412\u043a\u043b\u044e\u0447\u0430\u0442\u044c \u043c\u0443\u0437\u044b\u043a\u0443 \u043f\u0440\u0438 \u043f\u043e\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u0438\u0438 CarPlay",
+        "\u0417\u0430\u043f\u0443\u0441\u043a",
     ],
     "uk": [
         "\u0411\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u0438\u0439 CarPlay",
@@ -2403,6 +2433,12 @@ CM_TEXTS_EXTRA = {
         "\u041f\u043e\u0434\u0432\u0456\u0439\u043d\u0438\u0439 \u0434\u043e\u0442\u0438\u043a \u0434\u043e \u0442\u0430\u0447\u043f\u0430\u0434\u0430 \u0434\u043b\u044f \u043a\u043b\u0456\u043a\u0443 \u043f\u0456\u0434 \u043a\u0443\u0440\u0441\u043e\u0440\u043e\u043c",
         "SSID Wi-Fi \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e - \u0443\u0432\u0456\u043c\u043a\u043d\u0456\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u0456\u0441\u0442\u044c \u0443 Wi-Fi MMI",
         "SSID \u0442\u043e\u0447\u043a\u0438 \u0434\u043e\u0441\u0442\u0443\u043f\u0443 Wi-Fi \u043f\u0440\u0438\u0445\u043e\u0432\u0430\u043d\u043e. \u0423\u0432\u0456\u043c\u043a\u043d\u0456\u0442\u044c \u0432\u0438\u0434\u0438\u043c\u0456\u0441\u0442\u044c \u0443 \u043d\u0430\u043b\u0430\u0448\u0442\u0443\u0432\u0430\u043d\u043d\u044f\u0445 Wi-Fi MMI \u0434\u043b\u044f \u0431\u0435\u0437\u0434\u0440\u043e\u0442\u043e\u0432\u043e\u0433\u043e CarPlay.",
+        "\u041f\u043e\u0447\u0430\u0442\u043a\u043e\u0432\u0438\u0439 \u0435\u043a\u0440\u0430\u043d",
+        "\u041e\u0431\u0438\u0440\u0430\u0454 iPhone",
+        "\u041f\u0435\u0440\u0448\u0438\u0439 \u0435\u043a\u0440\u0430\u043d CarPlay \u043f\u0456\u0441\u043b\u044f \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u044f",
+        "\u0410\u0432\u0442\u043e\u0437\u0430\u043f\u0443\u0441\u043a \u043c\u0443\u0437\u0438\u043a\u0438",
+        "\u0412\u043c\u0438\u043a\u0430\u0442\u0438 \u043c\u0443\u0437\u0438\u043a\u0443 \u043f\u0440\u0438 \u043f\u0456\u0434\u043a\u043b\u044e\u0447\u0435\u043d\u043d\u0456 CarPlay",
+        "\u0417\u0430\u043f\u0443\u0441\u043a",
     ],
     "ar": [
         "CarPlay \u0644\u0627\u0633\u0644\u0643\u064a",
@@ -2483,6 +2519,12 @@ CM_TEXTS_EXTRA = {
         "\u0627\u0646\u0642\u0631 \u0645\u0631\u062a\u064a\u0646 \u0639\u0644\u0649 \u0644\u0648\u062d\u0629 \u0627\u0644\u0644\u0645\u0633 \u0644\u0644\u0646\u0642\u0631 \u0639\u0646\u062f \u0627\u0644\u0645\u0624\u0634\u0631",
         "\u0627\u0633\u0645 \u0634\u0628\u0643\u0629 Wi-Fi \u0645\u062e\u0641\u064a - \u0641\u0639\u0651\u0644 \u0627\u0644\u0638\u0647\u0648\u0631 \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a Wi-Fi",
         "\u0627\u0633\u0645 \u0646\u0642\u0637\u0629 \u0627\u062a\u0635\u0627\u0644 Wi-Fi \u0645\u062e\u0641\u064a. \u0641\u0639\u0651\u0644 \u0627\u0644\u0638\u0647\u0648\u0631 \u0641\u064a \u0625\u0639\u062f\u0627\u062f\u0627\u062a Wi-Fi \u0644\u0640 CarPlay \u0627\u0644\u0644\u0627\u0633\u0644\u0643\u064a.",
+        "\u0634\u0627\u0634\u0629 \u0627\u0644\u0628\u062f\u0621",
+        "\u064a\u062d\u062f\u062f\u0647\u0627 iPhone",
+        "\u0623\u0648\u0644 \u0634\u0627\u0634\u0629 CarPlay \u0628\u0639\u062f \u0627\u0644\u0627\u062a\u0635\u0627\u0644",
+        "\u062a\u0634\u063a\u064a\u0644 \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u0649 \u062a\u0644\u0642\u0627\u0626\u064a\u064b\u0627",
+        "\u062a\u0634\u063a\u064a\u0644 \u0627\u0644\u0645\u0648\u0633\u064a\u0642\u0649 \u0639\u0646\u062f \u0627\u062a\u0635\u0627\u0644 CarPlay",
+        "\u0628\u062f\u0621 \u0627\u0644\u062a\u0634\u063a\u064a\u0644",
     ],
     "cs": [
         "Bezdr\u00e1tov\u00fd CarPlay",
@@ -2563,6 +2605,12 @@ CM_TEXTS_EXTRA = {
         "Dvojit\u00fdm poklep\u00e1n\u00edm na touchpad kliknete pod kurzorem",
         "Wi-Fi SSID je skryt\u00e9 - zapn\u011bte viditelnost v MMI Wi-Fi",
         "SSID hotspotu Wi-Fi je skryt\u00e9. Zapn\u011bte viditelnost v nastaven\u00ed Wi-Fi MMI pro bezdr\u00e1tov\u00fd CarPlay.",
+        "\u00davodn\u00ed obrazovka",
+        "Ur\u010d\u00ed iPhone",
+        "Prvn\u00ed obrazovka CarPlay po p\u0159ipojen\u00ed",
+        "Automaticky p\u0159ehr\u00e1t hudbu",
+        "P\u0159ehr\u00e1t hudbu po p\u0159ipojen\u00ed CarPlay",
+        "Spu\u0161t\u011bn\u00ed",
     ],
     "da": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -2643,6 +2691,12 @@ CM_TEXTS_EXTRA = {
         "Dobbelttryk p\u00e5 touchpaden for at klikke under mark\u00f8ren",
         "Wi-Fi-SSID er skjult - sl\u00e5 synlighed til i MMI Wi-Fi",
         "Wi-Fi-hotspot-SSID er skjult. Sl\u00e5 synlighed til i MMI Wi-Fi-indstillinger for tr\u00e5dl\u00f8s CarPlay.",
+        "Startsk\u00e6rm",
+        "iPhone v\u00e6lger",
+        "F\u00f8rste CarPlay-sk\u00e6rm efter tilslutning",
+        "Afspil musik automatisk",
+        "Afspil musik, n\u00e5r CarPlay tilsluttes",
+        "Opstart",
     ],
     "el": [
         "\u0391\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay",
@@ -2723,6 +2777,12 @@ CM_TEXTS_EXTRA = {
         "\u03a0\u03b1\u03c4\u03ae\u03c3\u03c4\u03b5 \u03b4\u03cd\u03bf \u03c6\u03bf\u03c1\u03ad\u03c2 \u03c3\u03c4\u03bf touchpad \u03b3\u03b9\u03b1 \u03ba\u03bb\u03b9\u03ba \u03c3\u03c4\u03bf\u03bd \u03b4\u03b5\u03af\u03ba\u03c4\u03b7",
         "\u039a\u03c1\u03c5\u03c6\u03cc Wi-Fi SSID - \u03b5\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03bf\u03c1\u03b1\u03c4\u03cc\u03c4\u03b7\u03c4\u03b1 \u03c3\u03c4\u03bf MMI Wi-Fi",
         "\u03a4\u03bf SSID \u03c4\u03bf\u03c5 hotspot Wi-Fi \u03b5\u03af\u03bd\u03b1\u03b9 \u03ba\u03c1\u03c5\u03c6\u03cc. \u0395\u03bd\u03b5\u03c1\u03b3\u03bf\u03c0\u03bf\u03b9\u03ae\u03c3\u03c4\u03b5 \u03c4\u03b7\u03bd \u03bf\u03c1\u03b1\u03c4\u03cc\u03c4\u03b7\u03c4\u03b1 \u03c3\u03c4\u03b9\u03c2 \u03c1\u03c5\u03b8\u03bc\u03af\u03c3\u03b5\u03b9\u03c2 Wi-Fi MMI \u03b3\u03b9\u03b1 \u03b1\u03c3\u03cd\u03c1\u03bc\u03b1\u03c4\u03bf CarPlay.",
+        "\u0391\u03c1\u03c7\u03b9\u03ba\u03ae \u03bf\u03b8\u03cc\u03bd\u03b7",
+        "\u0395\u03c0\u03b9\u03bb\u03bf\u03b3\u03ae \u03c4\u03bf\u03c5 iPhone",
+        "\u03a0\u03c1\u03ce\u03c4\u03b7 \u03bf\u03b8\u03cc\u03bd\u03b7 CarPlay \u03bc\u03b5\u03c4\u03ac \u03c4\u03b7 \u03c3\u03cd\u03bd\u03b4\u03b5\u03c3\u03b7",
+        "\u0391\u03c5\u03c4\u03cc\u03bc\u03b1\u03c4\u03b7 \u03b1\u03bd\u03b1\u03c0\u03b1\u03c1\u03b1\u03b3\u03c9\u03b3\u03ae",
+        "\u0391\u03bd\u03b1\u03c0\u03b1\u03c1\u03b1\u03b3\u03c9\u03b3\u03ae \u03bc\u03bf\u03c5\u03c3\u03b9\u03ba\u03ae\u03c2 \u03ba\u03b1\u03c4\u03ac \u03c4\u03b7 \u03c3\u03cd\u03bd\u03b4\u03b5\u03c3\u03b7 CarPlay",
+        "\u0395\u03ba\u03ba\u03af\u03bd\u03b7\u03c3\u03b7",
     ],
     "es": [
         "CarPlay inal\u00e1mbrico",
@@ -2803,6 +2863,12 @@ CM_TEXTS_EXTRA = {
         "Toca dos veces el panel t\u00e1ctil para hacer clic",
         "SSID Wi-Fi oculto - active la visibilidad en ajustes Wi-Fi MMI",
         "El SSID del punto de acceso Wi-Fi est\u00e1 oculto. Active la visibilidad en ajustes Wi-Fi del MMI para CarPlay inal\u00e1mbrico.",
+        "Pantalla inicial",
+        "Decide el iPhone",
+        "Primera pantalla de CarPlay al conectar",
+        "Reproducci\u00f3n autom\u00e1tica",
+        "Reproducir m\u00fasica al conectar CarPlay",
+        "Inicio",
     ],
     "fi": [
         "Langaton CarPlay",
@@ -2883,6 +2949,12 @@ CM_TEXTS_EXTRA = {
         "Napsauta osoittimen kohdalta kaksoisnapauttamalla levy\u00e4",
         "Wi-Fi SSID piilotettu - ota n\u00e4kyvyys k\u00e4ytt\u00f6\u00f6n MMI Wi-Fi:ss\u00e4",
         "Wi-Fi-tukiaseman SSID on piilotettu. Ota n\u00e4kyvyys k\u00e4ytt\u00f6\u00f6n MMI:n Wi-Fi-asetuksissa langatonta CarPlayta varten.",
+        "Aloitusn\u00e4ytt\u00f6",
+        "iPhone valitsee",
+        "Ensimm\u00e4inen CarPlay-n\u00e4ytt\u00f6 yhdist\u00e4misen j\u00e4lkeen",
+        "Toista musiikki automaattisesti",
+        "Toista musiikkia, kun CarPlay yhdistyy",
+        "K\u00e4ynnistys",
     ],
     "fr": [
         "CarPlay sans fil",
@@ -2963,6 +3035,12 @@ CM_TEXTS_EXTRA = {
         "Touchez deux fois le pav\u00e9 pour cliquer sous le curseur",
         "SSID Wi-Fi masqu\u00e9 - activez la visibilit\u00e9 dans Wi-Fi MMI",
         "Le SSID du hotspot Wi-Fi est masqu\u00e9. Activez la visibilit\u00e9 dans les r\u00e9glages Wi-Fi MMI pour CarPlay sans fil.",
+        "\u00c9cran de d\u00e9marrage",
+        "Choix de l'iPhone",
+        "Premier \u00e9cran CarPlay apr\u00e8s la connexion",
+        "Lecture automatique",
+        "Lancer la musique \u00e0 la connexion de CarPlay",
+        "D\u00e9marrage",
     ],
     "hu": [
         "Vezet\u00e9k n\u00e9lk\u00fcli CarPlay",
@@ -3043,6 +3121,12 @@ CM_TEXTS_EXTRA = {
         "Koppintson dupl\u00e1n a touchpadra a kattint\u00e1shoz",
         "Wi-Fi SSID rejtett - kapcsolja be a l\u00e1that\u00f3s\u00e1got az MMI Wi-Fi-ben",
         "A Wi-Fi hotspot SSID rejtett. Kapcsolja be a l\u00e1that\u00f3s\u00e1got az MMI Wi-Fi be\u00e1ll\u00edt\u00e1saiban a vezet\u00e9k n\u00e9lk\u00fcli CarPlayhez.",
+        "Kezd\u0151k\u00e9perny\u0151",
+        "Az iPhone d\u00f6nt",
+        "Az els\u0151 CarPlay-k\u00e9perny\u0151 csatlakoz\u00e1s ut\u00e1n",
+        "Zene automatikus ind\u00edt\u00e1sa",
+        "Zene lej\u00e1tsz\u00e1sa a CarPlay csatlakoz\u00e1sakor",
+        "Ind\u00edt\u00e1s",
     ],
     "it": [
         "CarPlay wireless",
@@ -3123,6 +3207,12 @@ CM_TEXTS_EXTRA = {
         "Tocca due volte il touchpad per cliccare sul cursore",
         "SSID Wi-Fi nascosto - attiva la visibilit\u00e0 in Wi-Fi MMI",
         "L'SSID dell'hotspot Wi-Fi \u00e8 nascosto. Attiva la visibilit\u00e0 nelle impostazioni Wi-Fi MMI per CarPlay wireless.",
+        "Schermata iniziale",
+        "Decide l'iPhone",
+        "Prima schermata CarPlay dopo la connessione",
+        "Riproduzione automatica",
+        "Riproduci musica alla connessione di CarPlay",
+        "Avvio",
     ],
     "ja": [
         "\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay",
@@ -3203,6 +3293,12 @@ CM_TEXTS_EXTRA = {
         "\u30bf\u30c3\u30c1\u30d1\u30c3\u30c9\u3092\u30c0\u30d6\u30eb\u30bf\u30c3\u30d7\u3057\u3066\u30ab\u30fc\u30bd\u30eb\u4f4d\u7f6e\u3092\u30af\u30ea\u30c3\u30af",
         "Wi-Fi SSID\u304c\u975e\u8868\u793a\u3067\u3059 - MMI Wi-Fi\u8a2d\u5b9a\u3067\u516c\u958b\u3092\u6709\u52b9\u306b\u3057\u3066\u304f\u3060\u3055\u3044",
         "Wi-Fi\u30db\u30c3\u30c8\u30b9\u30dd\u30c3\u30c8\u306eSSID\u304c\u975e\u8868\u793a\u3067\u3059\u3002\u30ef\u30a4\u30e4\u30ec\u30b9CarPlay\u306e\u305f\u3081MMI Wi-Fi\u8a2d\u5b9a\u3067\u516c\u958b\u3092\u6709\u52b9\u306b\u3057\u3066\u304f\u3060\u3055\u3044\u3002",
+        "\u958b\u59cb\u753b\u9762",
+        "iPhone\u304c\u9078\u629e",
+        "\u63a5\u7d9a\u5f8c\u306b\u6700\u521d\u306b\u8868\u793a\u3059\u308bCarPlay\u753b\u9762",
+        "\u97f3\u697d\u3092\u81ea\u52d5\u518d\u751f",
+        "CarPlay\u63a5\u7d9a\u6642\u306b\u97f3\u697d\u3092\u518d\u751f",
+        "\u8d77\u52d5\u6642",
     ],
     "ms": [
         "CarPlay wayarles",
@@ -3283,6 +3379,12 @@ CM_TEXTS_EXTRA = {
         "Ketik dua kali pad sentuh untuk klik di kursor",
         "SSID Wi-Fi tersembunyi - aktifkan keterlihatan dalam Wi-Fi MMI",
         "SSID hotspot Wi-Fi tersembunyi. Aktifkan keterlihatan dalam tetapan Wi-Fi MMI untuk CarPlay tanpa wayar.",
+        "Skrin Mula",
+        "iPhone tentukan",
+        "Skrin CarPlay pertama selepas sambungan",
+        "Main Muzik Automatik",
+        "Mainkan muzik apabila CarPlay disambung",
+        "Permulaan",
     ],
     "nb": [
         "Tr\u00e5dl\u00f8s CarPlay",
@@ -3363,6 +3465,12 @@ CM_TEXTS_EXTRA = {
         "Dobbelttrykk p\u00e5 styreplaten for \u00e5 klikke ved pekeren",
         "Wi-Fi-SSID er skjult - sl\u00e5 p\u00e5 synlighet i MMI Wi-Fi",
         "Wi-Fi-hotspot-SSID er skjult. Sl\u00e5 p\u00e5 synlighet i MMI Wi-Fi-innstillinger for tr\u00e5dl\u00f8s CarPlay.",
+        "Startskjerm",
+        "iPhone velger",
+        "F\u00f8rste CarPlay-skjerm etter tilkobling",
+        "Spill musikk automatisk",
+        "Spill musikk n\u00e5r CarPlay kobles til",
+        "Oppstart",
     ],
     "nl": [
         "Draadloze CarPlay",
@@ -3443,6 +3551,12 @@ CM_TEXTS_EXTRA = {
         "Tik tweemaal op het touchpad om bij de cursor te klikken",
         "Wi-Fi-SSID verborgen - schakel zichtbaarheid in bij MMI Wi-Fi",
         "De Wi-Fi-hotspot-SSID is verborgen. Schakel zichtbaarheid in bij MMI Wi-Fi-instellingen voor draadloze CarPlay.",
+        "Startscherm",
+        "iPhone bepaalt",
+        "Eerste CarPlay-scherm na het verbinden",
+        "Muziek automatisch afspelen",
+        "Muziek afspelen zodra CarPlay verbindt",
+        "Opstarten",
     ],
     "pl": [
         "Bezprzewodowy CarPlay",
@@ -3523,6 +3637,12 @@ CM_TEXTS_EXTRA = {
         "Stuknij dwukrotnie panel, aby klikn\u0105\u0107 pod kursorem",
         "SSID Wi-Fi ukryte - w\u0142\u0105cz widoczno\u015b\u0107 w ustawieniach Wi-Fi MMI",
         "SSID punktu dost\u0119pu Wi-Fi jest ukryte. W\u0142\u0105cz widoczno\u015b\u0107 w ustawieniach Wi-Fi MMI dla bezprzewodowego CarPlay.",
+        "Ekran startowy",
+        "Decyduje iPhone",
+        "Pierwszy ekran CarPlay po po\u0142\u0105czeniu",
+        "Autoodtwarzanie muzyki",
+        "Odtwarzaj muzyk\u0119 po po\u0142\u0105czeniu CarPlay",
+        "Uruchamianie",
     ],
     "pt": [
         "CarPlay sem fios",
@@ -3603,6 +3723,12 @@ CM_TEXTS_EXTRA = {
         "Toque duas vezes no touchpad para clicar sob o cursor",
         "SSID Wi-Fi oculto - ative a visibilidade em Wi-Fi MMI",
         "O SSID do hotspot Wi-Fi est\u00e1 oculto. Ative a visibilidade nas defini\u00e7\u00f5es Wi-Fi MMI para CarPlay sem fios.",
+        "Ecr\u00e3 inicial",
+        "O iPhone decide",
+        "Primeiro ecr\u00e3 do CarPlay ap\u00f3s a liga\u00e7\u00e3o",
+        "Reprodu\u00e7\u00e3o autom\u00e1tica",
+        "Reproduzir m\u00fasica ao ligar o CarPlay",
+        "Arranque",
     ],
     "ro": [
         "CarPlay wireless",
@@ -3683,6 +3809,12 @@ CM_TEXTS_EXTRA = {
         "Atinge\u021bi de dou\u0103 ori touchpad-ul pentru clic la cursor",
         "SSID Wi-Fi ascuns - activa\u021bi vizibilitatea \u00een MMI Wi-Fi",
         "SSID-ul hotspotului Wi-Fi este ascuns. Activa\u021bi vizibilitatea \u00een set\u0103rile Wi-Fi MMI pentru CarPlay wireless.",
+        "Ecran de pornire",
+        "Decide iPhone-ul",
+        "Primul ecran CarPlay dup\u0103 conectare",
+        "Redare automat\u0103",
+        "Red\u0103 muzica la conectarea CarPlay",
+        "Pornire",
     ],
     "sl": [
         "Brez\u017ei\u010dni CarPlay",
@@ -3763,6 +3895,12 @@ CM_TEXTS_EXTRA = {
         "Dvakrat se dotaknite plo\u0161\u010dice za klik pod kazalcem",
         "Wi-Fi SSID je skrit - vklopite vidnost v MMI Wi-Fi",
         "SSID dostopne to\u010dke Wi-Fi je skrit. Vklopite vidnost v nastavitvah MMI Wi-Fi za brez\u017ei\u010dni CarPlay.",
+        "Za\u010detni zaslon",
+        "Dolo\u010di iPhone",
+        "Prvi zaslon CarPlay po povezavi",
+        "Samodejno predvajaj glasbo",
+        "Predvajaj glasbo ob povezavi CarPlay",
+        "Zagon",
     ],
     "sv": [
         "Tr\u00e5dl\u00f6s CarPlay",
@@ -3843,6 +3981,12 @@ CM_TEXTS_EXTRA = {
         "Dubbeltryck p\u00e5 styrplattan f\u00f6r att klicka vid pekaren",
         "Wi-Fi-SSID \u00e4r dolt - aktivera synlighet i MMI Wi-Fi",
         "Wi-Fi-hotspotens SSID \u00e4r dolt. Aktivera synlighet i MMI Wi-Fi-inst\u00e4llningar f\u00f6r tr\u00e5dl\u00f6s CarPlay.",
+        "Startsk\u00e4rm",
+        "iPhone v\u00e4ljer",
+        "F\u00f6rsta CarPlay-sk\u00e4rmen efter anslutning",
+        "Spela musik automatiskt",
+        "Spela musik n\u00e4r CarPlay ansluts",
+        "Start",
     ],
     "tr": [
         "Kablosuz CarPlay",
@@ -3923,6 +4067,12 @@ CM_TEXTS_EXTRA = {
         "\u0130mle\u00e7 alt\u0131nda t\u0131klamak i\u00e7in y\u00fczeye \u00e7ift dokunun",
         "Wi-Fi SSID gizli - MMI Wi-Fi ayarlar\u0131nda g\u00f6r\u00fcn\u00fcrl\u00fc\u011f\u00fc a\u00e7\u0131n",
         "Wi-Fi eri\u015fim noktas\u0131 SSID gizli. Kablosuz CarPlay i\u00e7in MMI Wi-Fi ayarlar\u0131nda g\u00f6r\u00fcn\u00fcrl\u00fc\u011f\u00fc etkinle\u015ftirin.",
+        "Ba\u015flang\u0131\u00e7 Ekran\u0131",
+        "iPhone belirler",
+        "Ba\u011flant\u0131dan sonraki ilk CarPlay ekran\u0131",
+        "M\u00fczi\u011fi Otomatik \u00c7al",
+        "CarPlay ba\u011fland\u0131\u011f\u0131nda m\u00fczik \u00e7al",
+        "Ba\u015flang\u0131\u00e7",
     ],
     "zh": [
         "\u65e0\u7ebf CarPlay",
@@ -4003,6 +4153,12 @@ CM_TEXTS_EXTRA = {
         "\u8f7b\u70b9\u4e24\u6b21\u89e6\u63a7\u677f\u5728\u5149\u6807\u5904\u70b9\u51fb",
         "Wi-Fi SSID \u5df2\u9690\u85cf - \u8bf7\u5728 MMI Wi-Fi \u8bbe\u7f6e\u4e2d\u5f00\u542f\u53ef\u89c1\u6027",
         "Wi-Fi \u70ed\u70b9 SSID \u5df2\u9690\u85cf\u3002\u8bf7\u5728 MMI Wi-Fi \u8bbe\u7f6e\u4e2d\u5f00\u542f\u53ef\u89c1\u6027\u4ee5\u4f7f\u7528\u65e0\u7ebf CarPlay\u3002",
+        "\u8d77\u59cb\u753b\u9762",
+        "\u7531 iPhone \u51b3\u5b9a",
+        "\u8fde\u63a5\u540e\u9996\u5148\u663e\u793a\u7684 CarPlay \u753b\u9762",
+        "\u81ea\u52a8\u64ad\u653e\u97f3\u4e50",
+        "\u8fde\u63a5 CarPlay \u65f6\u64ad\u653e\u97f3\u4e50",
+        "\u542f\u52a8",
     ],
     "zh_HK": [
         "\u7121\u7dda CarPlay",
@@ -4083,12 +4239,18 @@ CM_TEXTS_EXTRA = {
         "\u8f15\u9ede\u5169\u6b21\u89f8\u63a7\u677f\u65bc\u6e38\u6a19\u4f4d\u7f6e\u9ede\u64ca",
         "Wi-Fi SSID \u5df2\u96b1\u85cf - \u8acb\u65bc MMI Wi-Fi \u8a2d\u5b9a\u4e2d\u958b\u555f\u53ef\u898b\u5ea6",
         "Wi-Fi \u71b1\u9ede SSID \u5df2\u96b1\u85cf\u3002\u8acb\u65bc MMI Wi-Fi \u8a2d\u5b9a\u4e2d\u958b\u555f\u53ef\u898b\u5ea6\u4ee5\u4f7f\u7528\u7121\u7dda CarPlay\u3002",
+        "\u8d77\u59cb\u756b\u9762",
+        "\u7531 iPhone \u6c7a\u5b9a",
+        "\u9023\u63a5\u5f8c\u9996\u5148\u986f\u793a\u7684 CarPlay \u756b\u9762",
+        "\u81ea\u52d5\u64ad\u653e\u97f3\u6a02",
+        "\u9023\u63a5 CarPlay \u6642\u64ad\u653e\u97f3\u6a02",
+        "\u555f\u52d5",
     ],
 }
 
 CM_OUR_LABELS = tuple(v[0] for v in CM_TEXTS.values())
 CM_ADDED_OUR_SLOTS = tuple(
-    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-8, 0)
+    set(vals[i] for vals in CM_TEXTS_EXTRA.values()) for i in range(-14, 0)
 )
 SOUND_PROC_HEAD_LABELS = tuple(v[0] for v in SOUND_PROC_TEXTS.values())
 SOUND_PROC_OUR_TEXTS = set(t for vals in SOUND_PROC_TEXTS.values() for t in vals)
@@ -4153,11 +4315,14 @@ def _tone_added_foreign(have):
     return bad
 
 def _cm_added_foreign(have):
-    # Slots 96..103 (1596..1603) were added for "Wired Phone Reminder Only",
-    # cursor click options, and hidden-SSID warning; older installs never owned them,
-    # so any text that does not match that exact slot belongs to another mod.
+    # Slots 96..109 (1596..1609) were added for "Wired Phone Reminder Only",
+    # cursor click options, hidden-SSID warning, Start Screen, Auto-Play and the Startup header; older
+    # installs never owned them, so any text that does not match that exact slot belongs to another mod.
+    # Exception: a retired build of ours kept its Touchpad Type texts at 1604..1608.  Slot
+    # 103 holding our own text proves that build (or a current one) wrote this table.
     bad = []
-    for k, t in enumerate(have[96:]):
+    end = 104 if len(have) > 104 and have[103] in CM_ADDED_OUR_SLOTS[7] else len(have)
+    for k, t in enumerate(have[96:end]):
         if t and (k >= len(CM_ADDED_OUR_SLOTS) or t not in CM_ADDED_OUR_SLOTS[k]):
             bad.append(t)
     return bad

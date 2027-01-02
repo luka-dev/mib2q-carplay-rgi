@@ -236,7 +236,7 @@ Choose a shortcut for each console key in **CarPlay settings → Buttons**. A sh
 | **Now Playing** | Playback controls for the current track | **RADIO** |
 | **Phone** | The **Phone** app, or the active in-call screen | **TEL** |
 
-- **Hold Key for Car Function** is on by default. Hold a remapped button for its Audi function or release it after a short press for CarPlay. Turn this option off to open CarPlay on press.
+- **Hold Key for Car Function** is on by default. Hold a remapped button for its Audi function or release it after a short press for CarPlay. Turn this option off to open CarPlay on press. **MEDIA** and **RADIO** go further with the option on: a hold always brings up Audi's own Media or Radio. While that is showing, a short press works as the factory key (it steps through the sources in Media) and another hold goes back to CarPlay. The sources that **MEDIA** steps through include CarPlay, right after the current one: stop there and CarPlay opens. Anywhere else, a short press opens what is playing: Audi's Media while a USB stick or another car source plays, CarPlay otherwise. If the car had the audio, opening the CarPlay player gives it back to the iPhone and resumes the music.
 - **Listen to FM or DAB during CarPlay.** Set **RADIO Key** to **Off** and optionally **MEDIA Key** to **Now Playing**. Upgrades preserve earlier **Console Keys Open CarPlay** and **RADIO Key Opens Radio** preferences until you change them.
 
 <a id="installation"></a>
@@ -413,6 +413,13 @@ Open **Sound → CarPlay settings**, or go to **Main Menu → Settings → Conne
 | **Wireless CarPlay** | Allows the iPhone to connect over Wi-Fi on compatible installations. On by default. |
 | **USB CarPlay** | Allows wired CarPlay. Turn off to charge over USB while staying on wireless CarPlay. On by default. |
 | **Car Wi-Fi Internet** | Off by default. The iPhone uses its own cellular data and the MMI suppresses the automatic hotspot SIM prompt. Turn it on to use the car’s SIM. After a cold start the MMI waits for mobile data, then allows CarPlay to connect even if the car stays offline. Requires Wireless CarPlay. |
+
+### Startup
+
+| Setting | What it does |
+| --- | --- |
+| **Start Screen** — iPhone decides / CarPlay Home / Maps / Now Playing | The first CarPlay screen of each connection, requested once when CarPlay first appears on the MMI. It does not switch the MMI to CarPlay by itself, except after the MMI was switched off and on with Auto-Play Music on, and a console key, favourite or call takes precedence. The default is Now Playing; **iPhone decides** leaves the choice to the iPhone. |
+| **Auto-Play Music** | On by default. Whatever the car played last, the MMI presses Play if no music is running a few seconds after connecting, or if it stops by itself within seconds of starting or as a console key opens the player. Turn it off to leave resuming to the iPhone. It also starts music you had paused, and takes over from a playing radio. Pressing MEDIA or RADIO for the car's own source just after connecting, or picking one on the screen once the iPhone's music runs, stops it. Switching the MMI off and on while CarPlay stays connected counts as connecting: CarPlay opens on the Start Screen and the music starts, unless you press a key first. |
 
 ### Audio
 

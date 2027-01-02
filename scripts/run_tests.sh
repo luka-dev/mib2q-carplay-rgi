@@ -396,6 +396,18 @@ cc -std=c99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     hook/framework/iap2_protocol.c -lpthread -o "$OUT/media_nav_hook"
 "$OUT/media_nav_hook"
 
+printf '%-32s ' seek_hook_test
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -g -Wall -Wextra -Werror -Wno-unused-function \
+    -fsanitize=address,undefined -DENABLE_LOGGING=0 -Ihook tests/seek_hook_test.c hook/media/seek_hook.c \
+    hook/framework/iap2_protocol.c -lpthread -o "$OUT/seek_hook"
+"$OUT/seek_hook"
+
+printf '%-32s ' music_app_hook_test
+cc -std=c99 -D_POSIX_C_SOURCE=200809L -O1 -g -Wall -Wextra -Werror -Wno-unused-function \
+    -fsanitize=address,undefined -DENABLE_LOGGING=0 -DMEDIA_NAV_HOOK_TESTING -Ihook tests/music_app_hook_test.c hook/media/music_app_hook.c \
+    hook/media/media_nav_hook.c hook/framework/iap2_protocol.c -lpthread -o "$OUT/music_app_hook"
+"$OUT/music_app_hook"
+
 printf '%-32s ' decoder_optimize_hook_test
 cc -std=gnu99 -O1 -Wall -Wextra -Werror -Wno-unused-function \
     -DENABLE_LOGGING=0 -DDECODER_OPTIMIZE_HOOK_TESTING -Ihook tests/decoder_optimize_hook_test.c hook/decoder_optimize/decoder_optimize_hook.c \

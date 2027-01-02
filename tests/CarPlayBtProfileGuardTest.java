@@ -127,6 +127,21 @@ public final class CarPlayBtProfileGuardTest {
         CarPlayBtProfileGuard.handleTrustedDevices(dsi, devs, 1, 10000L);
         check(calls.isEmpty(), "must not disconnect BT services before CarPlay activates, got " + calls);
 
+        // The log follows what is really connected on the CarPlay phone, and only there.
+        java.lang.reflect.Field fLogged = CarPlayBtProfileGuard.class.getDeclaredField("loggedActiveServices");
+        fLogged.setAccessible(true);
+        java.util.Map logged = (java.util.Map) fLogged.get(null);
+        check(new Integer(DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE | DSIBluetooth.SERVICETYPE_ADRDL
+            | DSIBluetooth.SERVICETYPE_TELEPHONY_HFP).equals(logged.get("01:02:03:04:05:06")),
+            "active services of the CarPlay phone must be tracked, got " + logged);
+        check(!logged.containsKey("AA:BB:CC:DD:EE:FF"), "a passenger phone must not be logged, got " + logged);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{
+            device("01:02:03:04:05:06", DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE) }, 1, 10100L);
+        check(new Integer(DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE).equals(logged.get("01:02:03:04:05:06")),
+            "a dropped service must be tracked, got " + logged);
+        check(calls.isEmpty(), "logging must not touch BT services, got " + calls);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, devs, 1, 10200L);
+
         // Even with RFCOMM active marker, do not tear down BT ACL before CarPlay activates.
         writeFile(rfcomm, "11:12:13:14:15:16\n");
         calls.clear();
@@ -135,6 +150,85 @@ public final class CarPlayBtProfileGuardTest {
         CarPlayBtProfileGuard.handleTrustedDevices(dsi,
             new TrustedDevice[]{ device("11:12:13:14:15:16", DSIBluetooth.SERVICETYPE_TELEPHONY_HFP) }, 1, 10600L);
         check(calls.isEmpty(), "must keep BT ACL intact during RFCOMM until CarPlay activates, got " + calls);
+
+        // 2b. A wireless session is starting with hands-free up: the profiles go as soon as
+        //     RFCOMM holds the ACL, so the links are gone before the music starts.
+        int a2dp = DSIBluetooth.SERVICETYPE_A2DP_AVRCP_SOURCE;
+        int pbap = DSIBluetooth.SERVICETYPE_ADRDL;
+        int hfp = DSIBluetooth.SERVICETYPE_TELEPHONY_HFP;
+        String me = "01:02:03:04:05:06";
+        CarPlayBtProfileGuard.setActiveDsiForTest(dsi);
+        CarPlayBtProfileGuard.setWirelessStartingForTest(true);
+        rfcomm.delete();
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device(me, a2dp | hfp) }, 1,
+            System.currentTimeMillis());
+        check(calls.isEmpty(), "no early drop before RFCOMM is open, got " + calls);
+        writeFile(rfcomm, me + "\n");
+        Thread.sleep(900L);                 /* the recheck timer finds the RFCOMM marker */
+        check(calls.contains("disconnect:" + me + ":" + a2dp) && calls.contains("disconnect:" + me + ":" + hfp)
+            && calls.size() == 2, "hands-free and music must go early, got " + calls);
+        calls.clear();
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device(me, pbap) }, 1,
+            System.currentTimeMillis());
+        check(calls.contains("disconnect:" + me + ":" + pbap) && calls.size() == 1,
+            "a profile that comes up after the early drop must go too, got " + calls);
+        calls.clear();
+        CarPlayBtProfileGuard.handleIncomingServiceRequest(dsi, incoming(me, hfp), 1, System.currentTimeMillis());
+        check(calls.contains("accept:" + me + ":" + hfp + ":false"), "hands-free must stay away, got " + calls);
+        calls.clear();
+        CarPlayBtProfileGuard.restoreDisconnectedProfilesForTest(dsi);
+        check(calls.isEmpty(), "no restore while the session is starting, got " + calls);
+        // The start never finishes: the window closes, the phone gets everything back once.
+        CarPlayBtProfileGuard.handleIncomingServiceRequest(dsi, incoming(me, hfp), 1,
+            System.currentTimeMillis() + 16000L);
+        check(calls.isEmpty(), "must not reject after the window, got " + calls);
+        CarPlayBtProfileGuard.setWirelessStartingForTest(false);
+        rfcomm.delete();
+        CarPlayBtProfileGuard.restoreDisconnectedProfilesForTest(dsi);
+        check(calls.size() == 3 && calls.contains("connect:" + me + ":" + hfp + ":" + DSIBluetooth.DEVICEROLE_PRIO),
+            "a start that ends must give the profiles back, got " + calls);
+        calls.clear();
+        CarPlayBtProfileGuard.onCarPlayDeactivated();
+        // 2c. Reconnect after an MMI off and on: what the last session dropped is not given back
+        //     while the next one starts (car log: it was, and closed on top of the music).
+        Thread.sleep(3100L);                /* past the throttle of the requests above */
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(1);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device(me, a2dp | hfp) }, 1,
+            System.currentTimeMillis());
+        check(calls.size() == 2, "both must go in the session, got " + calls);
+        check(CarPlayBtProfileGuard.areServicesLeaving(), "the music must wait for them");
+        calls.clear();
+        Thread.sleep(CarPlayBtProfileGuard.DISCONNECT_FIRST_VERIFY_DELAY_MS + 400L);
+        check(calls.contains("disconnect:" + me + ":" + a2dp), "a request without effect is repeated, got " + calls);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device(me, 0),
+            device("AA:BB:CC:DD:EE:FF", a2dp) }, 1, System.currentTimeMillis());
+        check(!CarPlayBtProfileGuard.areServicesLeaving(), "closed, and a passenger's phone does not count");
+        calls.clear();
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
+        CarPlayBtProfileGuard.setWirelessStartingForTest(true);
+        CarPlayBtProfileGuard.onCarPlayDeactivated();
+        Thread.sleep(5300L);                /* past the restore delay */
+        check(calls.isEmpty(), "nothing is restored into a starting session, got " + calls);
+        CarPlayBtProfileGuard.setWirelessStartingForTest(false);
+        check(!CarPlayBtProfileGuard.areServicesLeaving(), "no session, nothing to wait for");
+        rfcomm.delete();
+        Thread.sleep(5300L);
+        check(calls.contains("connect:" + me + ":" + hfp + ":" + DSIBluetooth.DEVICEROLE_PRIO),
+            "a start that ends gives them back, got " + calls);
+        calls.clear();
+        // Music only, or another phone's RFCOMM: nothing goes early.
+        CarPlayBtProfileGuard.setWirelessStartingForTest(true);
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device(me, a2dp) }, 1,
+            System.currentTimeMillis() + 5000L);
+        check(calls.isEmpty(), "music alone must wait for ACTIVE, got " + calls);
+        writeFile(rfcomm, "11:12:13:14:15:16\n");
+        CarPlayBtProfileGuard.handleTrustedDevices(dsi, new TrustedDevice[]{ device(me, a2dp | hfp) }, 1,
+            System.currentTimeMillis() + 5000L);
+        check(calls.isEmpty(), "another phone's RFCOMM must not drop this one, got " + calls);
+        CarPlayBtProfileGuard.setWirelessStartingForTest(false);
+        CarPlayBtProfileGuard.configurePathsForTest(
+            policy.getPath(), settings.getPath(), fallback.getPath(), rfcomm.getPath());
+        CarPlayBtProfileGuard.setCarPlayActiveForTest(0);
 
         // 3. Once CarPlay IS active: immediately reject & disconnect A2DP, PBAP, and HFP
         //    ONLY for the active CarPlay peer (last_used when rfcomm unset, or rfcommActiveMac
@@ -587,6 +681,7 @@ public final class CarPlayBtProfileGuardTest {
                     java.util.Timer prev = (java.util.Timer) fTimer.get(null);
                     if (prev != null) prev.cancel();
                     fTimer.set(null, failOnSecond);
+                    fPendingRecheck.set(null, null);     /* the repeat of an earlier drop */
                     mSchedRestore.invoke(null);
                     oldRestoreBeforeFail = (java.util.TimerTask) fPending.get(null);
                     Boolean ok = (Boolean) mSchedRecheck.invoke(null, new Object[]{ dsi, new Long(10000L) });
@@ -745,8 +840,8 @@ public final class CarPlayBtProfileGuardTest {
                         verifyTask = (java.util.TimerTask) fPendDisc.get(null);
                     }
                     check(verifyTask != null, "initial disconnect must arm dedicated pendingDisconnectTask");
-                    check(lastDelay[0] == CarPlayBtProfileGuard.DISCONNECT_VERIFY_DELAY_MS,
-                        "expected verify delay " + CarPlayBtProfileGuard.DISCONNECT_VERIFY_DELAY_MS + ", got " + lastDelay[0]);
+                    check(lastDelay[0] == CarPlayBtProfileGuard.DISCONNECT_FIRST_VERIFY_DELAY_MS,
+                        "expected verify delay " + CarPlayBtProfileGuard.DISCONNECT_FIRST_VERIFY_DELAY_MS + ", got " + lastDelay[0]);
 
                     // 14a: General recheck (e.g. beacon/wake) must NOT clobber pendingDisconnectTask!
                     synchronized (btLock) {

@@ -40,6 +40,8 @@ fn config() -> Config {
         supported_languages: vec!["en".into()],
         vehicle_display_name: "Audi".into(),
         destination_sharing: true,
+        no_position: Default::default(),
+        no_library: Default::default(),
         maps_display_name: "Audi".into(),
     }
 }

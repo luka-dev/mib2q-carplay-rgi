@@ -12,7 +12,8 @@
  *      delivers exact bytes + triggers completion callback.
  *   6. DataStream 130 TCP encrypted 'comm' frame relays to daemon AND closing
  *      DataStream 130 does NOT kill the worker or iAPSendMessage relay.
- *   7. disableBluetooth is ALLOWED once active + daemon + tx_ok + rx_cnt hold.
+ *   7. disableBluetooth is ALLOWED once active + daemon + tx_ok + rx_cnt hold and the
+ *      hold after RECORD is over.
  *   8. Clean teardown joins worker without leaks or double-close. */
 #define _POSIX_C_SOURCE 200809L
 #include "../hook/wireless/iap_channel.h"
@@ -25,6 +26,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -334,6 +336,13 @@ static int listen_loopback(uint16_t port)
     return fd;
 }
 
+static uint64_t test_now_ms(void)
+{
+    struct timespec ts;
+    assert(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
 int main(void)
 {
     assert(setenv("CARPLAY_DIO_OWNER_MODE", "wireless", 1) == 0);
@@ -395,6 +404,7 @@ int main(void)
     assert(g_sess_ctrl_calls == 0);
 
     /* 4. RTSP RECORD -> worker connects to daemon after settle. */
+    uint64_t recorded_ms = test_now_ms();
     cp_iap_channel_on_record(session);
     int dfd = accept(daemon_lfd, NULL, NULL);
     assert(dfd >= 0);
@@ -451,13 +461,15 @@ int main(void)
     /* 7b. After bidirectional proof (tx>0 && rx>0), iap_channel_worker MUST NOT call
      *     AirPlayReceiverSessionControl off-queue! Even on a QUIET session (zero further
      *     RTSP commands), proof completion schedules ONE async job on http_queue. */
-    for (int i = 0; i < 50; ++i) {
+    /*     Not before the hold after RECORD is over, and then without any further traffic. */
+    for (int i = 0; i < 300; ++i) {
         pthread_mutex_lock(&g_test_lock);
         int qn = g_http_job_count;
         pthread_mutex_unlock(&g_test_lock);
         if (qn > 0) break;
         usleep(10000);
     }
+    assert(test_now_ms() - recorded_ms >= IAP_DISABLE_BT_HOLD_MS);
     pthread_mutex_lock(&g_test_lock);
     assert(g_sess_ctrl_calls == 0 && g_sess_ctrl_off_thread_calls == 0);
     assert(g_http_job_count == 1);

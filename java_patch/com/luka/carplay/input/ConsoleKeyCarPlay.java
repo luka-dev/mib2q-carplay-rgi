@@ -29,15 +29,41 @@
  * "Hold Key for Car Function" (default on): the action waits for the release; a key held for
  * HOLD_MS or longer does its standard function instead.  With it off the action fires on the
  * press, as it did before the per-key settings.
+ *
+ * MEDIA and RADIO with the hold option on:
+ *   - a hold always shows the car's Media / Radio.  If the MMI falls back to CarPlay right after
+ *     (it does when the iPhone's report from before the switch arrives late: stock then follows
+ *     it with ScreenChange), the car function is repeated.  The audio focus is gone by then, so
+ *     without that the music would just stop;
+ *   - Audi's Media opens on its last source, usually the player.  So a MEDIA hold then presses the
+ *     key once more, which brings up the source popup, as a tap in Media does.  CarPlay keeps the
+ *     audio until another source is chosen there (MediaSourceCarPlay);
+ *   - while the car's own Media / Radio is showing, a tap is the standard key, which steps through
+ *     the sources there (MediaSourceCarPlay adds CarPlay to them), and a hold goes back to CarPlay;
+ *   - a tap follows what is playing: while the car's Media / Radio has the audio, its key opens
+ *     that, as it would without CarPlay.  Not while CarPlay starts or is about to get the audio;
+ *   - opening CarPlay while the car has the audio also gives the audio back to the iPhone.
+ *
+ * Their standard functions take audio focus, and the main unit then takes main audio from the
+ * iPhone, which pauses the music.  So a tap must not count as a hold because the busy HMI
+ * delivered its release late: StartupKeyFilter notes when the key really went down and up.
+ * Without those times, MEDIA and RADIO act on the press while CarPlay is starting.  While the MMI
+ * itself is starting, StartupKeyFilter also keeps a tap from the stock code that acts before any
+ * listener.
  * Java 1.4 / Foundation 1.1.
  */
 package com.luka.carplay.input;
 
 import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.CarPlayApp;
+import com.luka.carplay.core.CarPlayAudioFocusPolicy;
+import com.luka.carplay.core.CarPlayAutoPlay;
+import com.luka.carplay.core.CarPlayWakeResume;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.telephony.CarPlayDisclaimerSkip;
+import com.luka.carplay.telephony.GatedPhoneService;
 import de.audi.atip.base.IFrameworkAccess;
+import de.audi.atip.hmi.event.RunnableEvent;
 import de.audi.atip.hmi.model.ButtonListener;
 import de.audi.atip.hmi.model.ButtonModel;
 import de.audi.atip.hmi.model.RgiButtonAccess;
@@ -87,9 +113,43 @@ public final class ConsoleKeyCarPlay {
     public interface ScreenResetter { void reset(); }
     private static volatile ScreenResetter screenResetter;
 
+    /** Gives main audio back to the iPhone and resumes it if the car has it; else does nothing. */
+    public interface MusicReturner { void returnMusic(); }
+    private static volatile MusicReturner musicReturner;
+
+    /** The CarPlay screen of the terminal mode application. */
+    static final int SCREEN_CARPLAY = 3200000;
+    /** A screen id is module * 100000 + n. */
+    private static final int MODULE_TUNER = 1, MODULE_MEDIA = 2, MODULE_TV = 26;
+    /** When to look whether the car's screen stayed after a hold, and how often to repeat it. */
+    private static final long[] CAR_CHECK_MS = { 1000L, 2000L, 3500L };
+    private static final int CAR_REPEATS = 2;
+    /** Media's popup while a source loads, and its source popup. */
+    static final int SCREEN_MEDIA_LOADING = 200009, SCREEN_MEDIA_SOURCES = 200070;
+    /** When to look for Media's own screen after a hold, to open the source popup on it. */
+    private static final long SOURCES_FIRST_MS = 200L, SOURCES_EVERY_MS = 150L, SOURCES_LIMIT_MS = 5000L;
+    /** While CarPlay fades out (about 160 ms in a car log) the next screen can still be replaced. */
+    private static final long SOURCES_EARLY_MS = 20L, SOURCES_AGAIN_MS = 500L;
+    /** The car's screen may take this long to appear; taps already belong to it. */
+    private static final long CAR_OPENING_MS = 1500L;
+    private static volatile int carSeq;
+    private static volatile long carOpenedMs;
+    private static volatile int carOpenedKey = -1;
+
     private static final Object LOCK = new Object();
     private static final Wrapper[] installed = new Wrapper[KEY_COUNT];
     private static Timer holdTimer;
+    private static StartupKeyFilter startupFilter;
+    /** A key held during MMI startup arrives as a tap; its next keyTyped this soon is the car's. */
+    private static final long HELD_IN_STARTUP_MS = 5000L;
+    /** Own lock: StartupKeyFilter gets here with the HMI event queue locked, LOCK may post to it. */
+    private static final long[] heldInStartupMs = new long[KEY_COUNT];
+    /** Real key times as StartupKeyFilter sees them arrive; same lock as heldInStartupMs. */
+    private static final long[] downMs = new long[KEY_COUNT];
+    private static final long[] eventMs = new long[KEY_COUNT];
+    private static final long[] lastHeldMs = new long[KEY_COUNT];
+    private static final boolean[] isDown = new boolean[KEY_COUNT];
+    private static final long TIMES_VALID_MS = 10000L;
 
     private ConsoleKeyCarPlay() {}
 
@@ -97,6 +157,7 @@ public final class ConsoleKeyCarPlay {
     public static void setUrlRequester(UrlRequester r) { urlRequester = r; }
     public static void setScreenChecker(ScreenChecker c) { screenChecker = c; }
     public static void setScreenResetter(ScreenResetter r) { screenResetter = r; }
+    public static void setMusicReturner(MusicReturner r) { musicReturner = r; }
 
     public static void resetScreenOwnership() {
         ScreenResetter r = screenResetter;
@@ -196,6 +257,9 @@ public final class ConsoleKeyCarPlay {
         return key != KEY_MENU || screenOwned;
     }
 
+    /** Keys whose standard function takes audio focus away from CarPlay. */
+    static boolean takesAudio(int key) { return key == KEY_MEDIA || key == KEY_RADIO; }
+
     /** On the press: the stock function, our action now, or wait for the release. */
     public static int onPress(int action, boolean active, boolean holdForStock) {
         if (!active || !validAction(action) || action == ACTION_OFF) return DO_STOCK;
@@ -207,8 +271,200 @@ public final class ConsoleKeyCarPlay {
         return heldMs >= HOLD_MS ? DO_STOCK : DO_ACTION;
     }
 
-    public static void install(IFrameworkAccess fw) {
+    /** Whether a finished press is for the car.  On the car's own screen for that key it is the
+     *  other way round: a tap is the standard key and a hold goes back to CarPlay. */
+    static boolean isForCar(boolean held, boolean onCarScreen) { return held != onCarScreen; }
+
+    /** As above, and a tap elsewhere also goes to the car while that key's source is playing. */
+    static boolean isForCar(int key, boolean held, boolean onCarScreen) {
+        return isForCar(held, onCarScreen) || (!held && isCarPlaying(key));
+    }
+
+    /** Applications as the MMI's audio focus names them. */
+    private static final int APP_TUNER = 1, APP_MEDIA = 2, APP_TV = 38;
+    /** After CarPlay was opened with the music the audio focus may still be the car's this long. */
+    private static final long MUSIC_RETURN_MS = 8000L;
+    private static volatile long musicReturnMs;
+
+    /** The car's own source behind this key has the audio, and CarPlay is not about to take it. */
+    static boolean isCarPlaying(int key) {
+        if (!takesAudio(key)) return false;
+        int app = CarPlayAudioFocusPolicy.carAudioApp();
+        if (key == KEY_MEDIA ? app != APP_MEDIA && app != APP_TV : app != APP_TUNER) return false;
+        long since = System.currentTimeMillis() - musicReturnMs;
+        if (musicReturnMs != 0L && since >= 0L && since < MUSIC_RETURN_MS) return false;
+        return !CarPlayApp.isStarting() && !CarPlayAutoPlay.isPending();
+    }
+
+    /** Any thread, HMI event queue locked: the key went down or up just now. */
+    static void noteKeyTime(int key, boolean down) {
+        synchronized (heldInStartupMs) {
+            long now = System.currentTimeMillis();
+            if (down) {
+                downMs[key] = now;
+            } else {
+                lastHeldMs[key] = isDown[key] ? now - downMs[key] : 0L;
+            }
+            isDown[key] = down;
+            eventMs[key] = now;
+        }
+    }
+
+    private static void forgetKeyTimes() {
+        synchronized (heldInStartupMs) {
+            for (int i = 0; i < KEY_COUNT; i++) { isDown[i] = false; eventMs[i] = 0L; }
+        }
+    }
+
+    private static boolean timesKnown(int key) {
+        synchronized (heldInStartupMs) {
+            long age = System.currentTimeMillis() - eventMs[key];
+            return eventMs[key] != 0L && age >= 0L && age < TIMES_VALID_MS;
+        }
+    }
+
+    /** ms until a key that is still down counts as held, 0 = it does, -1 = it is up already. */
+    private static long untilHeld(int key) {
+        synchronized (heldInStartupMs) {
+            if (!isDown[key]) return -1L;
+            return Math.max(0L, HOLD_MS - (System.currentTimeMillis() - downMs[key]));
+        }
+    }
+
+    private static long realHeldMs(int key) {
+        synchronized (heldInStartupMs) { return lastHeldMs[key]; }
+    }
+
+    private static int currentScreen(IFrameworkAccess fw) {
+        if (fw == null) return 0;
+        try {
+            return fw.getHMIService().getScreenManager(0).getCurrentScreenId();
+        } catch (Throwable t) { return 0; }
+    }
+
+    /** The screen a running screen change leads to, else the current one. */
+    private static int targetScreen(IFrameworkAccess fw) {
+        if (fw == null) return 0;
+        try {
+            return fw.getHMIService().getScreenManager(0).getTargetScreenData().getId();
+        } catch (Throwable t) { return currentScreen(fw); }
+    }
+
+    /** The car's own Media (or TV) / Radio is showing, or a hold has just asked for it. */
+    static boolean isOnCarScreen(int key, IFrameworkAccess fw) {
+        if (!takesAudio(key)) return false;
+        long since = System.currentTimeMillis() - carOpenedMs;
+        if (carOpenedKey == key && since >= 0L && since < CAR_OPENING_MS) return true;
+        int module = currentScreen(fw) / 100000;
+        return key == KEY_MEDIA ? module == MODULE_MEDIA || module == MODULE_TV : module == MODULE_TUNER;
+    }
+
+    private static void runOnHmi(IFrameworkAccess fw, Runnable r) {
+        try {
+            if (fw != null) {
+                fw.getHMIService().getEventDispatcher().postEvent(new RunnableEvent(true, r));
+                return;
+            }
+        } catch (Throwable t) { Log.w(TAG, "HMI thread not reached: " + t); }
+        r.run();
+    }
+
+    /** What a MEDIA or RADIO press during MMI startup leads to; same rules as keyTyped(). */
+    static int onStartupPress(int key) {
+        synchronized (heldInStartupMs) { heldInStartupMs[key] = 0L; }
+        return onPress(CarPlaySettingsUi.keyAction(key), CarPlayApp.isStarting() || CarPlayApp.isActive(),
+                       CarPlaySettingsUi.isKeyHoldStock());
+    }
+
+    static boolean isOnCarScreen(int key) {
+        Wrapper w;
+        synchronized (LOCK) { w = installed[key]; }
+        return w != null && isOnCarScreen(key, w.fw);
+    }
+
+    static void noteHeldInStartup(int key) {
+        synchronized (heldInStartupMs) { heldInStartupMs[key] = System.currentTimeMillis(); }
+        CarPlayAutoPlay.noteCarSourceKey();
+    }
+
+    private static boolean takeHeldInStartup(int key) {
+        synchronized (heldInStartupMs) {
+            long at = heldInStartupMs[key];
+            heldInStartupMs[key] = 0L;
+            long age = System.currentTimeMillis() - at;
+            return at != 0L && age >= 0L && age < HELD_IN_STARTUP_MS;
+        }
+    }
+
+    /** HMI thread: the CarPlay action of a tap that StartupKeyFilter kept from the stock code. */
+    static void openFromStartup(int key) {
+        Wrapper w;
+        synchronized (LOCK) { w = installed[key]; }
+        if (w != null) w.open(CarPlaySettingsUi.keyAction(key));
+    }
+
+    /** HMI thread: CarPlay was chosen among the car's media sources; always with the music. */
+    static boolean openFromSourceMenu() {
+        Wrapper w;
+        synchronized (LOCK) { w = installed[KEY_MEDIA]; }
+        if (w == null) return false;
+        int action = CarPlaySettingsUi.keyAction(KEY_MEDIA);
+        w.open(action == ACTION_MEDIA ? ACTION_MEDIA : ACTION_NOWPLAYING);
+        return true;
+    }
+
+    /** HMI thread: back to the CarPlay screen that was showing; the audio never left. */
+    static boolean backToCarPlay() {
+        Wrapper w;
+        synchronized (LOCK) { w = installed[KEY_MEDIA]; }
+        if (w == null) return false;
+        carSeq++;
+        carOpenedKey = -1;
+        CarPlayDisclaimerSkip.press(w.fw, "source popup");
+        return true;
+    }
+
+    /** Any thread: shows CarPlay on the screen of an action, or as it was left for ACTION_OFF. */
+    public static boolean openAfterWake(final int action) {
+        final Wrapper w;
+        synchronized (LOCK) { w = installed[KEY_MEDIA]; }
+        if (w == null) return false;
+        runOnHmi(w.fw, new Runnable() {
+            public void run() {
+                carSeq++;
+                carOpenedKey = -1;
+                musicReturnMs = System.currentTimeMillis();
+                ScreenChecker sc = screenChecker;
+                boolean onScreen = sc != null && sc.isCarPlayOnScreen();
+                perform(action);
+                if (!onScreen) CarPlayDisclaimerSkip.press(w.fw, "MMI back on");
+            }
+        });
+        return true;
+    }
+
+    private static void installStartupFilter(IFrameworkAccess fw) {
+        synchronized (LOCK) { if (startupFilter != null) return; }
+        StartupKeyFilter f = new StartupKeyFilter();
+        try {
+            fw.getHMIService().getEventDispatcherAdmin().addEventFilter(f);
+            synchronized (LOCK) { startupFilter = f; }
+        } catch (Throwable t) { Log.w(TAG, "startup key filter not installed: " + t); }
+    }
+
+    private static void removeStartupFilter(IFrameworkAccess fw) {
+        StartupKeyFilter f;
+        synchronized (LOCK) { f = startupFilter; }
+        if (f == null || fw == null) return;
+        try {
+            fw.getHMIService().getEventDispatcherAdmin().removeEventFilter(f);
+            synchronized (LOCK) { if (startupFilter == f) startupFilter = null; }
+        } catch (Throwable t) { Log.w(TAG, "startup key filter not removed: " + t); }
+    }
+
+    public static synchronized void install(IFrameworkAccess fw) {
         if (fw == null) return;
+        installStartupFilter(fw);
         int wrapped = 0, models = 0;
         synchronized (LOCK) {
             for (int i = 0; i < KEY_COUNT; i++) {
@@ -277,7 +533,12 @@ public final class ConsoleKeyCarPlay {
         }
     }
 
-    public static void uninstall(IFrameworkAccess fw) {
+    public static synchronized void uninstall(IFrameworkAccess fw) {
+        removeStartupFilter(fw);
+        forgetKeyTimes();
+        carSeq++;
+        carOpenedKey = -1;
+        musicReturnMs = 0L;
         synchronized (LOCK) {
             for (int i = 0; i < KEY_COUNT; i++) {
                 Wrapper w = installed[i];
@@ -304,6 +565,7 @@ public final class ConsoleKeyCarPlay {
         private long pressMs;
         private int holdSeq, waitId, waitCode, waitTerminal;
         private TimerTask holdTask;
+        private boolean onCarScreen;
 
         Wrapper(ButtonListener stock, int key, IFrameworkAccess fw) {
             this.stock = stock; this.key = key; this.fw = fw;
@@ -319,16 +581,25 @@ public final class ConsoleKeyCarPlay {
             return new TimerTask() {
                 public void run() {
                     try {
-                        int id, code, terminal;
+                        final int id, code, terminal;
+                        final boolean fromCar;
                         synchronized (LOCK) {
                             if (!waiting || holdSeq != seq) return;
+                            if (takesAudio(key) && timesKnown(key)) {
+                                long left = untilHeld(key);
+                                if (left < 0L) { holdTask = null; return; }  /* up: its release decides */
+                                if (left > 0L) { holdTask = scheduleHoldLocked(Wrapper.this, seq, left); return; }
+                            }
                             waiting = false;
                             holdTask = null;
                             id = waitId;
                             code = waitCode;
                             terminal = waitTerminal;
+                            fromCar = onCarScreen;
                         }
-                        if (stock != null) stock.keyTyped(id, code, terminal);
+                        runOnHmi(fw, new Runnable() {
+                            public void run() { act(true, fromCar, id, code, terminal); }
+                        });
                     } catch (Throwable t) {
                         Log.w(TAG, "hold timer failed: " + t);
                     }
@@ -336,7 +607,131 @@ public final class ConsoleKeyCarPlay {
             };
         }
 
+        /** A finished tap or hold. */
+        private void act(boolean held, boolean fromCar, int id, int code, int terminal) {
+            boolean car = isForCar(key, held, fromCar);
+            if (takesAudio(key)) {
+                Log.w(TAG, NAME[key] + (held ? " held" : " tapped") + (fromCar ? " in the car's own screen" : "")
+                    + " -> " + (car ? "car" : "CarPlay") + ", screen=" + currentScreen(fw)
+                    + ", car audio app=" + CarPlayAudioFocusPolicy.carAudioApp());
+            }
+            if (!car) { open(CarPlaySettingsUi.keyAction(key)); return; }
+            if (held && key == KEY_MEDIA && CarPlayApp.isActive()
+                    && CarPlayAudioFocusPolicy.isHoldingFocusForPhone()) {
+                ScreenChecker sc = screenChecker;
+                MediaSourceCarPlay.beginSelection(sc != null && sc.isCarPlayOnScreen());
+                watchSelection();
+            }
+            stockTyped(id, code, terminal);
+            if (held && takesAudio(key)) keepCarScreen(id, code, terminal);
+        }
+
+        /** A hold must not end on the CarPlay screen: look a few times and repeat it if it did. */
+        void keepCarScreen(final int id, final int code, final int terminal) {
+            final int seq = ++carSeq;
+            carOpenedKey = key;
+            carOpenedMs = System.currentTimeMillis();
+            if (fw == null) return;
+            if (key == KEY_MEDIA) openSourcesOnce(seq, id, code, terminal);
+            final int[] repeats = new int[1];
+            for (int i = 0; i < CAR_CHECK_MS.length; i++) {
+                try {
+                    synchronized (LOCK) {
+                        if (holdTimer == null) holdTimer = new Timer(true);
+                        holdTimer.schedule(new TimerTask() {
+                            public void run() {
+                                if (carSeq != seq) return;
+                                runOnHmi(fw, new Runnable() {
+                                    public void run() { checkCarScreen(seq, repeats, id, code, terminal); }
+                                });
+                            }
+                        }, CAR_CHECK_MS[i]);
+                    }
+                } catch (Throwable t) { Log.w(TAG, "car screen check not scheduled: " + t); }
+            }
+        }
+
+        /** Media must not stay on the screen without the audio once the source popup is gone. */
+        private void watchSelection() {
+            try {
+                synchronized (LOCK) {
+                    if (holdTimer == null) holdTimer = new Timer(true);
+                    holdTimer.schedule(new TimerTask() {
+                        public void run() {
+                            final TimerTask task = this;
+                            runOnHmi(fw, new Runnable() {
+                                public void run() {
+                                    if (!MediaSourceCarPlay.checkSelection(currentScreen(fw))) task.cancel();
+                                }
+                            });
+                        }
+                    }, 500L, 500L);
+                }
+            } catch (Throwable t) { Log.w(TAG, "source selection not watched: " + t); }
+        }
+
+        /**
+         * Waits for Media's screen, then presses MEDIA there once; any further key press ends it.
+         * From CarPlay the press comes as soon as Media's screen is the next one: the MMI then goes to
+         * the source popup directly.  Otherwise it draws all of Media's screen first, which left the
+         * display black for half a second (car log).  Should the popup not come, the press is repeated.
+         */
+        private void openSourcesOnce(final int seq, final int id, final int code, final int terminal) {
+            final long until = System.currentTimeMillis() + SOURCES_LIMIT_MS;
+            final boolean[] done = new boolean[1];
+            final boolean early = MediaSourceCarPlay.isSelecting();
+            final long[] earlyMs = new long[1];
+            try {
+                synchronized (LOCK) {
+                    if (holdTimer == null) holdTimer = new Timer(true);
+                    holdTimer.schedule(new TimerTask() {
+                        public void run() {
+                            if (done[0] || carSeq != seq || System.currentTimeMillis() > until) { cancel(); return; }
+                            runOnHmi(fw, new Runnable() {
+                                public void run() {
+                                    if (done[0] || carSeq != seq) return;
+                                    int screen = currentScreen(fw);
+                                    if (early && (earlyMs[0] != 0L || screen / 100000 != MODULE_MEDIA)) {
+                                        if (MediaSourceCarPlay.isPopupSeen()) { done[0] = true; return; }
+                                        if (earlyMs[0] == 0L) {
+                                            int next = targetScreen(fw);
+                                            if (next / 100000 != MODULE_MEDIA || next == SCREEN_MEDIA_LOADING
+                                                    || next == SCREEN_MEDIA_SOURCES
+                                                    || GatedPhoneService.hasActiveCalls()) return;
+                                            earlyMs[0] = System.currentTimeMillis();
+                                            Log.w(TAG, "MEDIA hold: source popup instead of screen " + next);
+                                            stockTyped(id, code, terminal);
+                                            return;
+                                        }
+                                        long since = System.currentTimeMillis() - earlyMs[0];
+                                        if (since >= 0L && since < SOURCES_AGAIN_MS) return;
+                                    }
+                                    if (screen / 100000 != MODULE_MEDIA || screen == SCREEN_MEDIA_LOADING) return;
+                                    done[0] = true;
+                                    if (screen == SCREEN_MEDIA_SOURCES || GatedPhoneService.hasActiveCalls()) return;
+                                    Log.w(TAG, "MEDIA hold: opening the source popup, screen=" + screen);
+                                    stockTyped(id, code, terminal);
+                                }
+                            });
+                        }
+                    }, early ? SOURCES_EARLY_MS : SOURCES_FIRST_MS, early ? SOURCES_EARLY_MS : SOURCES_EVERY_MS);
+                }
+            } catch (Throwable t) { Log.w(TAG, "source popup not scheduled: " + t); }
+        }
+
+        private void checkCarScreen(int seq, int[] repeats, int id, int code, int terminal) {
+            if (carSeq != seq || currentScreen(fw) != SCREEN_CARPLAY) return;
+            if (repeats[0] >= CAR_REPEATS || GatedPhoneService.hasActiveCalls()) return;
+            repeats[0]++;
+            Log.w(TAG, NAME[key] + " hold ended on the CarPlay screen, opening the car's again (" + repeats[0] + ")");
+            stockTyped(id, code, terminal);
+        }
+
         public void keyPressed(int id, int code, int terminal) {
+            if (terminal == 0) {
+                carSeq++;     /* the driver goes on: stop watching the last hold */
+                CarPlayWakeResume.noteDriverInput();
+            }
             synchronized (LOCK) {
                 cancelWait();
                 pressMs = System.currentTimeMillis();
@@ -350,6 +745,7 @@ public final class ConsoleKeyCarPlay {
             synchronized (LOCK) {
                 cancelWait();
             }
+            if (takesAudio(key) && terminal == 0) CarPlayAutoPlay.noteCarSourceKey();
             if (stock != null) stock.keyLongTyped(id, code, terminal);
         }
 
@@ -358,9 +754,20 @@ public final class ConsoleKeyCarPlay {
                 ScreenChecker sc = screenChecker;
                 boolean screenOwned = sc == null || sc.isCarPlayOnScreen();
                 int action = CarPlaySettingsUi.keyAction(key);
+                boolean starting = takesAudio(key) && CarPlayApp.isStarting();
+                boolean fromCar = isOnCarScreen(key, fw);
+                boolean heldInStartup = false;
                 int what = onPress(action,
-                                   terminal == 0 && isKeyActive(key, CarPlayApp.isActive(), screenOwned),
-                                   CarPlaySettingsUi.isKeyHoldStock());
+                                   terminal == 0 && isKeyActive(key, starting || CarPlayApp.isActive(), screenOwned),
+                                   (!starting || timesKnown(key)) && CarPlaySettingsUi.isKeyHoldStock());
+                if (takesAudio(key) && terminal == 0 && takeHeldInStartup(key)) {
+                    what = DO_STOCK;
+                    heldInStartup = !fromCar;
+                }
+                /* Verbose only: times the press against the phone's playback state. */
+                Log.i(TAG, NAME[key] + " press active=" + CarPlayApp.isActive() + " starting=" + starting
+                    + " screen=" + screenOwned + " -> "
+                    + (what == DO_STOCK ? "car" : what == DO_WAIT ? "wait for release" : "CarPlay"));
                 if (what == DO_WAIT) {
                     boolean scheduled;
                     synchronized (LOCK) {
@@ -369,6 +776,7 @@ public final class ConsoleKeyCarPlay {
                         waitId = id;
                         waitCode = code;
                         waitTerminal = terminal;
+                        onCarScreen = fromCar;
                         holdTask = scheduleHoldLocked(this, holdSeq, HOLD_MS);
                         scheduled = (holdTask != null);
                         if (!scheduled) {
@@ -379,37 +787,52 @@ public final class ConsoleKeyCarPlay {
                     if (scheduled) return;
                 }
                 if (what == DO_ACTION) { open(action); return; }
+                if (heldInStartup) {
+                    stockTyped(id, code, terminal);
+                    keepCarScreen(id, code, terminal);
+                    return;
+                }
             } catch (Throwable t) { Log.w(TAG, "key divert failed: " + t); }
-            if (stock != null) stock.keyTyped(id, code, terminal);
+            stockTyped(id, code, terminal);
         }
 
         public void keyReleased(int id, int code, int terminal) {
-            boolean stockTyped = false;
-            boolean doAction = false;
             try {
+                boolean decide = false, held = false, fromCar = false;
                 synchronized (LOCK) {
                     if (holdTask != null) { holdTask.cancel(); holdTask = null; }
                     if (waiting) {
                         waiting = false;
                         holdSeq++;
-                        if (onRelease(System.currentTimeMillis() - pressMs) == DO_STOCK) {
-                            stockTyped = true;
-                        } else {
-                            doAction = true;
-                        }
+                        decide = true;
+                        long ms = takesAudio(key) && timesKnown(key) ? realHeldMs(key)
+                            : System.currentTimeMillis() - pressMs;
+                        held = onRelease(ms) == DO_STOCK;
+                        fromCar = onCarScreen;
                     }
                 }
-                if (doAction) open(CarPlaySettingsUi.keyAction(key));
+                if (decide) act(held, fromCar, id, code, terminal);
             } catch (Throwable t) { Log.w(TAG, "key release failed: " + t); }
-            if (stock != null) {
-                if (stockTyped) stock.keyTyped(id, code, terminal);
-                stock.keyReleased(id, code, terminal);
-            }
+            if (stock != null) stock.keyReleased(id, code, terminal);
+        }
+
+        /** The key does its car function; MEDIA / RADIO on the front unit also ends Auto-Play Music. */
+        private void stockTyped(int id, int code, int terminal) {
+            if (takesAudio(key) && terminal == 0) CarPlayAutoPlay.noteCarSourceKey();
+            if (takesAudio(key)) musicReturnMs = 0L;
+            if (stock != null) stock.keyTyped(id, code, terminal);
         }
 
         private void open(int action) {
+            carSeq++;
+            carOpenedKey = -1;
             if (!perform(action)) return;
             CarPlayDisclaimerSkip.press(fw, "console key");
+            MusicReturner m = musicReturner;
+            if (m != null && takesAudio(key) && (action == ACTION_MEDIA || action == ACTION_NOWPLAYING)) {
+                musicReturnMs = System.currentTimeMillis();
+                m.returnMusic();
+            }
         }
     }
 }

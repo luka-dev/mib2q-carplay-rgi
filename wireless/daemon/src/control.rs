@@ -8,6 +8,7 @@ use iap2_csm::messages::communications::*;
 use iap2_csm::messages::identification::*;
 use iap2_csm::messages::power::*;
 use iap2_csm::messages::wifi::*;
+use std::sync::atomic::Ordering;
 
 // The production candidate extends the original MU1316 receiver in place.
 pub const AIRPLAY_SOURCE_VERSION: &str = "210.81";
@@ -45,6 +46,19 @@ pub fn bind_receiver_identity(reply: &[u8], id: &str) -> Result<Vec<u8>, String>
     Ok(start.encode())
 }
 
+/// A flag that every clone shares.
+#[derive(Debug, Clone, Default)]
+pub struct SharedFlag(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl SharedFlag {
+    pub fn get(&self) -> bool { self.0.load(Ordering::Relaxed) }
+    /// Sets it and returns what it was.
+    pub fn set(&self) -> bool { self.0.swap(true, Ordering::Relaxed) }
+}
+impl PartialEq for SharedFlag {
+    fn eq(&self, other: &Self) -> bool { self.get() == other.get() }
+}
+impl Eq for SharedFlag {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     pub name: String,
@@ -67,6 +81,11 @@ pub struct Config {
     pub supported_languages: Vec<String>,
     pub vehicle_display_name: String,
     pub destination_sharing: bool,
+    /// Leave SetNowPlayingInformation (0x5003) out of the Identification. Set when a phone
+    /// rejects it; shared by every clone, so both links and later connects agree.
+    pub no_position: SharedFlag,
+    /// The same for the media library messages.
+    pub no_library: SharedFlag,
     pub maps_display_name: String,
 }
 
@@ -176,6 +195,8 @@ impl Config {
             supported_languages,
             vehicle_display_name,
             destination_sharing,
+            no_position: Default::default(),
+            no_library: Default::default(),
             maps_display_name,
         };
         if config.airplay_port != expected_port {
@@ -236,12 +257,25 @@ pub enum Phase {
 
 /// StartLocationInformation (phone), LocationInformation (accessory) and
 /// StopLocationInformation (phone).
+/// SetNowPlayingInformation: play the current track from a given position.
+pub const SET_NOW_PLAYING: u16 = 0x5003;
+/// Media library: ask which there are (0x4c00, answer 0x4c01), and let the Music app play on
+/// (0x4c06).  Offered as the complete set, though the rest is not used: with 0x4c00, 01, 02 and 06
+/// alone an iPhone rejected parameters 6 and 7 without naming a message, as it does for Now
+/// Playing without its stop.  This set is accepted from an accessory on USB.
+pub const START_LIBRARY_INFORMATION: u16 = 0x4c00;
+pub const LIBRARY_INFORMATION: u16 = 0x4c01;
+pub const PLAY_LIBRARY_CURRENT_SELECTION: u16 = 0x4c06;
 pub const START_LOCATION_INFORMATION: u16 = 0xfffa;
 pub const LOCATION_INFORMATION: u16 = 0xfffb;
 pub const STOP_LOCATION_INFORMATION: u16 = 0xfffc;
 
 fn is_location_message(id: u16) -> bool {
     matches!(id, START_LOCATION_INFORMATION | LOCATION_INFORMATION | STOP_LOCATION_INFORMATION)
+}
+
+fn is_library_message(id: u16) -> bool {
+    (0x4c00..=0x4c09).contains(&id)
 }
 
 fn is_route_guidance_message(id: u16) -> bool {
@@ -384,12 +418,13 @@ impl<A: AuthProvider> ControlMachine<A> {
     }
     pub fn metadata_subscription() -> Vec<u8> {
         // Stock requests these groups as empty attribute TLVs. Include persistent_id
-        // (attr 0) for coverart_hook and app_bundle_id (attr 16) for media_nav_hook so
+        // (attr 0) for coverart_hook, app_bundle_id (attr 16) for media_nav_hook and
+        // SetElapsedTimeAvailable (attr 13) for seek_hook so
         // wireless tracks items and active audio apps identically to wired CarPlay.
         let mut frame = vec![0x40, 0x40, 0, 0, 0x50, 0];
         for (group, attributes) in [
             (0u16, &[0u16, 1, 4, 6, 12, 16, 18, 26][..]),
-            (1, &[0u16, 1, 2, 3, 7, 16][..]),
+            (1, &[0u16, 1, 2, 3, 7, 13, 16][..]),
         ] {
             frame.extend_from_slice(&((4 + attributes.len() * 4) as u16).to_be_bytes());
             frame.extend_from_slice(&group.to_be_bytes());
@@ -573,7 +608,7 @@ impl<A: AuthProvider> ControlMachine<A> {
             }
             (
                 Phase::Authenticated,
-                0x10db | 0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
+                0x10db | LIBRARY_INFORMATION | 0x5201 | 0x5202 | 0x5204 | 0xa100 | 0xa102 | START_LOCATION_INFORMATION
                 | STOP_LOCATION_INFORMATION | 0x4155 | 0x4158 | 0x4171 | 0xae01
                 | 0xad01 | 0xad04,
             ) => {
@@ -635,10 +670,6 @@ impl<A: AuthProvider> ControlMachine<A> {
                 Ok(None)
             }
             (_, 0x1D03) => {
-                self.phase = Phase::Failed;
-                self.resumed_authenticated = false;
-                self.semantic.clear();
-                self.metadata.clear();
                 // Retain the field IDs from the phone's reject message. These
                 // are capability diagnostics, not accessory or phone identity.
                 let mut fields = Vec::new();
@@ -649,6 +680,23 @@ impl<A: AuthProvider> ControlMachine<A> {
                     fields.push(u16::from_be_bytes([frame[offset + 2], frame[offset + 3]]));
                     offset += size;
                 }
+                // The newest messages go first, and only the tunnel has them.
+                if self.offers_library() && fields.iter().any(|f| matches!(f, 6 | 7)) {
+                    self.config.no_library.set();
+                    crate::wlog!("[iap2] identification rejected; again without the media library, reject={:02x?}",
+                        &frame[6..frame.len().min(70)]);
+                    return Ok(Some(self.identification_frame()));
+                }
+                // Parameter 6 is the list 0x5003 is in: ask once more without it, so a
+                // phone that does not know the message still gets CarPlay.
+                if fields.contains(&6) && !self.config.no_position.set() {
+                    crate::wlog!("[iap2] identification rejected; again without 0x5003");
+                    return Ok(Some(self.identification_frame()));
+                }
+                self.phase = Phase::Failed;
+                self.resumed_authenticated = false;
+                self.semantic.clear();
+                self.metadata.clear();
                 Err(format!("identification rejected by phone; fields={fields:?}"))
             }
             (_, 0xAA00) if !self.authentication_complete => {
@@ -780,14 +828,22 @@ impl<A: AuthProvider> ControlMachine<A> {
         }
         let length=frame.len() as u16;frame[2..4].copy_from_slice(&length.to_be_bytes());frame
     }
+    fn offers_library(&self) -> bool {
+        self.link == Link::Tunnel && !self.config.no_library.get()
+    }
+
     fn identification(&self) -> IdentificationInformation {
         let offer_nav = self.link.offers_carplay_navigation();
         let offer_dest = self.config.destination_sharing && offer_nav;
+        let offer_library = self.offers_library();
+        let offer_position = !self.config.no_position.get();
         let ids = |values: &[u16]| {
             values.iter()
                 .filter(|&&id| self.link.offers_location() || !is_location_message(id))
                 .filter(|&&id| offer_nav || !is_route_guidance_message(id))
                 .filter(|&&id| offer_dest || !is_destination_message(id))
+                .filter(|&&id| offer_library || !is_library_message(id))
+                .filter(|&&id| offer_position || id != SET_NOW_PLAYING)
                 .flat_map(|id| id.to_be_bytes())
                 .collect()
         };
@@ -801,16 +857,18 @@ impl<A: AuthProvider> ControlMachine<A> {
             // Native iOS 26.6.2 rejects the Identification exchange itself in
             // these capability lists (1D03 parameters 6/7 name all four IDs).
             messages_sent_by_accessory: ids(&[
-                0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, 0x5200, 0x5203, 0xa101,
+                0xAA01, 0xAA03, 0x5703, 0x4301, 0x5000, 0x5002, SET_NOW_PLAYING, 0x5200, 0x5203, 0xa101,
                 LOCATION_INFORMATION, 0x4154, 0x4156, 0x4157, 0x4159, 0x415B, 0x415C, 0x415D,
                 0x415F, 0x4160, 0x4170, 0xAE00, 0xAE02, 0xAD00, 0xAD02, 0xAD03,
                 0x10DA, 0x10DC, 0x10DD,
+                START_LIBRARY_INFORMATION, 0x4C02, 0x4C03, 0x4C05, PLAY_LIBRARY_CURRENT_SELECTION,
+                0x4C07, 0x4C08, 0x4C09,
             ]),
             messages_received_from_accessory: ids(&[
                 0xAA00, 0xAA02, 0xAA04, 0xAA05, 0x5702, 0x4300, 0x4E09, 0x4E0D, 0x5001, 0x5201,
                 0x5202, 0x5204, 0xa100, 0xa102, START_LOCATION_INFORMATION,
                 STOP_LOCATION_INFORMATION, 0x4155, 0x4158, 0x4171, 0xAE01, 0xAD01, 0xAD04,
-                0x10DB,
+                0x10DB, LIBRARY_INFORMATION, 0x4C04,
             ]),
             power_providing_capability: PowerProvidingCapability::None,
             maximum_current_drawn_from_device: 0,
@@ -1067,10 +1125,11 @@ mod tests {
         assert_eq!(
             identity.messages_sent_by_accessory,
             vec![
-                0xAA, 1, 0xAA, 3, 0x57, 3, 0x43, 1, 0x50, 0, 0x50, 2, 0x52, 0, 0x52, 3, 0xa1, 1,
+                0xAA, 1, 0xAA, 3, 0x57, 3, 0x43, 1, 0x50, 0, 0x50, 2, 0x50, 3, 0x52, 0, 0x52, 3, 0xa1, 1,
                 0xff, 0xfb, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x41, 0x59, 0x41, 0x5b, 0x41,
                 0x5c, 0x41, 0x5d, 0x41, 0x5f, 0x41, 0x60, 0x41, 0x70, 0xae, 0x00, 0xae, 0x02,
                 0xad, 0x00, 0xad, 0x02, 0xad, 0x03, 0x10, 0xda, 0x10, 0xdc, 0x10, 0xdd,
+                0x4c, 0x00, 0x4c, 0x02, 0x4c, 0x03, 0x4c, 0x05, 0x4c, 0x06, 0x4c, 0x07, 0x4c, 0x08, 0x4c, 0x09,
             ]
         );
         assert_eq!(
@@ -1079,6 +1138,7 @@ mod tests {
                 0xAA, 0, 0xAA, 2, 0xAA, 4, 0xAA, 5, 0x57, 2, 0x43, 0, 0x4E, 0x09, 0x4E, 0x0D, 0x50,
                 1, 0x52, 1, 0x52, 2, 0x52, 4, 0xa1, 0, 0xa1, 2, 0xff, 0xfa, 0xff, 0xfc, 0x41,
                 0x55, 0x41, 0x58, 0x41, 0x71, 0xae, 0x01, 0xad, 0x01, 0xad, 0x04, 0x10, 0xdb,
+                0x4c, 0x01, 0x4c, 0x04,
             ]
         );
         assert!(identity.usb_host_transport_component.is_empty());
@@ -1148,6 +1208,8 @@ mod tests {
             supported_languages: vec!["en".into()],
             vehicle_display_name: "Audi".into(),
             destination_sharing: true,
+            no_position: Default::default(),
+            no_library: Default::default(),
             maps_display_name: "Audi".into(),
         }
     }
@@ -1343,6 +1405,32 @@ mod tests {
     }
 
     #[test]
+    fn media_library_is_offered_on_the_tunnel_and_dropped_first() {
+        let sent = |frame: &[u8]| -> Vec<u16> {
+            let id = IdentificationInformation::decode(frame).unwrap();
+            id.messages_sent_by_accessory.chunks_exact(2)
+                .chain(id.messages_received_from_accessory.chunks_exact(2))
+                .map(|id| u16::from_be_bytes([id[0], id[1]])).collect()
+        };
+        let library: Vec<u16> = (0x4c00..=0x4c09).collect();
+        let shared = config();
+        let rfcomm = ControlMachine::new(shared.clone(), TestAuth).identification_frame();
+        assert!(!sent(&rfcomm).iter().any(|id| library.contains(id)));
+        for field in [6u8, 7] {
+            let shared = config();
+            let mut machine = ControlMachine::new_for_tunnel(shared.clone(), TestAuth);
+            let ids = sent(&machine.identification_frame());
+            assert!(library.iter().all(|id| ids.contains(id)));
+            let reject = [0x40, 0x40, 0, 10, 0x1d, 3, 0, 4, 0, field];
+            let ids = sent(&machine.handle(&reject).unwrap().unwrap());
+            assert!(!ids.iter().any(|id| library.contains(id)) && ids.contains(&0x5003));
+            /* Later links leave it out from the start. */
+            let next = ControlMachine::new_for_tunnel(shared, TestAuth).identification_frame();
+            assert!(!sent(&next).iter().any(|id| library.contains(id)));
+        }
+    }
+
+    #[test]
     fn now_playing_identification_includes_start_and_stop() {
         // Physical HU capture 4040000a1d0300040006 flags parameter 6.
         // The failed capability list advertised Now Playing without its stop.
@@ -1351,8 +1439,18 @@ mod tests {
         let identity = IdentificationInformation::decode(&reply).unwrap();
         let sent: Vec<_> = identity.messages_sent_by_accessory.chunks_exact(2)
             .map(|id| u16::from_be_bytes([id[0], id[1]])).collect();
-        assert!(sent.contains(&0x5000) && sent.contains(&0x5002));
+        assert!(sent.contains(&0x5000) && sent.contains(&0x5002) && sent.contains(&0x5003));
+        // The first rejection of the list is answered without 0x5003, in the same exchange.
         let reject = [0x40, 0x40, 0, 10, 0x1d, 3, 0, 4, 0, 6];
+        let reply = machine.handle(&reject).unwrap().unwrap();
+        let sent: Vec<_> = IdentificationInformation::decode(&reply).unwrap()
+            .messages_sent_by_accessory.chunks_exact(2)
+            .map(|id| u16::from_be_bytes([id[0], id[1]])).collect();
+        assert!(sent.contains(&0x5000) && sent.contains(&0x5002) && !sent.contains(&0x5003));
+        assert_ne!(machine.phase(), Phase::Failed);
+        // Every machine made from the same configuration leaves it out from then on.
+        assert!(!ControlMachine::new_for_tunnel(machine.config.clone(), TestAuth)
+            .identification_frame().windows(2).any(|w| w == [0x50, 0x03]));
         assert_eq!(machine.handle(&reject).unwrap_err(),
                    "identification rejected by phone; fields=[6]");
         assert_eq!(machine.phase(), Phase::Failed);
@@ -1466,12 +1564,12 @@ mod tests {
         // Full reply for config(), including AppLinks, Destination Sharing IDs,
         // MapsDisplayName (sub-TLV 8), and the VehicleSpeedData splice.
         assert_eq!(hex, concat!(
-            "404001db1d01000e000041756469205465737400000a00014d48493251000009",
+            "404001f11d01000e000041756469205465737400000a00014d48493251000009",
             "0002417564690000090003746573740000090004746573740000090005746573",
-            "7400003c0006aa01aa03570343015000500252005203a101fffb415441564157",
-            "4159415b415c415d415f41604170ae00ae02ad00ad02ad0310da10dc10dd0032",
+            "7400004e0006aa01aa035703430150005002500352005203a101fffb41544156",
+            "41574159415b415c415d415f41604170ae00ae02ad00ad02ad0310da10dc10dd4c004c024c034c054c064c074c084c090036",
             "0007aa00aa02aa04aa05570243004e094e0d5001520152025204a100a102fffa",
-            "fffc415541584171ae01ad01ad0410db00050008000006000900000007000c65",
+            "fffc415541584171ae01ad01ad0410db4c014c0400050008000006000900000007000c65",
             "6e000007000d656e0000260011000600000000000e0001426c7565746f6f7468",
             "0000040002000a0003010203040506002d0014000600000f20000c0001566568",
             "69636c6500000500020000090006417564690000090008417564690000280015",
@@ -1687,6 +1785,8 @@ mod tests {
             ))
             .unwrap();
         assert!(subscription.media_item_attributes.unwrap().title);
+        assert!(ControlMachine::<TestAuth>::metadata_subscription()
+            .windows(4).any(|w| w == [0, 4, 0, 13]));
         let playback = subscription.playback_attributes.unwrap();
         assert!(playback.elapsed_ms);
         assert!(playback.app_bundle_id);
