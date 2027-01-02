@@ -1,3 +1,4 @@
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.rgd.BAPBridge;
 import com.luka.carplay.rgd.RendererServer;
 import com.luka.carplay.framework.Log;
@@ -98,10 +99,28 @@ public final class DistanceBargraphChainTest {
         }
         check(!((Boolean)tick.invoke(bridge,Integer.valueOf(6))).booleanValue(),"orphan worker emitted");
         check(renderer.progress==RendererServer.PROGRESS_BLINK_LOW,"orphan changed phase");
-        Method replay=BAPBridge.class.getDeclaredMethod("replayDistanceToManeuver");replay.setAccessible(true);
-        renderer.progress=-1;replay.invoke(bridge);
+        Method replay=BAPBridge.class.getDeclaredMethod("replayDistanceToManeuver",Integer.TYPE);replay.setAccessible(true);
+        renderer.progress=-1;replay.invoke(bridge,100);
         check(renderer.progress==RendererServer.PROGRESS_BLINK_LOW && renderer.level==0 && renderer.mode==1,
             "cached replay reinterpreted low blink as complete fill");
-        System.out.println("DistanceBargraphChainTest: stock sender/serializer retain distance validity with bargraph and both blink phases PASS");
+        try {
+            CarPlaySettingsUi.selectRgiCountdown(1);
+            CarPlaySettingsUi.selectRgiBlink(0);
+            capture.last=null;
+            tick.invoke(bridge,7);
+            check(capture.last==null && renderer.progress==RendererServer.PROGRESS_BLINK_LOW,
+                "in-flight tick emitted after disabling blink");
+            replay.invoke(bridge,100);
+            ByteArrayStream stream=new ByteArrayStream(); capture.last.serialize(stream);
+            byte[] wire=stream.toByteArray();
+            check((wire[5]&255)==1 && (wire[6]&255)==10 && (wire[7]&1)==1,
+                "steady countdown must restore the measured HUD percentage and valid distance");
+            check(renderer.progress==RendererServer.PROGRESS_COUNTDOWN && renderer.level==1 && renderer.mode==1,
+                "steady countdown must use the same remaining distance as the HUD");
+        } finally {
+            CarPlaySettingsUi.selectRgiCountdown(0);
+            CarPlaySettingsUi.selectRgiBlink(1);
+        }
+        System.out.println("DistanceBargraphChainTest: stock sender/serializer retain distance validity with bargraph, countdown and both blink phases PASS");
     }
 }

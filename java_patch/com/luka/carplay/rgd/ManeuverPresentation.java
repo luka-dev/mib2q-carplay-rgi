@@ -31,6 +31,46 @@ final class ManeuverPresentation {
 
     boolean hasManeuver() { return slot >= 0; }
 
+    private static final int FOLLOWING_TURN_MAX_M = 200;
+
+    // A compact arrow can only express an unambiguous left or right turn.
+    // Use the second listed slot's step length (from the first turn), never
+    // the distance from the vehicle to the first turn or the next cache slot.
+    int followingTurn(RouteGuidance.State s) {
+        if (!hasManeuver() || main != ManeuverMapper.TURN || direction == ManeuverMapper.DIR_STRAIGHT
+                || s.routeState != RouteGuidance.ROUTE_STATE_ROUTE_SET || s.maneuverCount < 2
+                || currentSlot(s) != slot || s.maneuverOrder.length < 2 || s.mVer[slot] < 0) return 0;
+        int primary = s.mType[slot];
+        if (turnSide(primary) == 0 && primary != ManeuverMapper.MT_OFF_RAMP
+                && primary != ManeuverMapper.MT_ON_RAMP && primary != ManeuverMapper.MT_KEEP_LEFT
+                && primary != ManeuverMapper.MT_KEEP_RIGHT) return 0;
+        int next = s.maneuverOrder[1];
+        if (next < 0 || next >= s.mType.length || next == slot || s.mVer[next] < 0
+                || s.mDistance[next] <= 0 || s.mDistance[next] > FOLLOWING_TURN_MAX_M) return 0;
+        if (s.mJunctionType[next] != ManeuverMapper.JUNCTION_SINGLE_INTERSECTION
+                && s.mJunctionType[next] != ManeuverMapper.JUNCTION_NOT_SET) return 0;
+        return turnSide(s.mType[next]);
+    }
+
+    private static int turnSide(int type) {
+        switch (type) {
+            case ManeuverMapper.MT_LEFT_TURN:
+            case ManeuverMapper.MT_SLIGHT_LEFT_TURN:
+            case ManeuverMapper.MT_SHARP_LEFT_TURN:
+            case ManeuverMapper.MT_LEFT_TURN_AT_END:
+            case ManeuverMapper.MT_HIGHWAY_OFF_RAMP_LEFT:
+                return -1;
+            case ManeuverMapper.MT_RIGHT_TURN:
+            case ManeuverMapper.MT_SLIGHT_RIGHT_TURN:
+            case ManeuverMapper.MT_SHARP_RIGHT_TURN:
+            case ManeuverMapper.MT_RIGHT_TURN_AT_END:
+            case ManeuverMapper.MT_HIGHWAY_OFF_RAMP_RIGHT:
+                return 1;
+            default:
+                return 0;
+        }
+    }
+
     static int currentSlot(RouteGuidance.State s) {
         if (s.maneuverOrder == null || s.maneuverOrder.length == 0) return -1;
         int slot = s.maneuverOrder[0];

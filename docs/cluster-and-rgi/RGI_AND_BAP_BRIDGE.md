@@ -220,7 +220,7 @@ The native renderer owns road geometry, materials, camera, motion between maneuv
 Our own presentation policies (not a copy of iOS `maneuver_state`): `[code]` (`BAPBridge.java:53-58`, `:952`, `:2495-2513`)
 
 - The real maneuver shows at any distance. Prepare threshold: city 1500 m, highway 3000 m; a step over 2000 m counts as highway.
-- Action zone: the step length capped at 15 % of the prepare threshold (225 / 450 m); unknown length uses the cap. Blink: the last 20 % of the action zone, 600 ms phase shared by HUD and renderer.
+- The action zone is the step length capped at 15 % of the prepare threshold (225 / 450 m). Unknown lengths use the cap. By default the HUD and renderer share a 600 ms blink phase below 20 % of the action zone. Turning off **Blink Before Turns** keeps the measured percentage instead. **Turn Arrow Countdown** changes only the renderer direction.
 - Ramps render as one slight turn; an off-ramp also draws the road continuing straight.
 - The renderer keeps the full roundabout ring and continuous sharp angles; a sign that contradicts the type does not win.
 - Lanes follow the active lane event and `lane_guidance_showing`, independent of prepare distance and of the maneuver descriptor.

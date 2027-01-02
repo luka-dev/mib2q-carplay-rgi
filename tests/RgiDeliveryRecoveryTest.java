@@ -66,7 +66,7 @@ public final class RgiDeliveryRecoveryTest {
             progressWrites++;lastLevel=level;lastMode=mode;lastProgress=state;return true;
         }
         public boolean sendBapProgressManeuver(int icon,int dir,int exit,int side,int[] roads,
-                int level,int mode,int perspective,boolean refresh,boolean snap,int progress) {
+                int level,int mode,int perspective,boolean refresh,boolean snap,int progress, int followingTurn) {
             attempts++;if(failManeuvers-->0)return false;writes++;angle=exit;
             lastLevel=level;lastMode=mode;lastProgress=progress;return true;
         }

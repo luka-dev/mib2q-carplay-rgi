@@ -127,6 +127,21 @@ static int g_cached_combined = 0;
 static maneuver_state_t g_cached_s;
 static maneuver_state_t g_cached_next;
 
+/* During a push both roads contribute to the mask. Only geometry belongs
+ * in this key, not the progress or the following-turn overlay. */
+static int update_mask_key(const maneuver_state_t *s, const maneuver_state_t *next) {
+    int combined = next != NULL;
+    if (g_cached_state_valid && g_cached_combined == combined &&
+            maneuver_same_geometry(&g_cached_s, s) &&
+            (!combined || maneuver_same_geometry(&g_cached_next, next)))
+        return 0;
+    g_cached_state_valid = 1;
+    g_cached_combined = combined;
+    g_cached_s = *s;
+    if (combined) g_cached_next = *next;
+    return 1;
+}
+
 void maneuver_set_scene_provider(const maneuver_scene_provider_t *provider) {
     if(provider && provider->build_route && provider->paint_masks)g_scene_provider=*provider;
     else memset(&g_scene_provider,0,sizeof(g_scene_provider));
@@ -2341,17 +2356,8 @@ void maneuver_draw(const maneuver_state_t *s, const maneuver_state_t *next_state
     if (!combined)
         g_combined_window_active = 0;
 
-    if (!g_cached_state_valid
-            || g_cached_combined != combined
-            || memcmp(&g_cached_s, s, sizeof(*s)) != 0
-            || (combined && memcmp(&g_cached_next, next_state, sizeof(*next_state)) != 0)) {
+    if (update_mask_key(s, combined ? next_state : NULL))
         render_invalidate_masks();
-        g_cached_state_valid = 1;
-        g_cached_combined = combined;
-        g_cached_s = *s;
-        if (combined)
-            g_cached_next = *next_state;
-    }
 
     if (!combined) {
         if (!g_camera_prepared_this_frame) {

@@ -61,7 +61,8 @@ typedef struct {
  *   [6..41]  i16  junction_angles[] (big-endian, same angle units, up to 18)
  *
  * Optional progress extension (flags & 0x20):
- *   MANEUVER [42], PROGRESS [2]: 0=off, 1=fill, 2=blink low, 3=blink high.
+ *   MANEUVER [42], PROGRESS [2]: 0=off, 1=fill, 2=blink low, 3=blink high,
+ *   4=countdown (blue at the tip). Both spatial modes use the remaining level.
  *   Legacy level/mode retained. Explicit blink phase comes from Java/HUD.
  *   Unknown state or inconsistent mode shows the quiet (off) arrow.
  *   Without this extension, mode 1 fills the arrow; all other modes are off.
@@ -76,6 +77,8 @@ typedef struct {
 /* CMD_MANEUVER flags (in cr_cmd_t.flags) */
 #define MAN_FLAG_SET_PERSP    0x01    /* Set perspective after transition: payload[43] = 0 (2D) / 1 (3D) */
 #define MAN_FLAG_PROGRESS     0x02    /* Progress level/mode in payload[44..45] */
+#define MAN_FLAG_THEN_LEFT    0x40    /* optional following turn; both bits set is invalid */
+#define MAN_FLAG_THEN_RIGHT   0x80
 #define MAN_FLAG_REFRESH      0x08    /* replace latest maneuver geometry, preserve transition */
 #define MAN_FLAG_BAP_GEOMETRY 0x04    /* signed half-degrees; no snap unless SNAP_TO_ROAD */
 #define MAN_FLAG_SNAP_TO_ROAD 0x10    /* raw roundabout roads include active exit: allow snap */

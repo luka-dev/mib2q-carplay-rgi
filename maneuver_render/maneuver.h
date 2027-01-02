@@ -15,6 +15,7 @@
 #define CR_MANEUVER_H
 
 #include "route_path.h"
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,7 +45,18 @@ typedef struct {
     float junction_angles[MAX_JUNCTION_ANGLES]; /* signed degrees */
     int junction_angle_count;                 /* number of valid entries */
     int bap_geometry;    /* inhibit snap (BAP roads or missing/typed exit fallback) */
+    int following_turn;  /* overlay only: -1 left, 1 right, 0 absent */
 } maneuver_state_t;
+
+/* The retained scene and both mask layers share this key. An overlay change
+ * leaves the road, route, side streets and camera path intact. */
+static inline int maneuver_same_geometry(const maneuver_state_t *a, const maneuver_state_t *b) {
+    return a->icon == b->icon && a->exit_angle == b->exit_angle && a->direction == b->direction &&
+           a->driving_side == b->driving_side && a->bap_geometry == b->bap_geometry &&
+           a->junction_angle_count == b->junction_angle_count &&
+           (unsigned)a->junction_angle_count <= MAX_JUNCTION_ANGLES &&
+           !memcmp(a->junction_angles, b->junction_angles, a->junction_angle_count * sizeof(float));
+}
 
 /* Exit point of a maneuver path (for chaining). */
 typedef struct {

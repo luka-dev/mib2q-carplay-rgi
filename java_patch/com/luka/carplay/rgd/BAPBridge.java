@@ -12,6 +12,7 @@
  */
 package com.luka.carplay.rgd;
 
+import com.luka.carplay.connectivity.CarPlaySettingsUi;
 import com.luka.carplay.core.CarPlayApp;
 import com.luka.carplay.framework.Log;
 import com.luka.carplay.framework.HuTime;
@@ -337,6 +338,9 @@ public class BAPBridge {
     private boolean sendActionBlinkTick(int myGen) {
         synchronized (this) {
             if (myGen != actionBlinkGeneration) return false;
+            // The settings callback queues a presentation replay. Suppress any
+            // intervening tick until that worker retires this generation.
+            if (!CarPlaySettingsUi.isRgiBlinkEnabled()) return true;
             if (!blinkArmed || blinkDistM <= 0 || blinkBargraphDenominatorM <= 0
                     || blinkDistM > blinkBargraphDenominatorM) return true;
             int linBargraph = (blinkDistM * 100) / blinkBargraphDenominatorM;
@@ -369,7 +373,7 @@ public class BAPBridge {
                 && (lastProgressState == RendererServer.PROGRESS_BLINK_HIGH
                     || lastProgressState == RendererServer.PROGRESS_BLINK_LOW);
         }
-        if (sameDistance) replayDistanceToManeuver();
+        if (sameDistance) replayDistanceToManeuver(blinkBargraphDenominatorM);
         else publishNextBlinkPhase(meters);
     }
 
@@ -384,10 +388,15 @@ public class BAPBridge {
         }
     }
 
+    private static int spatialProgressState() {
+        return CarPlaySettingsUi.isRgiCountdownEnabled()
+            ? RendererServer.PROGRESS_COUNTDOWN : RendererServer.PROGRESS_FILL;
+    }
+
     /** Send distance through AppConnectorNavi using native formatter rules. */
     private void sendDistanceToManeuverRaw(int meters, boolean bargraphOn, int bargraph) throws Exception {
         sendDistanceToManeuverRaw(meters,bargraphOn,bargraph,
-            bargraphOn ? RendererServer.PROGRESS_FILL : RendererServer.PROGRESS_OFF);
+            bargraphOn ? spatialProgressState() : RendererServer.PROGRESS_OFF);
     }
 
     /* Serialize snapshot + BAP emission + VC enqueue with the action-blink worker.
@@ -435,7 +444,7 @@ public class BAPBridge {
     }
 
     /** Replay the same HUD phase atomically; a blink tick cannot overtake the cache read. */
-    private synchronized void replayDistanceToManeuver() throws Exception {
+    private synchronized void replayDistanceToManeuver(int denominator) throws Exception {
         boolean haveCached;
         int cachedDistM;
         boolean cachedBarOn;
@@ -449,7 +458,19 @@ public class BAPBridge {
             cachedProgress = lastProgressState;
         }
         if (haveCached) {
-            sendDistanceToManeuverRaw(cachedDistM, cachedBarOn, cachedBar, cachedProgress);
+            boolean blinking = cachedProgress == RendererServer.PROGRESS_BLINK_LOW
+                || cachedProgress == RendererServer.PROGRESS_BLINK_HIGH;
+            if (blinking && CarPlaySettingsUi.isRgiBlinkEnabled()) {
+                sendDistanceToManeuverRaw(cachedDistM, cachedBarOn, cachedBar, cachedProgress);
+            } else {
+                // Disabling blink during a distance gap must not freeze its
+                // synthetic 0/100 phase as the remaining distance.
+                if (blinking) {
+                    cachedBarOn = denominator > 0 && cachedDistM <= denominator;
+                    cachedBar = cachedBarOn ? (cachedDistM * 100) / denominator : 0;
+                }
+                sendDistanceToManeuverRaw(cachedDistM, cachedBarOn, cachedBar);
+            }
         } else {
             sendDistanceToManeuverRaw(0, false, 0);
         }
@@ -1080,10 +1101,12 @@ public class BAPBridge {
              * independent of the user's far-route Preview Timing setting. */
             int bargraphBaseM = isHighway ? HIGHWAY_THRESHOLDS_M[0] : CITY_THRESHOLDS_M[0];
             int bargraphDenominatorM = getBargraphDenominatorM(s, firstIdx, bargraphBaseM);
+            boolean blinkEnabled = CarPlaySettingsUi.isRgiBlinkEnabled();
             updateActionBlinkContext(
-                hasManeuverList && showManeuver && (bargraphDenominatorM > 0) && !shouldClearManeuver && !explicitClear,
+                blinkEnabled && hasManeuverList && showManeuver && (bargraphDenominatorM > 0)
+                    && !shouldClearManeuver && !explicitClear,
                 distM, bargraphDenominatorM);
-            if (!showManeuver) stopActionBlinkThread();
+            if (!showManeuver || !blinkEnabled) stopActionBlinkThread();
 
             /*
              * Approach zone detection.
@@ -1145,17 +1168,12 @@ public class BAPBridge {
                     + " (dist=" + distM + "m, highway=" + isHighway
                     + ", prepThr=" + prepareThreshold + ", barDen=" + bargraphDenominatorM + ")");
 
-                /* Lazy-start action blink: only spin the 600 ms blink loop
-                 * while we're actually in the approach zone, where it drives
-                 * the BAP+renderer bargraph pulse in lockstep.  Outside the
-                 * zone the loop does nothing useful but its wakeups still
-                 * contend with the cluster compositor and TCP traffic. */
-                if (nowApproach) {
-                    startActionBlinkThread();
-                } else {
-                    stopActionBlinkThread();
-                }
+                if (!nowApproach) stopActionBlinkThread();
             }
+            // A live re-enable inside the same approach has no zone edge.
+            // startActionBlinkThread is idempotent while its worker is alive.
+            if (blinkEnabled && showManeuver && hasManeuverList && inApproachZone && hasUsableDistance)
+                startActionBlinkThread();
 
             /*
              * 1. Maneuver icons (FctID 23)
@@ -1179,7 +1197,7 @@ public class BAPBridge {
                     && hasManeuverList
                     && hasAnyManeuver;
                 if (transientNoDistance) {
-                    replayDistanceToManeuver();
+                    replayDistanceToManeuver(bargraphDenominatorM);
                 } else if (distM <= 0 || shouldClearManeuver) {
                     resetActionBlinkState();
                     sendDistanceToManeuverRaw(0, false, 0);
@@ -1192,7 +1210,7 @@ public class BAPBridge {
                         bargraph = (distM * 100) / bargraphDenominatorM;
                         if (bargraph < 0) bargraph = 0;
                         if (bargraph > 100) bargraph = 100;
-                        if (bargraph < BARGRAPH_BLINK_PERCENT) {
+                        if (blinkEnabled && bargraph < BARGRAPH_BLINK_PERCENT) {
                             /* A descriptor can open sync(1) even during blink.
                              * Include distance now. Ordinary progress can wait for the tick. */
                             if (descriptorSent) publishBlinkDistanceForManeuver(distM);
@@ -1323,9 +1341,10 @@ public class BAPBridge {
                         noteRendererSendResult(ok);
                     }
                 }
-                /* Check if rendered maneuver actually changed */
+                /* A late second step length can change just the secondary arrow. */
                 boolean iconChanged = false;
-                if ((dirty & crIconMask) != 0) {
+                if ((dirty & crIconMask) != 0 || ((dirty & RouteGuidance.State.DIRTY_DIST_MAN) != 0
+                        && followingTurn(s, maneuver) != lastCrFollowingTurn)) {
                     if (maneuver != ManeuverPresentation.NONE) {
                         iconChanged = updateRendererIfChanged(s, bargraphDenominatorM, maneuver);
                     }
@@ -2413,6 +2432,7 @@ public class BAPBridge {
      * still triggers a push animation (e.g., consecutive left turns). */
     private LaneGuidanceSnapshot lastCrLaneGuidance;
     private int lastCrIcon = -1;
+    private volatile int lastCrFollowingTurn;
     private int lastCrDirection = -99;
     private int lastCrExitAngle = -9999;
     private int lastCrDrivingSide = -1;
@@ -2569,6 +2589,11 @@ public class BAPBridge {
         return rendererClient.sendVisibleArea(area[0], area[1], area[2], area[3]);
     }
 
+    private static int followingTurn(RouteGuidance.State s, ManeuverPresentation maneuver) {
+        return com.luka.carplay.connectivity.CarPlaySettingsUi.isRgiFollowingTurn()
+            ? maneuver.followingTurn(s) : 0;
+    }
+
     /** Send only changed maneuver geometry; viewport changes use their own command. */
     private synchronized boolean updateRendererIfChanged(RouteGuidance.State s, int bargraphDenominatorM,
                                                          ManeuverPresentation maneuver) {
@@ -2586,7 +2611,9 @@ public class BAPBridge {
             int drivingSide = mapped.drivingSide;
             int[] junctionAngles = mapped.junctionAngles;
             int ver = firstIdx >= 0 ? s.mVer[firstIdx] : -1;
-            boolean sameGeometry = followStraight == lastCrFollowStraight
+            int following = followingTurn(s, maneuver);
+            boolean sameGeometry = following == lastCrFollowingTurn
+                && followStraight == lastCrFollowStraight
                 && icon == lastCrIcon && direction == lastCrDirection
                 && exitAngle == lastCrExitAngle && drivingSide == lastCrDrivingSide
                 && mapped.snapToRoad == lastCrSnapToRoad
@@ -2603,7 +2630,7 @@ public class BAPBridge {
 
             int perspective = 1;  /* always 3D — 2D/3D switch disabled for now */
 
-            boolean roadsOnly = !followStraight && !lastCrFollowStraight
+            boolean refresh = !followStraight && !lastCrFollowStraight
                 && icon == lastCrIcon && direction == lastCrDirection
                 && exitAngle == lastCrExitAngle && drivingSide == lastCrDrivingSide
                 && mapped.snapToRoad == lastCrSnapToRoad
@@ -2612,11 +2639,12 @@ public class BAPBridge {
                 && s.sourceRevision == lastCrSourceRevision;
             boolean ok = rendererClient.sendBapProgressManeuver(icon, direction, exitAngle,
                 drivingSide, junctionAngles, progress.level, progress.mode(),
-                perspective, roadsOnly, mapped.snapToRoad,
-                progress.state);
+                perspective, refresh, mapped.snapToRoad,
+                progress.state, following);
             // Failed enqueue must remain eligible for retry with the same input.
             if (ok) {
                 lastCrIcon = icon;
+                lastCrFollowingTurn = following;
                 lastCrDirection = direction;
                 lastCrExitAngle = exitAngle;
                 lastCrDrivingSide = drivingSide;
@@ -2660,8 +2688,9 @@ public class BAPBridge {
             int percent = Math.min(100, (distance * 100) / denominator);
             // An initial geometry packet needs a snapshot. Subsequent uncached
             // blink updates wait for the worker that emits the HUD phase.
-            if (percent < BARGRAPH_BLINK_PERCENT && !initial) return null;
-            return new ManeuverProgress(percent * 16 / 100, RendererServer.PROGRESS_FILL);
+            if (CarPlaySettingsUi.isRgiBlinkEnabled() && percent < BARGRAPH_BLINK_PERCENT && !initial)
+                return null;
+            return new ManeuverProgress(percent * 16 / 100, spatialProgressState());
         }
         return ManeuverProgress.OFF;
     }

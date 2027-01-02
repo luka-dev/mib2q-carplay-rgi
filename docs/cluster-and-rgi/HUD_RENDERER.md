@@ -69,7 +69,7 @@ Fixed 48-byte packets `{cmd, flags, payload[46]}`, integers big-endian. Java is 
 | 0x04 `BAP_GEOMETRY` | angles are signed **half-degrees** (−135 = −67.5°); no snap unless 0x10 |
 | 0x08 `REFRESH` | replace the latest geometry (roads of the same slot/version), keep the transition |
 | 0x10 `SNAP_TO_ROAD` | raw roundabout roads include the active exit, snap allowed |
-| 0x20 progress state | explicit `0 OFF, 1 FILL, 2 BLINK_LOW, 3 BLINK_HIGH` (`maneuver_render/arrow_progress.h:5-9`) |
+| 0x20 progress state | explicit `0 OFF, 1 FILL, 2 BLINK_LOW, 3 BLINK_HIGH, 4 COUNTDOWN` (`maneuver_render/arrow_progress.h`) |
 
 Only maneuver geometry uses half-degrees; lane angles are plain degrees; do not apply one conversion to every field. Legacy senders still work: without 0x04 angles are whole degrees with legacy snap; without 0x20, mode 1 fills and every other mode (including legacy mode 2, which has no phase) is the quiet arrow; unknown state or inconsistent mode is quiet; mode 2 never starts a native blink clock. When several packets coalesce, a later REFRESH never cancels an earlier maneuver's transition (`maneuver_render/maneuver_command.h:9`). NONE clears directly without an ARRIVED path; deferred perspective/progress still apply. **Deploy a new JAR and a new renderer together:** the new binary accepts old commands, but an old binary does not understand half-degrees or icons 8/9. `[code]`
 
@@ -103,7 +103,11 @@ These are material inputs, not promised output RGB after lighting. The earlier g
 
 **Fill geometry:** progress runs along the visible projection of the centreline from its first entry into the actual VC crop to the tip, including bends and the head. World-distance tags keep path order at crossings; screen-distance mapping makes the 16 steps roughly equal in visible length (not equal area). Hidden entry/exit extensions consume no progress. Up to 481 cached centreline samples per mesh (`route_progress.h:6`, ≈ 7.5 KiB), one float per vertex (28.1 KiB per full mesh), plus a shared ≈ 5.7 KiB projection scratch map; one attribute and two scalar varyings cancel perspective interpolation inside long triangles. The soft edge spans 11% of the length (feather 0.055 each side, `route_progress.h:7`; Luka's choice 2026-09-12); at level zero it starts fully behind the visible entry, so the first non-zero step does not paint the whole tail. On the host, the first six steps measured 23/22/22/21/22/21 px on a 656×362 capture. Fill adds no texture, FBO, pass or progress-driven mesh rebuild; settled off/blink states skip the projection work. `[code]`, `[model]`
 
-**Motion:** remaining level falls 16 → 0 while fill grows 0 → 1. A critically damped response keeps position and velocity on retarget (≈ 95% of a static step in 300 ms, no overshoot); duplicates never restart it. Blink tint rises in 100 ms and falls in 150 ms (`arrow_progress.h:164`, `:176`). `[code]`
+**Turn Arrow Countdown** opts into state 4 with mode 1 in both MANEUVER and PROGRESS. The blue fraction is `level / 16` and the renderer reverses the projected path coordinate. This keeps the tip blue as the shaft returns to its normal white, even around a bend. Older renderers treat state 4 as quiet. The packet size, remaining level and HUD bar are unchanged.
+
+**Blink Before Turns** defaults to on for both progress directions. When disabled, Java stops the blink worker and keeps sending measured progress below 20%. If a distance update is missing when blink is switched off, the bridge recomputes progress from the last valid distance for this maneuver.
+
+By default the remaining level falls 16 → 0 while fill grows 0 → 1. A critically damped response keeps position and velocity on retarget (≈ 95% of a static step in 300 ms, no overshoot). Duplicates never restart it. Blink tint rises in 100 ms and falls in 150 ms (`arrow_progress.h:164`, `:176`). `[code]`
 
 *State of the progress controller across a maneuver handoff.*
 
@@ -174,6 +178,8 @@ All offline; none of these runs is an on-car proof of the current binaries (the 
 | `make -C tools/maneuver-preview all test`, `capture.py`, `capture_lanes.py`, `test_lane_transport.py` | 32 scenes × 2 stages, 64 GPU stills, 10 camera/progress handoffs with exact settled endpoints and no recompilation during travel |
 | `python3 tests/test_rgd_native_contract.py` | real TLV parser + reset/slot writer + Java + stock BAP sender |
 | `bash scripts/build_renderers.sh`, `bash scripts/build_hook.sh`, `bash scripts/build_java.sh` | production ARM artefacts (ARM ELF, no emutls); 107 shipping classes at bytecode 48.0 |
+
+Use `build/maneuver-preview/preview --countdown` to preview a steady countdown on the host. See the [preview controls](../../tools/maneuver-preview/README.md) to capture the 17 levels.
 
 Preview: `build/maneuver-preview/preview --lanes 0`; Left/Right next maneuver with travel, Up narrow/wide frame, Down lane events, P show/hide lanes, Space fill/blink, D red frame. Still needed on the car: both VC compositions, lanes appearing/hiding within one maneuver, blink, travel with fill retreat, reroute, reconnect, day/night readability of the white/blue arrow, real queue/BAP error rates and physical frame skew. `[open]`
 

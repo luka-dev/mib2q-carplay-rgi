@@ -81,6 +81,10 @@ typedef struct {
     maneuver_state_t next;
     maneuver_state_t pending;
     cr_scene_t *current_scene, *next_scene;
+    /* One settled projection. Crop and content offsets are applied afterwards. */
+    const cr_scene_t *badge_scene;
+    unsigned badge_builds;
+    float badge_dolly, badge_box[4];
     int              has_current;   /* invariant: 1 after clear_maneuver() initializes FOLLOW_STREET */
     int              has_next;
     int              has_pending;   /* queued during PUSHING */
@@ -122,6 +126,7 @@ static void prepare_engine_scene(cr_scene_t *scene,const maneuver_state_t *m) {
     view.compact=1;render_get_layout_matrix(view.projection);
     unsigned before=cr_scene_info(scene)->builds;
     if(!cr_scene_prepare(scene,&in,&view)) {
+        g_engine.badge_scene = NULL;
         fprintf(stderr,"scene: invalid input; ordinary maneuver fallback\n");return;
     }
     const cr_scene_info_t *info=cr_scene_info(scene);
@@ -276,7 +281,7 @@ static void engine_apply_maneuver(const maneuver_state_t *state,double now) {
     fprintf(stderr, "engine: new maneuver icon=%d\n", state->icon);
 }
 
-/* A roads-only update belongs to the latest accepted command. During a push
+/* A road or following-turn refresh belongs to the latest accepted command. During a push
  * that is next (or pending), never the outgoing current maneuver. */
 static void engine_refresh_maneuver(const maneuver_state_t *state,double now) {
     if (state->icon == ICON_NONE || g_engine.current.icon == ICON_NONE) {
@@ -288,7 +293,8 @@ static void engine_refresh_maneuver(const maneuver_state_t *state,double now) {
         if (g_engine.has_next) {g_engine.next = *state;}
         else {g_engine.current = *state;}
     }
-    render_invalidate_masks();
+    /* maneuver_draw checks current and incoming road geometry. A badge
+     * change alone needs a redraw, not new road and route masks. */
     g_engine.dirty = 1;
 }
 
@@ -378,6 +384,7 @@ static void engine_tick(double now) {
                 engine_promote_pending(now);
             } else {
                 g_engine.phase = ENGINE_IDLE;
+                if (g_engine.current.following_turn) g_engine.dirty = 1;
             }
         }
         break;
@@ -385,6 +392,73 @@ static void engine_tick(double now) {
         break;
     }
     if (g_engine.phase == ENGINE_IDLE) engine_apply_presentation();
+}
+
+/* The number and bent arrow share a 42 x 30 plate in source pixels.
+ * Keep it clear of the projected route and the lane panel's feathered edge.
+ * Never shrink or move the primary maneuver to make a second arrow fit. */
+static int following_turn_rect(cr_rect_t visible, cr_rect_t *out) {
+    const float width = 42, height = 30, pad = 5;
+    if (!g_engine.current.following_turn || g_cleared || g_engine.phase != ENGINE_IDLE
+            || render_is_animating()
+            || visible.w < width + 2*pad
+            || visible.h < height + 2*pad + CR_LANE_PANEL_HEIGHT + CR_LANE_PANEL_FADE_Y)
+        return 0;
+
+    const cr_scene_t *scene = g_engine.current_scene;
+    const cr_scene_info_t *info = cr_scene_info(scene);
+    if (!info) return 0;
+    float dx, dy, dolly;
+    render_get_content_framing(&dx, &dy, &dolly);
+    if (scene != g_engine.badge_scene || info->builds != g_engine.badge_builds ||
+            dolly != g_engine.badge_dolly) {
+        float matrix[16], head[4];
+        render_build_framing_matrix(matrix, (float)WINDOW_W / WINDOW_H, dolly);
+        g_engine.badge_scene = NULL;
+        if (!cr_scene_project_bounds(scene, matrix, g_engine.badge_box, head)) return 0;
+        g_engine.badge_scene = scene;
+        g_engine.badge_builds = info->builds;
+        g_engine.badge_dolly = dolly;
+    }
+    const float *box = g_engine.badge_box;
+    float x = visible.x + visible.w - width - pad;
+    float y = visible.y + pad;
+    if (y + height + pad > box[1] + dy && x - pad < box[2] + dx) {
+        x = visible.x + pad;
+        if (x + width + pad > box[0] + dx) return 0;
+    }
+    out->x = x; out->y = y; out->w = width; out->h = height;
+    return 1;
+}
+
+static void draw_following_turn(cr_rect_t visible) {
+    cr_rect_t rect;
+    if (!following_turn_rect(visible, &rect)) return;
+
+    /* Triangle lists. Mirror only the arrow around x=27, never the numeral. */
+#define RECT(l,t,r,b) l,t, r,t, r,b, l,t, r,b, l,b
+    static const float plate[] = {
+        RECT(0,4,42,26), RECT(4,0,38,4), RECT(4,26,38,30),
+        0,4, 4,0, 4,4,   38,0, 42,4, 38,4,
+        0,26, 4,26, 4,30,  38,26, 42,26, 38,30
+    };
+    static const float two[] = {
+        RECT(5,8,13,11), RECT(10,11,13,14), RECT(5,14,13,17),
+        RECT(5,17,8,20), RECT(5,20,13,23)
+    };
+    float arrow[] = { RECT(-10,9,-5,25), RECT(-5,9,2,14), 2,4, 11,11.5f, 2,19 };
+#undef RECT
+    for (unsigned i = 0; i < sizeof(arrow)/sizeof(arrow[0]); i += 2)
+        arrow[i] *= g_engine.current.following_turn;
+
+    /* The flat shader already applies the global fade. */
+#define VERTICES(a) ((int)(sizeof(a) / (2 * sizeof(float))))
+    render_begin_overlay(visible);
+    render_overlay_mesh(plate, VERTICES(plate), rect.x, rect.y, .025f, .05f, .09f, .94f);
+    render_overlay_mesh(two, VERTICES(two), rect.x, rect.y, .95f, .95f, .95f, 1);
+    render_overlay_mesh(arrow, VERTICES(arrow), rect.x+27, rect.y, 0, .75f, .95f, 1);
+    render_end_overlay();
+#undef VERTICES
 }
 
 /* ================================================================
@@ -823,13 +897,14 @@ int main(int argc, char **argv) {
                 clock_gettime(CLOCK_MONOTONIC, &t_after_prep);
 #endif
 
-                render_set_route_progress(g_arrow.fill,g_arrow.path_weight,g_arrow.glow);
+                render_set_route_progress(g_arrow.fill,g_arrow.path_weight,g_arrow.glow,g_arrow.countdown);
                 watch_stage(WATCH_BEGIN_FRAME);
                 render_begin_frame();
                 watch_stage(WATCH_SCENE_DRAW);
                 maneuver_draw(&g_engine.current, next_ptr);
                 cr_rect_t panel_visible;
                 render_get_visible_area(&panel_visible,NULL);
+                draw_following_turn(panel_visible);
                 watch_stage(WATCH_LANE_DRAW);
                 cr_lane_panel_draw(g_lane_panel,panel_visible,progress_now);
                 watch_stage(WATCH_IDLE);

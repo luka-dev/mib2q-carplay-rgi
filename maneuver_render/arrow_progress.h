@@ -7,10 +7,12 @@
 #define CR_PROGRESS_FILL 1
 #define CR_PROGRESS_BLINK_LOW 2
 #define CR_PROGRESS_BLINK_HIGH 3
+#define CR_PROGRESS_COUNTDOWN 4
 #define CR_PROGRESS_RETRACT_SECONDS .40f
 
 typedef struct {
     int state, initialized, active;
+    int countdown; /* retain direction until the spatial tint finishes fading */
     float fill, velocity, target; /* velocity is route lengths per second */
     double last_time;
     /* Brightness = path_weight * spatial_fill + glow. Two palette endpoints:
@@ -32,7 +34,7 @@ static inline int cr_progress_decode(int flags, int state, int mode) {
      * phase: keep the quiet arrow instead of inventing a second blink clock. */
     if (!(flags & CR_PROGRESS_FLAG))
         return mode == 1 ? CR_PROGRESS_FILL : CR_PROGRESS_OFF;
-    if (state > CR_PROGRESS_BLINK_HIGH || state < 0)
+    if (state > CR_PROGRESS_COUNTDOWN || state < 0)
         return CR_PROGRESS_OFF;
     if ((state == CR_PROGRESS_OFF && mode != 0) || (state != CR_PROGRESS_OFF && mode != 1))
         return CR_PROGRESS_OFF;
@@ -41,6 +43,7 @@ static inline int cr_progress_decode(int flags, int state, int mode) {
 
 static inline void cr_progress_reset(cr_arrow_progress_t *p) {
     p->state = CR_PROGRESS_OFF;
+    p->countdown = 0;
     p->initialized = p->active = 0;
     p->fill = p->velocity = p->target = 0;
     p->last_time = 0;
@@ -158,8 +161,11 @@ static inline void cr_progress_tint_weights(cr_arrow_progress_t *p, float path,
     p->tint_duration = duration;
     p->tint_active = p->path_weight != path || p->glow != glow;
 }
+static inline int cr_progress_spatial(int state) {
+    return state == CR_PROGRESS_FILL || state == CR_PROGRESS_COUNTDOWN;
+}
 static inline void cr_progress_tint_target(cr_arrow_progress_t *p, int state, double now) {
-    cr_progress_tint_weights(p,state==CR_PROGRESS_FILL?1.0f:0.0f,
+    cr_progress_tint_weights(p,cr_progress_spatial(state)?1.0f:0.0f,
                             state==CR_PROGRESS_BLINK_HIGH?1.0f:0.0f,
                             state==CR_PROGRESS_BLINK_HIGH?.100f:.150f,now);
 }
@@ -191,16 +197,20 @@ static inline void cr_progress_set(cr_arrow_progress_t *p, int level, int state,
         p->incoming_level=level;p->incoming_state=state;
         return;
     }
-    float target = 1.0f - (float)level / 16.0f;
     int previous = p->state;
     p->state = state;
     cr_progress_tint_target(p,state,now);
-    if (state != CR_PROGRESS_FILL) {
+    if (!cr_progress_spatial(state)) {
         p->active = p->initialized = 0;
         p->velocity = 0; /* off/blink/maneuver reset never inherit fill momentum */
         return;
     }
-    if (!p->initialized || previous != CR_PROGRESS_FILL) {
+    /* fill is the blue fraction in either direction. A handoff can always
+     * retract it to zero before the next maneuver takes ownership. */
+    p->countdown = state == CR_PROGRESS_COUNTDOWN;
+    float remaining = (float)level / 16.0f;
+    float target = p->countdown ? remaining : 1.0f - remaining;
+    if (!p->initialized || !cr_progress_spatial(previous)) {
         /* If a previous spatial fill is still fading out, preserve its
          * visible front when returning from off/blink before the fade ends. */
         if (p->path_weight == 0) p->fill = target;

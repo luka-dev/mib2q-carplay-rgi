@@ -110,6 +110,10 @@ static void capture(const char *dir,int c,int compact,int width,int height) {
 int main(int argc,char **argv) {
     int width,height,c=0,compact=1,dirty=1,frame=0,animate=0,show_frame=1,show_lanes=1;
     int blink_frame=0;
+    const char *countdown_out=argc==3 && !strcmp(argv[1],"--capture-countdown")?argv[2]:NULL;
+    int countdown=countdown_out || (argc==2 && !strcmp(argv[1],"--countdown"));
+    int countdown_level=16;
+    if(countdown){animate=1;c=14;show_frame=0;}
     const char *out=argc==3 && !strcmp(argv[1],"--capture")?argv[2]:NULL;
     const char *lanes_out=argc==3 && !strcmp(argv[1],"--capture-lanes")?argv[2]:NULL;
     const char *reveal_out=argc==3 && !strcmp(argv[1],"--capture-lane-reveal")?argv[2]:NULL;
@@ -139,7 +143,7 @@ int main(int argc,char **argv) {
         c=handoff_current;
     }
     if(platform_init(328,181))return 1;
-    if(out || handoff_out || lanes_out || reveal_out || blink_out) {
+    if(out || handoff_out || lanes_out || reveal_out || blink_out || countdown_out) {
         glfwHideWindow(glfwGetCurrentContext());
         /* Interactive preview keys must not abort a hidden capture midway. */
         glfwSetKeyCallback(glfwGetCurrentContext(),NULL);
@@ -157,12 +161,12 @@ int main(int argc,char **argv) {
     maneuver_set_scene_provider(&provider);
     render_set_perspective(1);maneuver_set_slide(1);started=glfwGetTime();
     cr_progress_reset(&preview_progress);
-    cr_progress_set(&preview_progress,4,CR_PROGRESS_FILL,started-1);
+    cr_progress_set(&preview_progress,countdown?16:4,countdown?CR_PROGRESS_COUNTDOWN:CR_PROGRESS_FILL,started-1);
     cr_progress_tick(&preview_progress,started);
     while(!platform_should_close()) {
         platform_poll();
         double now=glfwGetTime();
-        if(!out && !handoff_out && !lanes_out && !reveal_out && !blink_out) {
+        if(!out && !handoff_out && !lanes_out && !reveal_out && !blink_out && !countdown_out) {
         if(platform_key_tap(CR_KEY_RIGHT))request_case((requested_case()+1)%CASES,compact);
         if(platform_key_tap(CR_KEY_LEFT))request_case((requested_case()+CASES-1)%CASES,compact);
         if(platform_key_tap(CR_KEY_UP)){compact=!compact;dirty=1;}
@@ -201,7 +205,10 @@ int main(int argc,char **argv) {
         {int level=4,state=CR_PROGRESS_FILL;double t=fmod(now-started,8.0);
         /* Synthetic packets use the SAME target filter/handoff as production;
          * only this demo's packet source owns an illustrative blink clock. */
-        if(animate) {
+        if(countdown) {
+            state=CR_PROGRESS_COUNTDOWN;
+            level=countdown_out?countdown_level:(animate?16-(int)(t*17/8.0):8);
+        } else if(animate) {
             level=16-(int)fmin(t*4,16);
             if(t>=4)state=fmod(t-4,1.2)<.6?CR_PROGRESS_BLINK_LOW:CR_PROGRESS_BLINK_HIGH;
         }
@@ -218,7 +225,8 @@ int main(int argc,char **argv) {
         }
         cr_progress_set(&preview_progress,level,state,now);
         const maneuver_state_t *next=engine_phase==1?&next_scene.maneuver:NULL;
-        render_set_route_progress(preview_progress.fill,preview_progress.path_weight,preview_progress.glow);
+        render_set_route_progress(preview_progress.fill,preview_progress.path_weight,
+                                  preview_progress.glow,preview_progress.countdown);
         maneuver_prepare_frame(&current_scene.maneuver,next);
         maneuver_draw(&current_scene.maneuver,next);}
         render_get_visible_area(&panel_visible,&panel_target);
@@ -226,6 +234,10 @@ int main(int argc,char **argv) {
         if(show_frame)render_debug_visible_area();
         if(show_frame && lanes.showing && !compact)render_debug_small_area();
         render_end_frame();dirty=0;
+        if(countdown_out && ++frame>=12 && !preview_progress.active && !preview_progress.tint_active) {
+            capture(countdown_out,16-countdown_level,compact,width,height);
+            if(--countdown_level<0)break;
+        }
         if(reveal_out) {
             float x,y,dolly;render_get_content_framing(&x,&y,&dolly);
             printf("FRAMING %d %.6f %.6f %.6f %u\n",reveal_frame,x,y,dolly,cr_scene_info(current_scene.compiled)->builds);

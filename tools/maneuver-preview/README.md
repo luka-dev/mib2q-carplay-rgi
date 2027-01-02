@@ -9,6 +9,7 @@ Arrow size stays constant, and overflow replaces one cell with `…`.
 ```sh
 make -C tools/maneuver-preview all test
 build/maneuver-preview/preview --case 14
+build/maneuver-preview/preview --countdown
 python3 tools/maneuver-preview/capture.py
 python3 tools/maneuver-preview/verify_all_transitions.py
 python3 tools/maneuver-preview/verify_blink.py
@@ -21,6 +22,10 @@ Left/Right changes the maneuver using the native camera handoff. Up switches
 small/wide visible areas; Down cycles independent lane events; D toggles the red
 frame; Space runs fill/blink; P shows/hides lanes to inspect the camera retreat
 and return. Lane events do not wait for maneuver transitions.
+Use `--countdown` to preview all 17 remaining levels with blinking disabled.
+Space switches between the running countdown and a steady half-blue arrow.
+Use `--capture-countdown DIR` with an existing directory to save each settled
+level from full (`00-crop.ppm`) through empty (`16-crop.ppm`).
 The source stays 328×181. Lanes always move the camera slightly backward; the
 important arrow must fit the small red frame above the row in both stages.
 Wide lane previews also draw the small safety frame for direct visual review.
