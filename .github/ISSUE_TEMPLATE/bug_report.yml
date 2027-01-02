@@ -1,0 +1,204 @@
+name: Bug report
+description: Something stopped working or behaves wrongly after installing the mod.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem.
+
+        Before you start, check [Troubleshooting and logs](https://github.com/luka-dev/mib2q-carplay-rgi#logging) and search the [existing issues](https://github.com/luka-dev/mib2q-carplay-rgi/issues?q=is%3Aissue). **Reports without the MMI software version cannot be investigated.**
+
+  - type: dropdown
+    id: firmware
+    attributes:
+      label: MMI firmware
+      description: The firmware ID shown in your MMI's software version. Pick **Other** if yours is not listed.
+      options:
+        - MHI2Q_US_AUG22_P5087
+        - MHI2Q_US_AUG22_P5145
+        - MHI2Q_ER_AUG22_P5092
+        - MHI2Q_ER_AUG22_P5152
+        - MHI2Q_JP_AUG22_P1017
+        - MHI2Q_CN_AUG22_K1004
+        - MHI2Q_CN_AUG22_P1002
+        - MHI2Q_CN_AUG22_P1301
+        - MHI2Q_CN_AUG22_P1404
+        - Other (unlisted MHI2Q version)
+    validations:
+      required: true
+
+  - type: input
+    id: mmi_version
+    attributes:
+      label: Full MMI software version
+      description: Copy the complete version string exactly as your MMI shows it.
+      placeholder: MU1316-MHI2Q_US_AUG22_P5087-JTB-07426.03.1811930398
+    validations:
+      required: true
+
+  - type: input
+    id: release
+    attributes:
+      label: Mod release
+      description: The release tag or the name of the `install_*.zip` you installed.
+      placeholder: install_MHI2Q-2026-12-19-2.zip
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected features
+      description: Select every area that shows the problem.
+      multiple: true
+      options:
+        - Installer / uninstaller
+        - Wired (USB) CarPlay
+        - Wireless CarPlay
+        - Virtual Cockpit map
+        - Turn guidance / lane guidance
+        - Head-up display
+        - Spatial Audio / 5.1
+        - UpMix
+        - Calls / Siri
+        - MMI touchpad / console buttons
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How is the iPhone connected?
+      description: A wireless adapter (dongle) behaves differently from the built-in wireless CarPlay. If you use one, unplug it and test again first.
+      multiple: true
+      options:
+        - Built-in wireless CarPlay of this mod
+        - USB cable
+        - Wireless adapter (dongle)
+        - Not connected, or the problem has nothing to do with the connection
+    validations:
+      required: true
+
+  - type: input
+    id: adapter
+    attributes:
+      label: Wireless adapter
+      description: Only if you use one. Give the model and firmware, and say whether the problem also happens without it.
+      placeholder: Carlinkit 5.0, firmware 2025.12.29. Works with the cable.
+    validations:
+      required: false
+
+  - type: dropdown
+    id: other_mods
+    attributes:
+      label: Other CarPlay mods on this MMI
+      description: Leftovers of another mod (MIBSI, MIBR and others) can stay after its uninstaller has run, and cause crashes. The installer prints a warning when it finds one.
+      options:
+        - Never installed any
+        - Installed one before, now uninstalled
+        - Another one is still installed
+        - Not sure (used car, or someone else worked on the MMI)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: sound_system
+    attributes:
+      label: Sound system
+      options:
+        - Built-in MMI amplifier (stereo)
+        - Bang & Olufsen
+        - Bose
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: car
+    attributes:
+      label: Car model and year
+      placeholder: Audi A4 B9 2019
+    validations:
+      required: true
+
+  - type: input
+    id: iphone
+    attributes:
+      label: iPhone model and iOS version
+      placeholder: iPhone 15 Pro, iOS 26.1
+    validations:
+      required: true
+
+  - type: input
+    id: nav_app
+    attributes:
+      label: Navigation or audio app
+      description: For navigation or audio problems, name the app and its version.
+      placeholder: Google Maps 6.x
+    validations:
+      required: false
+
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Describe what you saw or heard. Photos of the MMI or cluster help.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+
+  - type: input
+    id: last_good
+    attributes:
+      label: Last release that worked
+      description: If this used to work, name the release that worked. Leave it empty if you do not know.
+      placeholder: MHI2Q-2026-12-13
+    validations:
+      required: false
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Say how often it happens. For connection problems, note which row was selected before and after plugging in the cable.
+      placeholder: |
+        1. Start the car with the iPhone unplugged
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Without logs most problems cannot be found.
+
+        1. Follow the [log collection steps](https://github.com/luka-dev/mib2q-carplay-rgi#collecting-diagnostic-logs). Run the logging script **before** restarting the MMI.
+        2. Zip the newest numbered folder from `carplay_logs` on the SD card and drag it here. The `logging_*.zip` you downloaded is the tool, not the logs.
+
+        If you cannot collect logs, say why.
+
+        **Attachments are public.** Logs can hold the name and Bluetooth address of your phones, your Wi-Fi network name, and the roads and destinations of your last routes. Look through the folder first and leave out what you do not want to share.
+      placeholder: Drag a .zip of the numbered carplay_logs folder here, or explain why there are no logs.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and this has not been reported.
+          required: true
+        - label: If I attached logs, I looked through them and accept that they are public.
+          required: true
